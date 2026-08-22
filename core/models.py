@@ -189,6 +189,8 @@ class PlayerState:
     level: int = 1
     is_in_combat: bool = False
     is_stuck: bool = False
+    food_count: int = 0
+    gold_count: int = 0
 
     @property
     def hp_percentage(self) -> float:
@@ -217,7 +219,37 @@ class PlayerState:
             "level": self.level,
             "is_in_combat": self.is_in_combat,
             "is_stuck": self.is_stuck,
+            "food_count": self.food_count,
+            "gold_count": self.gold_count,
         }
+
+
+MAX_FOOD_SLOTS = 3
+
+
+@dataclass(frozen=True)
+class InventoryState:
+    """Immutable snapshot of the hero's carried inventory (perception only).
+
+    Food granularity is generic: any edible item occupies exactly one slot
+    regardless of item identity. Eating/looting actuation is out of scope.
+    """
+
+    food_count: int = 0
+    gold_count: int = 0
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.food_count <= MAX_FOOD_SLOTS:
+            raise ValueError(
+                f"food_count must be within [0, {MAX_FOOD_SLOTS}], got {self.food_count}"
+            )
+        if self.gold_count < 0:
+            raise ValueError(f"gold_count must be non-negative, got {self.gold_count}")
+
+    @property
+    def is_food_full(self) -> bool:
+        """True when every food slot is occupied (eat-to-free precondition)."""
+        return self.food_count == MAX_FOOD_SLOTS
 
 
 @dataclass(frozen=True)
