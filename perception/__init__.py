@@ -1,0 +1,50 @@
+"""Visual perception and state extraction layer."""
+from __future__ import annotations
+
+from perception.base import PerceptionSource
+from perception.battle_detector import BattleDetector, BattleEntityResult
+from perception.debug_viewer import DebugViewer
+from perception.health_detector import HealthDetector, VitalsDetector, VitalsResult
+from perception.live_source import LivePerceptionSource
+from perception.mock_source import MockPerceptionSource
+from perception.player_detector import PlayerDetectionResult, PlayerDetector
+from perception.roi_segmenter import ROIDefinition, ROISegmenter, ROIType
+from perception.screen_capture import (
+    CaptureBackend,
+    CaptureBounds,
+    FrameValidationResult,
+    ScreenCapture,
+)
+from perception.terrain_classifier import TerrainClassificationResult, TerrainClassifier
+from perception.tile_detector import TileCrop, TileDetector, TileGridBounds
+from perception.window_locator import WindowInfo, WindowLocator
+from perception.world_synchronizer import WorldModelSynchronizer
+
+__all__ = [
+    "PerceptionSource",
+    "MockPerceptionSource",
+    "CaptureBackend",
+    "CaptureBounds",
+    "FrameValidationResult",
+    "ScreenCapture",
+    "WindowLocator",
+    "WindowInfo",
+    "ROISegmenter",
+    "ROIType",
+    "ROIDefinition",
+    "DebugViewer",
+    "LivePerceptionSource",
+    "PlayerDetector",
+    "PlayerDetectionResult",
+    "HealthDetector",
+    "VitalsDetector",
+    "VitalsResult",
+    "BattleDetector",
+    "BattleEntityResult",
+    "TileDetector",
+    "TileCrop",
+    "TileGridBounds",
+    "TerrainClassifier",
+    "TerrainClassificationResult",
+    "WorldModelSynchronizer",
+]

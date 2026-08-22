@@ -1,0 +1,258 @@
+"""Core domain models for MiniBia bot.
+
+All models are strongly typed and immutable or controlled to ensure
+clean data flow across perception, mapping, decision, and navigation.
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Dict, List, Optional, Tuple
+
+
+class Direction(str, Enum):
+    """Cardinal and ordinal movement directions."""
+    NORTH = "NORTH"
+    SOUTH = "SOUTH"
+    EAST = "EAST"
+    WEST = "WEST"
+    NORTH_EAST = "NORTH_EAST"
+    NORTH_WEST = "NORTH_WEST"
+    SOUTH_EAST = "SOUTH_EAST"
+    SOUTH_WEST = "SOUTH_WEST"
+
+    @property
+    def delta(self) -> Tuple[int, int]:
+        """Returns the (dx, dy) coordinate offset for this direction."""
+        mapping = {
+            Direction.NORTH: (0, -1),
+            Direction.SOUTH: (0, 1),
+            Direction.EAST: (1, 0),
+            Direction.WEST: (-1, 0),
+            Direction.NORTH_EAST: (1, -1),
+            Direction.NORTH_WEST: (-1, -1),
+            Direction.SOUTH_EAST: (1, 1),
+            Direction.SOUTH_WEST: (-1, 1),
+        }
+        return mapping[self]
+
+
+class BotMode(str, Enum):
+    """Operational mode of the agent."""
+    OBSERVE_ONLY = "OBSERVE_ONLY"
+    MANUAL_ASSIST = "MANUAL_ASSIST"
+    AUTONOMOUS = "AUTONOMOUS"
+
+
+class TileType(str, Enum):
+    """Classification of map tiles."""
+    WALKABLE = "WALKABLE"
+    BLOCKED = "BLOCKED"
+    DOOR = "DOOR"
+    STAIRS_UP = "STAIRS_UP"
+    STAIRS_DOWN = "STAIRS_DOWN"
+    LADDER = "LADDER"
+    ROPE_SPOT = "ROPE_SPOT"
+    UNKNOWN = "UNKNOWN"
+
+
+class EntityType(str, Enum):
+    """Classification of observed entities."""
+    PLAYER = "PLAYER"
+    MONSTER = "MONSTER"
+    NPC = "NPC"
+    LOOT = "LOOT"
+
+
+@dataclass(frozen=True)
+class Position:
+    """3D Grid position in the MiniBia world."""
+    x: int
+    y: int
+    z: int = 0
+
+    def as_tuple(self) -> Tuple[int, int, int]:
+        """Return position as (x, y, z) tuple."""
+        return (self.x, self.y, self.z)
+
+    def manhattan_distance(self, other: Position) -> int:
+        """Calculate L1 (Manhattan) distance on the same Z level."""
+        return abs(self.x - other.x) + abs(self.y - other.y) + abs(self.z - other.z) * 10
+
+    def chebyshev_distance(self, other: Position) -> int:
+        """Calculate Chebyshev (L-infinity / diagonal grid step) distance."""
+        if self.z != other.z:
+            return 999999
+        return max(abs(self.x - other.x), abs(self.y - other.y))
+
+    def euclidean_distance(self, other: Position) -> float:
+        """Calculate standard Euclidean distance."""
+        dx = self.x - other.x
+        dy = self.y - other.y
+        dz = (self.z - other.z) * 10
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    def offset(self, dx: int, dy: int, dz: int = 0) -> Position:
+        """Return a new Position shifted by given delta."""
+        return Position(self.x + dx, self.y + dy, self.z + dz)
+
+    def neighbor(self, direction: Direction) -> Position:
+        """Return the adjacent Position in the specified direction."""
+        dx, dy = direction.delta
+        return self.offset(dx, dy)
+
+    def to_dict(self) -> Dict[str, int]:
+        """Serialize position to dictionary."""
+        return {"x": self.x, "y": self.y, "z": self.z}
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, int]) -> Position:
+        """Deserialize position from dictionary."""
+        return cls(x=data["x"], y=data["y"], z=data.get("z", 0))
+
+
+@dataclass
+class Tile:
+    """Represents an atomic cell in the WorldModel."""
+    position: Position
+    tile_type: TileType = TileType.UNKNOWN
+    is_walkable: bool = False
+    explored: bool = False
+    danger_level: float = 0.0
+    monster_frequency: int = 0
+    visit_count: int = 0
+    last_seen_timestamp: float = field(default_factory=time.time)
+
+    def record_visit(self) -> None:
+        """Increment visit count and update last seen timestamp."""
+        self.visit_count += 1
+        self.last_seen_timestamp = time.time()
+        self.explored = True
+
+    def record_monster_presence(self, count: int = 1, danger_weight: float = 5.0) -> None:
+        """Update danger metrics when a monster is detected on/near this tile."""
+        self.monster_frequency += count
+        self.danger_level += danger_weight * count
+
+    def decay_danger(self, factor: float = 0.995) -> None:
+        """Gradually decrease danger over time if no new threats occur."""
+        self.danger_level = max(0.0, self.danger_level * factor)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize tile state to dictionary."""
+        return {
+            "position": self.position.to_dict(),
+            "tile_type": self.tile_type.value,
+            "is_walkable": self.is_walkable,
+            "explored": self.explored,
+            "danger_level": round(self.danger_level, 2),
+            "monster_frequency": self.monster_frequency,
+            "visit_count": self.visit_count,
+            "last_seen_timestamp": self.last_seen_timestamp,
+        }
+
+
+@dataclass(frozen=True)
+class Entity:
+    """Represents a dynamic entity observed in the game (Player, Monster, NPC, Loot)."""
+    id: str
+    name: str
+    position: Position
+    entity_type: EntityType
+    hp_percentage: float = 100.0
+    is_hostile: bool = False
+    distance_to_player: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize entity to dictionary."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "position": self.position.to_dict(),
+            "entity_type": self.entity_type.value,
+            "hp_percentage": self.hp_percentage,
+            "is_hostile": self.is_hostile,
+            "distance_to_player": self.distance_to_player,
+        }
+
+
+@dataclass(frozen=True)
+class PlayerState:
+    """Represents the hero's current status."""
+    position: Position
+    hp: int
+    max_hp: int
+    mana: int
+    max_mana: int
+    level: int = 1
+    is_in_combat: bool = False
+    is_stuck: bool = False
+
+    @property
+    def hp_percentage(self) -> float:
+        """Calculate HP as a percentage (0.0 - 100.0)."""
+        if self.max_hp <= 0:
+            return 0.0
+        return (self.hp / self.max_hp) * 100.0
+
+    @property
+    def mana_percentage(self) -> float:
+        """Calculate Mana as a percentage (0.0 - 100.0)."""
+        if self.max_mana <= 0:
+            return 0.0
+        return (self.mana / self.max_mana) * 100.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize player state to dictionary."""
+        return {
+            "position": self.position.to_dict(),
+            "hp": self.hp,
+            "max_hp": self.max_hp,
+            "hp_percentage": round(self.hp_percentage, 1),
+            "mana": self.mana,
+            "max_mana": self.max_mana,
+            "mana_percentage": round(self.mana_percentage, 1),
+            "level": self.level,
+            "is_in_combat": self.is_in_combat,
+            "is_stuck": self.is_stuck,
+        }
+
+
+@dataclass(frozen=True)
+class GameState:
+    """Immutable snapshot of the entire game world at a single tick."""
+    timestamp: float
+    player: PlayerState
+    visible_tiles: List[Tile] = field(default_factory=list)
+    visible_entities: List[Entity] = field(default_factory=list)
+    battle_list: List[Entity] = field(default_factory=list)
+    mode: BotMode = BotMode.OBSERVE_ONLY
+
+    @property
+    def hostile_entities(self) -> List[Entity]:
+        """Filter entities to return only active threats."""
+        return [e for e in self.visible_entities if e.is_hostile]
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize game state snapshot."""
+        return {
+            "timestamp": self.timestamp,
+            "player": self.player.to_dict(),
+            "visible_tiles_count": len(self.visible_tiles),
+            "visible_entities": [e.to_dict() for e in self.visible_entities],
+            "battle_list": [e.to_dict() for e in self.battle_list],
+            "mode": self.mode.value,
+        }
+
+
+@dataclass(frozen=True)
+class RecorderStats:
+    """Telemetry and statistics for map recording session."""
+    tiles_recorded: int = 0
+    flushes_completed: int = 0
+    runtime_seconds: float = 0.0
+    queue_size: int = 0
+    errors_count: int = 0
+
