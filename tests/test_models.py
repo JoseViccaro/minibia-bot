@@ -1,14 +1,17 @@
 """Unit tests for domain models, coordinate mathematics, and entities."""
 from __future__ import annotations
 
+import dataclasses
 import unittest
 
 from core.models import (
+    MAX_FOOD_SLOTS,
     BotMode,
     Direction,
     Entity,
     EntityType,
     GameState,
+    InventoryState,
     PlayerState,
     Position,
     Tile,
@@ -124,6 +127,121 @@ class TestDomainModels(unittest.TestCase):
         )
         self.assertEqual(len(state.hostile_entities), 1)
         self.assertEqual(state.hostile_entities[0].name, "Rat")
+
+
+class TestInventoryState(unittest.TestCase):
+    """Test suite for the immutable inventory domain state (inventory-data-model spec)."""
+
+    def test_capacity_constant_is_three_slots(self) -> None:
+        """The food capacity invariant is exactly three slots per spec."""
+        self.assertEqual(MAX_FOOD_SLOTS, 3)
+
+    def test_immutable_snapshot_retains_values(self) -> None:
+        """R1: An InventoryState keeps its values and rejects attribute mutation."""
+        state = InventoryState(food_count=2, gold_count=150)
+
+        self.assertEqual(state.food_count, 2)
+        self.assertEqual(state.gold_count, 150)
+
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            state.food_count = 3  # type: ignore[misc]
+
+    def test_default_constructor_is_empty_inventory(self) -> None:
+        """R1: No arguments yield an empty inventory: zero slots and zero gold."""
+        state = InventoryState()
+
+        self.assertEqual(state.food_count, 0)
+        self.assertEqual(state.gold_count, 0)
+
+    def test_boundary_slot_counts_are_accepted_exactly(self) -> None:
+        """R2: Counts 0, 1, 2 and 3 are all valid and preserved exactly."""
+        counts = [0, 1, 2, 3]
+        self.assertGreater(len(counts), 0)
+        for count in counts:
+            with self.subTest(food_count=count):
+                state = InventoryState(food_count=count)
+                self.assertEqual(state.food_count, count)
+
+    def test_out_of_range_slot_count_rejected(self) -> None:
+        """R2: A slot count above capacity raises ValueError."""
+        with self.assertRaises(ValueError):
+            InventoryState(food_count=MAX_FOOD_SLOTS + 1)
+
+    def test_negative_slot_count_rejected(self) -> None:
+        """R2: A negative slot count raises ValueError."""
+        with self.assertRaises(ValueError):
+            InventoryState(food_count=-1)
+
+    def test_negative_gold_rejected(self) -> None:
+        """R2: Gold can never be negative."""
+        with self.assertRaises(ValueError):
+            InventoryState(gold_count=-5)
+
+    def test_generic_food_granularity_ignores_item_identity(self) -> None:
+        """R3: Any edible item occupies exactly one slot; identity is not tracked.
+
+        Representational: two inventories holding different item identities
+        but the same number of occupied slots are indistinguishable states.
+        """
+        ham_inventory = InventoryState(food_count=3, gold_count=150)
+        dragon_ham_inventory = InventoryState(food_count=3, gold_count=150)
+
+        distinct_item_identities = {"ham", "meat", "dragon_ham"}
+        self.assertEqual(ham_inventory.food_count, len(distinct_item_identities))
+        self.assertEqual(dragon_ham_inventory.food_count, 3)
+        self.assertEqual(ham_inventory, dragon_ham_inventory)
+        # The model carries no field capable of distinguishing item kinds.
+        self.assertEqual(
+            sorted(field.name for field in dataclasses.fields(InventoryState)),
+            ["food_count", "gold_count"],
+        )
+
+    def test_is_food_full_only_at_capacity(self) -> None:
+        """R2/R4: The full-capacity precondition holds only when all 3 slots are occupied."""
+        self.assertFalse(InventoryState(food_count=0).is_food_full)
+        self.assertFalse(InventoryState(food_count=1).is_food_full)
+        self.assertFalse(InventoryState(food_count=2).is_food_full)
+        self.assertTrue(InventoryState(food_count=3).is_food_full)
+
+    def test_player_state_defaults_keep_existing_call_sites(self) -> None:
+        """R4: Legacy positional PlayerState construction defaults inventory fields to zero."""
+        player = PlayerState(Position(0, 0), 100, 100, 50, 50)
+
+        self.assertEqual(player.position, Position(0, 0))
+        self.assertEqual(player.hp, 100)
+        self.assertEqual(player.max_hp, 100)
+        self.assertEqual(player.mana, 50)
+        self.assertEqual(player.max_mana, 50)
+        self.assertEqual(player.level, 1)
+        self.assertFalse(player.is_in_combat)
+        self.assertFalse(player.is_stuck)
+        self.assertEqual(player.food_count, 0)
+        self.assertEqual(player.gold_count, 0)
+
+    def test_player_state_accepts_explicit_inventory_fields(self) -> None:
+        """R4: Perception can populate the new fields via keywords without breaking others."""
+        player = PlayerState(
+            position=Position(33, 44, 7),
+            hp=200,
+            max_hp=200,
+            mana=100,
+            max_mana=100,
+            food_count=3,
+            gold_count=150,
+        )
+
+        self.assertEqual(player.food_count, 3)
+        self.assertEqual(player.gold_count, 150)
+        self.assertEqual(player.hp_percentage, 100.0)
+
+    def test_player_state_serializes_inventory_fields(self) -> None:
+        """R4: to_dict exposes the perception fields alongside legacy ones."""
+        player = PlayerState(Position(0, 0), 100, 100, 50, 50, food_count=2, gold_count=75)
+
+        data = player.to_dict()
+        self.assertEqual(data["food_count"], 2)
+        self.assertEqual(data["gold_count"], 75)
+        self.assertEqual(data["hp"], 100)
 
 
 if __name__ == "__main__":
