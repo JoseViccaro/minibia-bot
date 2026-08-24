@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import unittest
-from perception.roi_segmenter import ROIDefinition, ROISegmenter, ROIType
+from perception.roi_segmenter import DEFAULT_ROIS, ROIDefinition, ROISegmenter, ROIType
 from perception.screen_capture import CaptureBounds
 
 
@@ -27,11 +27,47 @@ class TestROISegmenter(unittest.TestCase):
         self.assertIn("viewport", segmenter.rois)
         self.assertIn("vitals", segmenter.rois)
         self.assertIn("battle_list", segmenter.rois)
+        self.assertIn("inventory", segmenter.rois)
 
         viewport_def = segmenter.rois["viewport"]
         self.assertEqual(viewport_def.name, "viewport")
         self.assertGreater(viewport_def.width_ratio, 0.0)
         self.assertGreater(viewport_def.height_ratio, 0.0)
+
+    def test_inventory_roi_type_and_default_entry(self):
+        """INVENTORY is a first-class ROI type with ratio bounds in DEFAULT_ROIS."""
+        self.assertEqual(ROIType.INVENTORY.value, "inventory")
+        self.assertIn(ROIType.INVENTORY.value, DEFAULT_ROIS)
+        inv_def = DEFAULT_ROIS[ROIType.INVENTORY.value]
+        self.assertEqual(inv_def.name, "inventory")
+        for ratio in (
+            inv_def.left_ratio,
+            inv_def.top_ratio,
+            inv_def.width_ratio,
+            inv_def.height_ratio,
+        ):
+            self.assertGreater(ratio, 0.0)
+            self.assertLessEqual(ratio, 1.0)
+
+    def test_segment_yields_inventory_crop_with_expected_bounds(self):
+        """Segmenting a synthetic frame returns the inventory crop at ratio-derived bounds."""
+        # Grid values encode (row, col) so cropped corner pixels prove exact slicing.
+        width, height = 800, 600
+        grid = [[r * 100000 + c for c in range(width)] for r in range(height)]
+        fake_frame = FakeArray2D(grid)
+
+        segmenter = ROISegmenter()
+        segmented = segmenter.segment(fake_frame)
+        self.assertIn("inventory", segmented)
+
+        crop = segmented["inventory"]
+        left = int(0.72 * width)
+        top = int(0.78 * height)
+        exp_w = min(int(0.26 * width), width - left)
+        exp_h = min(int(0.20 * height), height - top)
+        self.assertEqual(len(crop), exp_h)
+        self.assertEqual(len(crop[0]), exp_w)
+        self.assertEqual(crop[0][0], top * 100000 + left)
 
     def test_get_pixel_bounds_resolutions(self):
         segmenter = ROISegmenter()

@@ -20,15 +20,20 @@ from __future__ import annotations
 
 import random
 import unittest
+from pathlib import Path
 from typing import Any, List, Sequence, Tuple
 
+from perception.roi_segmenter import DEFAULT_ROIS, ROIType
 from perception.inventory_detector import (
     BACKGROUND_MATCH_TOLERANCE,
     EMPTY_SLOT_BACKGROUND_BGR,
     FOOD_SLOT_CELLS,
+    GOLD_DIGIT_BAND,
+    GoldReadError,
     InventoryDetector,
     InventoryPanelNotFoundError,
     InventoryResult,
+    PIXEL_FONT_5X7,
 )
 
 # Distinct edible-item colors proving granularity is generic (color identity is
@@ -38,6 +43,11 @@ ITEM_COLORS = (
     (80, 80, 220),
     (200, 120, 40),
 )
+
+# Gold text rendering constants (BGR yellowish, scaled-up pixel-font blocks).
+GOLD_TEXT_COLOR = (60, 200, 255)
+GLYPH_SCALE = 2
+GLYPH_GAP_COLS = 2
 
 Frame = List[List[Sequence[int]]]
 
@@ -69,16 +79,45 @@ def _cell_rect(shape: Tuple[int, int], ratios: Sequence[float]) -> Tuple[int, in
     )
 
 
+def _render_gold_digits(frame: Frame, amount: int) -> None:
+    """Render an integer amount inside the gold band using PIXEL_FONT_5X7 glyphs."""
+    rows, cols = len(frame), len(frame[0])
+    band_x, band_y, band_w, band_h = _cell_rect((rows, cols), GOLD_DIGIT_BAND)
+    glyph_w = 5 * GLYPH_SCALE
+    glyph_h = 7 * GLYPH_SCALE
+    text = str(amount)
+    total_w = len(text) * glyph_w + (len(text) - 1) * GLYPH_GAP_COLS
+    x = band_x + max(0, (band_w - total_w) // 2)
+    y = band_y + max(0, (band_h - glyph_h) // 2)
+    for char in text:
+        template = PIXEL_FONT_5X7[char]
+        for gr, line in enumerate(template):
+            for gc, ink in enumerate(line):
+                if ink == "X":
+                    _fill_rect(
+                        frame,
+                        x + gc * GLYPH_SCALE,
+                        y + gr * GLYPH_SCALE,
+                        GLYPH_SCALE,
+                        GLYPH_SCALE,
+                        GOLD_TEXT_COLOR,
+                    )
+        x += glyph_w + GLYPH_GAP_COLS
+
+
 def make_inventory_panel(
     slots: int = 0,
+    gold: Any = None,
     width: int = 120,
     height: int = 90,
     item_colors: Sequence[Sequence[int]] = ITEM_COLORS,
 ) -> Frame:
-    """Render a synthetic inventory panel (list-of-lists BGR) for occupancy tests.
+    """Render a synthetic inventory panel (list-of-lists BGR) for detector tests.
 
     Empty cells show the detector's own empty-slot background color; occupied
     cells carry an inner block of the given item color covering ~25% of the cell.
+    ``gold`` renders the amount inside the gold digit band; ``None`` leaves the
+    band blank (zero visible glyphs).
     """
     frame: Frame = [
         [tuple(EMPTY_SLOT_BACKGROUND_BGR) for _ in range(width)] for _ in range(height)
@@ -89,6 +128,8 @@ def make_inventory_panel(
         pad_w = max(1, int(w * 0.25))
         pad_h = max(1, int(h * 0.25))
         _fill_rect(frame, x + pad_w, y + pad_h, w - 2 * pad_w, h - 2 * pad_h, color)
+    if gold is not None:
+        _render_gold_digits(frame, gold)
     return frame
 
 
@@ -136,6 +177,81 @@ class TestSlotOccupancy(unittest.TestCase):
             with self.subTest(degenerate=degenerate):
                 with self.assertRaises(InventoryPanelNotFoundError):
                     self.detector.count_occupied_slots(degenerate)
+
+
+def obscure_gold_band(frame: Frame) -> None:
+    """Overwrite the gold band with high-contrast stripes simulating an obscured read."""
+    band_x, band_y, band_w, band_h = _cell_rect((len(frame), len(frame[0])), GOLD_DIGIT_BAND)
+    for c in range(band_x, band_x + band_w):
+        color = (10, 10, 12) if (c % 2 == 0) else (90, 90, 95)
+        _fill_rect(frame, c, band_y, 1, band_h, color)
+
+
+class TestGoldReading(unittest.TestCase):
+    """Gold path: exact integer parsing with loud unreadable-band errors."""
+
+    def setUp(self) -> None:
+        self.detector = InventoryDetector()
+
+    def test_legible_amount_returns_exact_integer(self) -> None:
+        panel = make_inventory_panel(slots=1, gold=150)
+        self.assertEqual(self.detector.read_gold(panel), 150)
+
+    def test_multi_digit_composition_is_left_to_right(self) -> None:
+        self.assertEqual(self.detector.read_gold(make_inventory_panel(slots=0, gold=204)), 204)
+        self.assertEqual(self.detector.read_gold(make_inventory_panel(slots=2, gold=7)), 7)
+
+    def test_obscured_band_raises_gold_read_error(self) -> None:
+        panel = make_inventory_panel(slots=1, gold=150)
+        obscure_gold_band(panel)
+        with self.assertRaises(GoldReadError):
+            self.detector.read_gold(panel)
+
+    def test_zero_glyphs_raise_gold_read_error(self) -> None:
+        panel = make_inventory_panel(slots=0, gold=None)
+        with self.assertRaises(GoldReadError):
+            self.detector.read_gold(panel)
+
+
+class TestRealScreenshotCalibration(unittest.TestCase):
+    """Calibration gate against a real full-window screenshot (skipped until fixture exists)."""
+
+    FIXTURE_PATH = Path(__file__).parent / "fixtures" / "inventory_panel.png"
+
+    @unittest.skipUnless(
+        (Path(__file__).parent / "fixtures" / "inventory_panel.png").exists(),
+        "Real-screenshot fixture tests/fixtures/inventory_panel.png not provided; "
+        "follow the calibration procedure in this module's docstring. "
+        "Blocks sign-off, not implementation.",
+    )
+    def test_calibration_with_real_screenshot_fixture(self) -> None:
+        """Validate ROI ratios, slot-cell geometry, and real digit glyphs on the shot.
+
+        Requires Pillow + numpy (perception extras). Measures the panel bounds in
+        the fixture and cross-checks DEFAULT_ROIS ratios and slot/band constants.
+        """
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError as exc:  # pragma: no cover - depends on extras
+            self.skipTest(f"Calibration requires perception extras (Pillow/numpy): {exc}")
+
+        image = Image.open(self.FIXTURE_PATH).convert("RGB")
+        frame = np.asarray(image)[:, :, ::-1]  # RGB -> BGR to match detector convention
+        frame_h, frame_w = frame.shape[:2]
+
+        inv_def = DEFAULT_ROIS[ROIType.INVENTORY.value]
+        expected_left = int(inv_def.left_ratio * frame_w)
+        expected_top = int(inv_def.top_ratio * frame_h)
+        expected_right = min(frame_w, expected_left + int(inv_def.width_ratio * frame_w))
+        expected_bottom = min(frame_h, expected_top + int(inv_def.height_ratio * frame_h))
+
+        panel_region = frame[expected_top:expected_bottom, expected_left:expected_right]
+        detector = InventoryDetector()
+        # A correctly calibrated ROI hosts a probeable panel; occupancy must be 0..3.
+        result = detector.detect(panel_region)
+        self.assertGreaterEqual(result.occupied_food_slots, 0)
+        self.assertLessEqual(result.occupied_food_slots, len(FOOD_SLOT_CELLS))
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ class ROIType(str, Enum):
     VIEWPORT = "viewport"
     VITALS = "vitals"
     BATTLE_LIST = "battle_list"
+    INVENTORY = "inventory"
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,15 @@ DEFAULT_ROIS: Dict[str, ROIDefinition] = {
         top_ratio=0.30,
         width_ratio=0.26,
         height_ratio=0.45,
+    ),
+    # Placeholder ratios (right column, under battle list) pending real-screenshot
+    # calibration; see tests/test_inventory_detector.py module docstring.
+    ROIType.INVENTORY.value: ROIDefinition(
+        name=ROIType.INVENTORY.value,
+        left_ratio=0.72,
+        top_ratio=0.78,
+        width_ratio=0.26,
+        height_ratio=0.20,
     ),
 }
 

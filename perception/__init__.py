@@ -5,6 +5,13 @@ from perception.base import PerceptionSource
 from perception.battle_detector import BattleDetector, BattleEntityResult
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsDetector, VitalsResult
+from perception.inventory_detector import (
+    InventoryDetector,
+    InventoryPanelNotFoundError,
+    InventoryResult,
+    InventoryRoiMissingError,
+    GoldReadError,
+)
 from perception.live_source import LivePerceptionSource
 from perception.mock_source import MockPerceptionSource
 from perception.player_detector import PlayerDetectionResult, PlayerDetector
@@ -39,6 +46,11 @@ __all__ = [
     "HealthDetector",
     "VitalsDetector",
     "VitalsResult",
+    "InventoryDetector",
+    "InventoryResult",
+    "InventoryRoiMissingError",
+    "InventoryPanelNotFoundError",
+    "GoldReadError",
     "BattleDetector",
     "BattleEntityResult",
     "TileDetector",

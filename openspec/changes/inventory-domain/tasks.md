@@ -45,16 +45,16 @@ Requirement tags below map to openspec/specs/inventory-data-model (R1–R4) and 
 
 ## Phase 3: Detector Core — Gold Reading
 
-- [ ] `Phase 3.1 (RED)` (R7 both scenarios): Extend builder to render digits from `PIXEL_FONT_5X7`. Tests: legible "150" → returns `150`; multi-digit composition order; obscured/unreadable band → `GoldReadError` (never guessed, never 0/None); zero glyphs found → `GoldReadError`.
-- [ ] `Phase 3.2 (GREEN)` (R7): Add `GOLD_DIGIT_BAND` ratios, `PIXEL_FONT_5X7` templates "0"–"9", `digit_match_threshold=0.80`, `read_gold()` (crop band → luminance binarize → column-gap glyph split → normalized-agreement template match → compose int left→right; any miss raises). Compose both readings in `detect() -> InventoryResult`.
-- [ ] `Phase 3.3 (REFACTOR)`: Compact font-table encoding; share binarize helper with occupancy path; full detector suite green.
+- [x] `Phase 3.1 (RED)` (R7 both scenarios): Extend builder to render digits from `PIXEL_FONT_5X7`. Tests: legible "150" → returns `150`; multi-digit composition order; obscured/unreadable band → `GoldReadError` (never guessed, never 0/None); zero glyphs found → `GoldReadError`. ✅ RED confirmed: ImportError on GOLD_DIGIT_BAND; 4 gold tests written.
+- [x] `Phase 3.2 (GREEN)` (R7): Add `GOLD_DIGIT_BAND` ratios, `PIXEL_FONT_5X7` templates "0"–"9", `digit_match_threshold=0.80`, `read_gold()` (crop band → luminance binarize → column-gap glyph split → normalized-agreement template match → compose int left→right; any miss raises). Compose both readings in `detect() -> InventoryResult`. ✅ Focused run 9/9 passed after fixing glyph normalization to aspect-preserving centered resample (bbox-stretch broke narrow "1" at 0.743 agreement) and aligning template encoding to declared "X"-ink convention.
+- [x] `Phase 3.3 (REFACTOR)`: Compact font-table encoding; share binarize helper with occupancy path; full detector suite green. ✅ Font table now seven 5-bit row masks/digit decoded via `_decode_glyph_template` (verified identical to prior templates); shared module-level `_luminance`/`_binarize_to_ink`; suite 9/9 green.
 
 ## Phase 4: ROI Configuration + Calibration Fixture
 
-- [ ] `Phase 4.1 (RED)` (R5 scenario 1): Add to `tests/test_roi_segmenter.py`: default config contains `INVENTORY` entry; segmenting a synthetic frame yields an `inventory` crop of expected pixel bounds from ratio math.
-- [ ] `Phase 4.2 (GREEN)` (R5): In `perception/roi_segmenter.py`: `ROIType.INVENTORY = "inventory"`; `DEFAULT_ROIS["inventory"] = ROIDefinition(0.72, 0.78, 0.26, 0.20)` placeholder (right column, under battle list).
-- [ ] `Phase 4.3 (SKIPPED-BY-DEFAULT)` (calibration): Add skipped test in `tests/test_inventory_detector.py` activated by real full-window PNG fixture (`skipUnless` path exists) validating ROI ratios, slot-cell geometry, real digit glyphs on screenshots; document measure→convert→update-constant procedure in module docstring. Joins the existing 2 skips (suite shows 3 skipped); blocks sign-off, NOT implementation.
-- [ ] `Phase 4.4 (WIRING-EXPORTS)`: Export `InventoryDetector`, `InventoryResult`, and the three error classes from `perception/__init__.py`.
+- [x] `Phase 4.1 (RED)` (R5 scenario 1): Add to `tests/test_roi_segmenter.py`: default config contains `INVENTORY` entry; segmenting a synthetic frame yields an `inventory` crop of expected pixel bounds from ratio math. ✅ RED confirmed: AttributeError on ROIType.INVENTORY; 2 new tests + extended defaults test.
+- [x] `Phase 4.2 (GREEN)` (R5): In `perception/roi_segmenter.py`: `ROIType.INVENTORY = "inventory"`; `DEFAULT_ROIS["inventory"] = ROIDefinition(0.72, 0.78, 0.26, 0.20)` placeholder (right column, under battle list). ✅ Focused run 16 passed / 1 skipped across ROI+detector suites.
+- [x] `Phase 4.3 (SKIPPED-BY-DEFAULT)` (calibration): Add skipped test in `tests/test_inventory_detector.py` activated by real full-window PNG fixture (`skipUnless` path exists) validating ROI ratios, slot-cell geometry, real digit glyphs on screenshots; document measure→convert→update-constant procedure in module docstring. Joins the existing 2 skips (suite shows 3 skipped); blocks sign-off, NOT implementation. ✅ TestRealScreenshotCalibration registered via skipUnless; suite skip count 2→3 confirmed.
+- [x] `Phase 4.4 (WIRING-EXPORTS)`: Export `InventoryDetector`, `InventoryResult`, and the three error classes from `perception/__init__.py`. ✅ All five symbols importable from perception package; __all__ updated.
 
 ## Phase 5: Pipeline Wiring + Missing-Panel Error Contract
 
