@@ -21,6 +21,11 @@ from perception.base import PerceptionSource
 from perception.battle_detector import BattleDetector, BattleEntityResult
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsResult
+from perception.inventory_detector import (
+    InventoryDetector,
+    InventoryResult,
+    InventoryRoiMissingError,
+)
 from perception.player_detector import PlayerDetectionResult, PlayerDetector
 from perception.roi_segmenter import ROISegmenter
 from perception.screen_capture import ScreenCapture
@@ -43,6 +48,7 @@ class LivePerceptionSource(PerceptionSource):
         player_detector: Optional[PlayerDetector] = None,
         vitals_detector: Optional[HealthDetector] = None,
         battle_detector: Optional[BattleDetector] = None,
+        inventory_detector: Optional[InventoryDetector] = None,
         tile_detector: Optional[TileDetector] = None,
         terrain_classifier: Optional[TerrainClassifier] = None,
         world_model: Optional[WorldModel] = None,
@@ -56,6 +62,7 @@ class LivePerceptionSource(PerceptionSource):
         self.player_detector = player_detector or PlayerDetector()
         self.vitals_detector = vitals_detector or HealthDetector()
         self.battle_detector = battle_detector or BattleDetector()
+        self.inventory_detector = inventory_detector or InventoryDetector()
         self.tile_detector = tile_detector or TileDetector()
         self.terrain_classifier = terrain_classifier or TerrainClassifier()
         self.world_model = world_model
@@ -113,6 +120,10 @@ class LivePerceptionSource(PerceptionSource):
         vitals_res = self._detect_vitals(rois.get("vitals"))
         battle_entities_res = self._detect_battle(rois.get("battle_list"))
 
+        # Inventory is an explicit error contract: failures propagate unwrapped
+        # BEFORE PlayerState exists, so no defaulted/stale inventory is emitted.
+        inv_res = self._detect_inventory(rois.get("inventory"))
+
         # Determine combat state if any entity is targeted
         is_in_combat = any(e.is_targeted for e in battle_entities_res)
 
@@ -131,6 +142,8 @@ class LivePerceptionSource(PerceptionSource):
             level=50,
             is_in_combat=is_in_combat,
             is_stuck=False,
+            food_count=inv_res.occupied_food_slots,
+            gold_count=inv_res.gold_count,
         )
 
         visible_tiles = self._decode_tiles(rois.get("viewport"))
@@ -166,6 +179,19 @@ class LivePerceptionSource(PerceptionSource):
         except Exception as exc:
             logger.debug("Vitals detection failed: %s", exc)
             return None
+
+    def _detect_inventory(self, inventory_roi: Any) -> InventoryResult:
+        """Read the inventory panel; missing ROI key or unreadable panel raises.
+
+        Deliberate divergence from _detect_vitals: no try/except swallow — the
+        inventory error contract propagates unwrapped to the caller (spec R8).
+        """
+        if inventory_roi is None:
+            raise InventoryRoiMissingError(
+                "No 'inventory' ROI in segmented regions: inventory panel "
+                "configuration is missing and detection cannot proceed silently"
+            )
+        return self.inventory_detector.detect(inventory_roi)
 
     def _detect_battle(self, battle_roi: Any) -> List[BattleEntityResult]:
         """Extract battle list entities from battle ROI."""

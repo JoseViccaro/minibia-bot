@@ -9,6 +9,12 @@ from mapping.world_model import WorldModel
 from perception.battle_detector import BattleDetector, BattleEntityResult
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsResult
+from perception.inventory_detector import (
+    InventoryDetector,
+    InventoryPanelNotFoundError,
+    InventoryResult,
+    InventoryRoiMissingError,
+)
 from perception.live_source import LivePerceptionSource
 from perception.player_detector import PlayerDetectionResult, PlayerDetector
 from perception.roi_segmenter import ROISegmenter
@@ -16,6 +22,7 @@ from perception.screen_capture import CaptureBackend, CaptureBounds, FrameValida
 from perception.terrain_classifier import TerrainClassificationResult, TerrainClassifier
 from perception.tile_detector import TileCrop, TileDetector, TileGridBounds
 from perception.world_synchronizer import WorldModelSynchronizer
+from tests.test_inventory_detector import make_inventory_panel, make_random_region
 
 
 class TestLivePerceptionSource(unittest.TestCase):
@@ -46,7 +53,15 @@ class TestLivePerceptionSource(unittest.TestCase):
         self.assertIsInstance(self.source.world_synchronizer, WorldModelSynchronizer)
 
     def test_capture_frame_yields_valid_gamestate(self):
-        state = self.source.capture_frame()
+        # The mock backend frame has no real inventory panel; the raise-through
+        # contract means the detector is stubbed to a valid readout here. Real
+        # end-to-end inventory integration lives in TestInventoryPipelineContract.
+        with patch.object(
+            self.source.inventory_detector,
+            "detect",
+            return_value=InventoryResult(occupied_food_slots=0, gold_count=0),
+        ):
+            state = self.source.capture_frame()
         self.assertIsInstance(state, GameState)
         self.assertGreater(state.timestamp, 0.0)
         self.assertEqual(state.mode, BotMode.OBSERVE_ONLY)
@@ -54,14 +69,16 @@ class TestLivePerceptionSource(unittest.TestCase):
         self.assertGreaterEqual(len(state.visible_tiles), 0)
 
     def test_pipeline_integration_with_mocked_rois(self):
-        """Test full perception pipeline integrating PlayerDetector, VitalsDetector, BattleDetector, and TileDetector/Classifier/WorldModel."""
+        """Test full perception pipeline integrating PlayerDetector, VitalsDetector, BattleDetector, TileDetector and the REAL inventory detector."""
         mock_raw_frame = [[[100, 100, 100] for _ in range(800)] for _ in range(600)]
 
-        # Mock segmenter to return dummy ROIs
+        # Mock segmenter to return dummy ROIs (inventory panel is synthetic-real:
+        # rendered from detector constants and read by the real InventoryDetector).
         mock_rois = {
             "viewport": [[[34, 139, 34] for _ in range(480)] for _ in range(352)],
             "vitals": [[[0, 200, 0] for _ in range(120)] for _ in range(40)],
             "battle_list": [[[50, 50, 50] for _ in range(150)] for _ in range(200)],
+            "inventory": make_inventory_panel(slots=2, gold=150),
         }
 
         with patch.object(self.capture, "capture_frame", return_value=mock_raw_frame), \
@@ -105,6 +122,10 @@ class TestLivePerceptionSource(unittest.TestCase):
             self.assertEqual(state.battle_list[1].hp_percentage, 100.0)
             self.assertEqual(len(state.visible_tiles), 15 * 11)
 
+            # Inventory fields populated by the REAL detector from the synthetic panel
+            self.assertEqual(state.player.food_count, 2)
+            self.assertEqual(state.player.gold_count, 150)
+
             # Check that tiles are walkable grass and WorldModel received updates
             self.assertEqual(state.visible_tiles[0].tile_type, TileType.WALKABLE)
             self.assertTrue(state.visible_tiles[0].is_walkable)
@@ -126,6 +147,95 @@ class TestLivePerceptionSource(unittest.TestCase):
             self.assertIsInstance(state, GameState)
             # Debug snapshot saved on empty frame
             self.debug_viewer.save_snapshot.assert_called()
+
+
+class TestInventoryPipelineContract(unittest.TestCase):
+    """Raise-through inventory error contract (differs from vitals graceful degradation)."""
+
+    def setUp(self):
+        self.bounds = CaptureBounds(left=0, top=0, width=800, height=600)
+        self.capture = ScreenCapture(backend=CaptureBackend.MOCK, bounds=self.bounds)
+        self.segmenter = ROISegmenter()
+        self.source = LivePerceptionSource(
+            capture=self.capture,
+            segmenter=self.segmenter,
+        )
+
+    def _patched_capture(self, rois):
+        return (
+            patch.object(self.capture, "capture_frame", return_value=[[[1, 1, 1]]]),
+            patch.object(self.capture, "validate_frame", return_value=FrameValidationResult(is_valid=True)),
+            patch.object(self.segmenter, "segment", return_value=rois),
+        )
+
+    def test_missing_inventory_roi_key_raises_explicit_error(self):
+        """R5 scenario 2: ROI mapping lacking 'inventory' raises; never silent None."""
+        rois = {
+            "viewport": [[[10, 10, 10]]],
+            "vitals": [[[10, 10, 10]]],
+            "battle_list": [[[10, 10, 10]]],
+        }
+        patches = self._patched_capture(rois)
+        with patches[0], patches[1], patches[2]:
+            with self.assertRaises(InventoryRoiMissingError):
+                self.source.capture_frame()
+
+    def test_random_inventory_region_propagates_panel_error_unwrapped(self):
+        """R8 pipeline scenario: wrong-region crop fails loudly with the detector's own error."""
+        rois = {
+            "viewport": [[[10, 10, 10]]],
+            "vitals": [[[10, 10, 10]]],
+            "battle_list": [[[10, 10, 10]]],
+            "inventory": make_random_region(seed=11),
+        }
+        patches = self._patched_capture(rois)
+        with patches[0], patches[1], patches[2]:
+            with self.assertRaises(InventoryPanelNotFoundError) as ctx:
+                self.source.capture_frame()
+        # Unwrapped propagation: the exact detector error surfaces to the caller.
+        self.assertIsInstance(ctx.exception, InventoryPanelNotFoundError)
+        self.assertNotIsInstance(ctx.exception, InventoryRoiMissingError)
+
+    def test_vitals_missing_degrades_gracefully_while_inventory_missing_raises(self):
+        """Divergence regression guard: vitals degrade, inventory errors raise."""
+        # Readable panel (explicit zero) so only the VITALS path is under test here.
+        panel = make_inventory_panel(slots=0, gold=0)
+        rois_no_vitals = {
+            "viewport": [[[10, 10, 10]]],
+            "battle_list": [[[10, 10, 10]]],
+            "inventory": panel,
+        }
+        patches = self._patched_capture(rois_no_vitals)
+        with patches[0], patches[1], patches[2]:
+            state = self.source.capture_frame()
+        # Vitals path degraded to defaults instead of raising...
+        self.assertEqual(state.player.hp, state.player.max_hp)
+
+        # ...while an absent inventory key still raises.
+        rois_no_inventory = {
+            "viewport": [[[10, 10, 10]]],
+            "vitals": [[[10, 10, 10]]],
+            "battle_list": [[[10, 10, 10]]],
+        }
+        patches = self._patched_capture(rois_no_inventory)
+        with patches[0], patches[1], patches[2]:
+            with self.assertRaises(InventoryRoiMissingError):
+                self.source.capture_frame()
+
+    def test_happy_path_populates_inventory_fields_on_player_state(self):
+        """R4 happy path through capture_frame: synthetic panel feeds PlayerState."""
+        panel = make_inventory_panel(slots=3, gold=42)
+        rois = {
+            "viewport": [[[10, 10, 10]]],
+            "vitals": [[[10, 10, 10]]],
+            "battle_list": [[[10, 10, 10]]],
+            "inventory": panel,
+        }
+        patches = self._patched_capture(rois)
+        with patches[0], patches[1], patches[2]:
+            state = self.source.capture_frame()
+        self.assertEqual(state.player.food_count, 3)
+        self.assertEqual(state.player.gold_count, 42)
 
 
 if __name__ == "__main__":
