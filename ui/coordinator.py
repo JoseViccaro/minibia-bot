@@ -128,6 +128,9 @@ class AgentCoordinator:
 
             self._stop_event.clear()
             self._pause_event.set()
+            if hasattr(self.agent, "state_machine"):
+                if self.agent.state_machine.current_state == BotState.EMERGENCY_STOP:
+                    self.agent.state_machine.reset_to_idle(reason="Starting coordinator from UI")
             self._status = CoordinatorStatus.RUNNING
 
             self._worker_thread = threading.Thread(

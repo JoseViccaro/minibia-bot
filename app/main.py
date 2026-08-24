@@ -19,7 +19,11 @@ from navigation.pathfinder import AStarPathfinder
 from navigation.recovery import RecoveryController, RecoveryState, StuckDetector, StuckReason
 from navigation.route_follower import FollowerStatus, RouteFollower
 from perception.base import PerceptionSource
+from perception.debug_viewer import DebugViewer
+from perception.live_source import LivePerceptionSource
 from perception.mock_source import MockPerceptionSource
+from perception.roi_segmenter import ROISegmenter
+from perception.screen_capture import CaptureBackend, ScreenCapture
 from perception.window_locator import WindowLocator
 
 logger = get_logger("minibia.agent")
@@ -54,7 +58,24 @@ class MiniBiaAgent:
         self.state_machine = StateMachine(
             initial_state=BotState.OBSERVING if self.config.bot_mode == BotMode.OBSERVE_ONLY else BotState.IDLE
         )
-        self.perception = perception_source or MockPerceptionSource()
+        if perception_source is not None:
+            self.perception = perception_source
+        else:
+            try:
+                locator = WindowLocator(target_title=getattr(self.config, "target_window_title", "MiniBia"))
+                win_info = locator.find_window() or locator.get_fallback_bounds()
+                capture = ScreenCapture(bounds=win_info.bounds, backend=CaptureBackend.MSS)
+                segmenter = ROISegmenter(bounds=win_info.bounds)
+                debug_viewer = DebugViewer()
+                self.perception = LivePerceptionSource(
+                    capture=capture,
+                    segmenter=segmenter,
+                    debug_viewer=debug_viewer,
+                    mode=self.config.bot_mode,
+                    world_model=self.world_model,
+                )
+            except Exception:
+                self.perception = MockPerceptionSource()
         if game_interface is not None:
             self.control = game_interface
         elif self.config.bot_mode == BotMode.OBSERVE_ONLY:

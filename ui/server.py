@@ -73,9 +73,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     coord = get_coordinator()
     get_storage_manager()
     get_route_recorder()
+
+    # Capture the active asyncio event loop
+    global _main_asyncio_loop
+    _main_asyncio_loop = asyncio.get_running_loop()
+
+    coord.add_telemetry_listener(_on_coordinator_telemetry)
+    coord.add_frame_listener(_on_coordinator_frame)
+
     yield
+
     logger.info("Shutting down MiniBia Dashboard Server...")
+    coord.remove_telemetry_listener(_on_coordinator_telemetry)
+    coord.remove_frame_listener(_on_coordinator_frame)
     coord.stop()
+    _main_asyncio_loop = None
 
 
 app = FastAPI(
@@ -170,24 +182,20 @@ class ConnectionManager:
 ws_manager = ConnectionManager()
 
 
+_main_asyncio_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
 # Register Coordinator Listeners for WebSockets
 def _on_coordinator_telemetry(telemetry: Dict[str, Any]) -> None:
-    # Schedule broadcast on running asyncio loop if exists
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            asyncio.run_coroutine_threadsafe(ws_manager.broadcast_telemetry(telemetry), loop)
-    except Exception:
-        pass
+    global _main_asyncio_loop
+    if _main_asyncio_loop and not _main_asyncio_loop.is_closed():
+        asyncio.run_coroutine_threadsafe(ws_manager.broadcast_telemetry(telemetry), _main_asyncio_loop)
 
 
 def _on_coordinator_frame(frame_bytes: bytes) -> None:
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            asyncio.run_coroutine_threadsafe(ws_manager.broadcast_frame(frame_bytes), loop)
-    except Exception:
-        pass
+    global _main_asyncio_loop
+    if _main_asyncio_loop and not _main_asyncio_loop.is_closed():
+        asyncio.run_coroutine_threadsafe(ws_manager.broadcast_frame(frame_bytes), _main_asyncio_loop)
 
 
 # REST Endpoints: UI & HTML root
