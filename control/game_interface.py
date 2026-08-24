@@ -35,6 +35,14 @@ class GameInterface(abc.ABC, GameInterfaceProtocol):
         """Halt all active actions."""
         pass
 
+    def press_key(self, key_or_code: str | int, hold_duration: float = 0.05) -> bool:
+        """Press and release a key (optional extension)."""
+        return False
+
+    def click_at(self, client_x: int, client_y: int, button: str = "left") -> bool:
+        """Click at client coordinates (optional extension)."""
+        return False
+
 
 class ObserveOnlyGameInterface(GameInterface):
     """Safe no-op actuator that logs attempted actions but executes nothing."""
@@ -53,3 +61,11 @@ class ObserveOnlyGameInterface(GameInterface):
 
     def stop_actions(self) -> None:
         logger.debug("[OBSERVE_ONLY] Stop actions requested -> Ignored.")
+
+
+# Lazy or optional import of platform-specific interfaces
+try:
+    from control.windows_interface import WindowsGameInterface
+except ImportError:
+    WindowsGameInterface = None  # type: ignore[assignment,misc]
+

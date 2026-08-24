@@ -52,9 +52,9 @@ class TestStateMachine(unittest.TestCase):
 
     def test_illegal_state_transition_raises(self) -> None:
         """Attempting an undefined transition must raise InvalidStateTransitionError."""
-        # IDLE directly to COMBAT is illegal
+        # IDLE directly to LOOTING or RETREATING is illegal
         with self.assertRaises(InvalidStateTransitionError):
-            self.fsm.transition_to(BotState.COMBAT, reason="Illegal leap")
+            self.fsm.transition_to(BotState.LOOTING, reason="Illegal leap")
 
         # Current state should remain untouched
         self.assertEqual(self.fsm.current_state, BotState.IDLE)

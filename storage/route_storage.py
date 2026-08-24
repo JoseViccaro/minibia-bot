@@ -1,12 +1,13 @@
 """SQLite persistence and JSON serialization for Routes and Waypoints."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Generator, List, Optional
 
 from core.interfaces import RouteStorageProtocol
 from core.models import Position
@@ -20,15 +21,19 @@ class RouteStorageManager(RouteStorageProtocol):
         self.db_path = db_path
         self._init_db()
 
-    def _get_connection(self) -> sqlite3.Connection:
-        """Create a SQLite connection with foreign keys enabled."""
+    @contextlib.contextmanager
+    def _get_connection(self) -> Generator[sqlite3.Connection, None, None]:
+        """Create a SQLite connection with foreign keys enabled, safely closing it on exit."""
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+            yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         """Initialize route database tables."""

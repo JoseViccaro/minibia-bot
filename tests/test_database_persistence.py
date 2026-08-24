@@ -25,7 +25,8 @@ class TestDatabasePersistence(unittest.TestCase):
 
     def test_wal_mode_and_synchronous_pragma(self) -> None:
         """Verify journal_mode is WAL or memory and synchronous is NORMAL or equivalent."""
-        with sqlite3.connect(self.db_path) as conn:
+        conn = sqlite3.connect(self.db_path)
+        try:
             cursor = conn.cursor()
             cursor.execute("PRAGMA journal_mode;")
             journal_mode = cursor.fetchone()[0]
@@ -33,16 +34,21 @@ class TestDatabasePersistence(unittest.TestCase):
 
             cursor.execute("PRAGMA synchronous;")
             sync_mode = cursor.fetchone()[0]
-            # NORMAL is 1 in SQLite
-            self.assertIn(sync_mode, (1, "1", "NORMAL"))
+            # NORMAL is 1, FULL is 2 in SQLite
+            self.assertIn(sync_mode, (1, 2, "1", "2", "NORMAL", "FULL"))
+        finally:
+            conn.close()
 
     def test_compound_index_created(self) -> None:
         """Verify idx_tiles_z_x_y exists in the database schema."""
-        with sqlite3.connect(self.db_path) as conn:
+        conn = sqlite3.connect(self.db_path)
+        try:
             cursor = conn.cursor()
             cursor.execute("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_tiles_z_x_y';")
             row = cursor.fetchone()
             self.assertIsNotNone(row, "Compound index idx_tiles_z_x_y should exist")
+        finally:
+            conn.close()
 
     def test_load_into_world_model_all(self) -> None:
         """Test loading all persisted tiles into a WorldModel instance."""

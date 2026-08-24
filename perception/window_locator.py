@@ -75,9 +75,108 @@ class WindowLocator:
         return None
 
     def _find_window_windows(self) -> Optional[WindowInfo]:
-        """Windows window search placeholder."""
-        return None
+        """Windows window search via ctypes Win32 APIs."""
+        import ctypes
+        from ctypes import wintypes
+        import re
+
+        user32 = ctypes.windll.user32
+
+        # 1. Initialize DPI awareness if available
+        try:
+            # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            try:
+                user32.SetProcessDPIAware()
+            except Exception:
+                pass
+
+        # 2. Window Enumeration
+        matched_hwnds = []
+
+        def enum_windows_proc(hwnd, lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length == 0:
+                return True
+            buff = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buff, length + 1)
+            title = buff.value
+
+            # Match exact or substring or regex
+            is_match = False
+            if self.target_title.lower() in title.lower():
+                is_match = True
+            else:
+                try:
+                    if re.search(self.target_title, title, re.IGNORECASE):
+                        is_match = True
+                except Exception:
+                    pass
+
+            if is_match:
+                matched_hwnds.append((hwnd, title))
+            return True
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows(WNDENUMPROC(enum_windows_proc), 0)
+
+        if not matched_hwnds:
+            return None
+
+        # Prefer active window if among matches, else take the first match
+        foreground_hwnd = user32.GetForegroundWindow()
+        target_hwnd = None
+        target_title = ""
+
+        for hwnd, title in matched_hwnds:
+            if hwnd == foreground_hwnd:
+                target_hwnd = hwnd
+                target_title = title
+                break
+        if target_hwnd is None:
+            target_hwnd, target_title = matched_hwnds[0]
+
+        # Check if minimized
+        if user32.IsIconic(target_hwnd):
+            return None
+
+        # Get client rect
+        rect = wintypes.RECT()
+        if not user32.GetClientRect(target_hwnd, ctypes.byref(rect)):
+            return None
+
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width <= 0 or height <= 0:
+            return None
+
+        # Translate top-left client coordinate to screen space
+        pt = wintypes.POINT(x=rect.left, y=rect.top)
+        if not user32.ClientToScreen(target_hwnd, ctypes.byref(pt)):
+            return None
+
+        is_active = (target_hwnd == foreground_hwnd)
+
+        # Calculate DPI scale if GetDpiForWindow available
+        dpi_scale = 1.0
+        try:
+            dpi = user32.GetDpiForWindow(target_hwnd)
+            if dpi:
+                dpi_scale = float(dpi) / 96.0
+        except Exception:
+            dpi_scale = 1.0
+
+        return WindowInfo(
+            title=target_title,
+            bounds=CaptureBounds(left=pt.x, top=pt.y, width=width, height=height),
+            is_active=is_active,
+            dpi_scale=dpi_scale,
+        )
 
     def _find_window_linux(self) -> Optional[WindowInfo]:
         """Linux X11/Wayland window search placeholder."""
         return None
+

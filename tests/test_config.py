@@ -21,6 +21,10 @@ class TestBotConfig(unittest.TestCase):
         self.assertEqual(config.log_level, "INFO")
         self.assertEqual(config.heal_hp_threshold_percent, 60.0)
         self.assertEqual(config.emergency_hp_threshold_percent, 30.0)
+        self.assertEqual(config.combat_attack_cooldown_ms, 1000)
+        self.assertEqual(config.combat_target_strategy, "CLOSEST")
+        self.assertEqual(config.combat_max_range, 7.0)
+        self.assertEqual(config.switch_target_hp_diff, 30.0)
 
     def test_environment_override(self) -> None:
         """Verify environment variable overrides."""

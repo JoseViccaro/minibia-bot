@@ -44,6 +44,8 @@ class BotMode(str, Enum):
     OBSERVE_ONLY = "OBSERVE_ONLY"
     MANUAL_ASSIST = "MANUAL_ASSIST"
     AUTONOMOUS = "AUTONOMOUS"
+    CAVEBOT = "CAVEBOT"
+    TARGETING_ONLY = "TARGETING_ONLY"
 
 
 class TileType(str, Enum):

@@ -8,9 +8,12 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from core.models import BotMode
+
+if TYPE_CHECKING:
+    from decision.combat_manager import CombatConfig
 
 
 def _load_env_file(filepath: Path) -> None:
@@ -55,6 +58,31 @@ class BotConfig:
     database_path: str = "data/minibia.db"
     routes_directory: str = "data/routes"
 
+    combat_attack_cooldown_ms: int = 1000
+    combat_target_strategy: str = "CLOSEST"
+    combat_max_range: float = 7.0
+    switch_target_hp_diff: float = 30.0
+
+    dashboard_host: str = "127.0.0.1"
+    dashboard_port: int = 8000
+    telemetry_broadcast_hz: float = 10.0
+
+    @property
+    def combat_config(self) -> CombatConfig:
+        """Construct a CombatConfig instance from BotConfig parameters."""
+        from decision.combat_manager import CombatConfig, TargetStrategy
+
+        try:
+            strategy = TargetStrategy(self.combat_target_strategy)
+        except ValueError:
+            strategy = TargetStrategy.CLOSEST
+        return CombatConfig(
+            attack_cooldown_ms=self.combat_attack_cooldown_ms,
+            target_strategy=strategy,
+            max_combat_range=self.combat_max_range,
+            switch_target_hp_diff=self.switch_target_hp_diff,
+        )
+
     @property
     def tick_interval_seconds(self) -> float:
         """Calculate tick sleep interval from frequency."""
@@ -90,6 +118,13 @@ class BotConfig:
             danger_decay_rate=float(os.getenv("DANGER_DECAY_RATE", "0.995")),
             database_path=os.getenv("DATABASE_PATH", "data/minibia.db"),
             routes_directory=os.getenv("ROUTES_DIRECTORY", "data/routes"),
+            combat_attack_cooldown_ms=int(os.getenv("COMBAT_ATTACK_COOLDOWN_MS", "1000")),
+            combat_target_strategy=os.getenv("COMBAT_TARGET_STRATEGY", "CLOSEST").upper(),
+            combat_max_range=float(os.getenv("COMBAT_MAX_RANGE", "7.0")),
+            switch_target_hp_diff=float(os.getenv("SWITCH_TARGET_HP_DIFF", "30.0")),
+            dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
+            dashboard_port=int(os.getenv("DASHBOARD_PORT", "8000")),
+            telemetry_broadcast_hz=float(os.getenv("TELEMETRY_BROADCAST_HZ", "10.0")),
         )
 
 

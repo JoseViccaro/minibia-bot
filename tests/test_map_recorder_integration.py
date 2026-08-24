@@ -5,11 +5,12 @@ import os
 import tempfile
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from core.models import BotMode, Position, Tile, TileType
 from mapping.map_recorder import MapRecorder
 from mapping.world_model import WorldModel
+from perception.inventory_detector import InventoryResult
 from perception.live_source import LivePerceptionSource
 from perception.roi_segmenter import ROISegmenter
 from perception.screen_capture import FrameValidationResult, ScreenCapture
@@ -97,7 +98,12 @@ class TestMapRecorderIntegration(unittest.TestCase):
         source.start()
         try:
             # Capture a frame; world_model synchronizer will discover tiles around player
-            state = source.capture_frame()
+            with patch.object(
+                source.inventory_detector,
+                "detect",
+                return_value=InventoryResult(occupied_food_slots=0, gold_count=0),
+            ):
+                state = source.capture_frame()
             self.assertIsNotNone(state)
             self.assertGreater(len(state.visible_tiles), 0)
 

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import contextlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Generator, List, Optional
 
 from app.logger import get_logger
 from core.interfaces import StorageProtocol
@@ -20,14 +21,18 @@ class SQLiteDatabase(StorageProtocol):
         self.db_path = db_path
         self._init_db()
 
-    def _get_connection(self) -> sqlite3.Connection:
-        """Create a new connection with row factory and performance pragmas."""
+    @contextlib.contextmanager
+    def _get_connection(self) -> Generator[sqlite3.Connection, None, None]:
+        """Create a new connection with row factory and performance pragmas, safely closing it on exit."""
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         """Create required tables and indexes if they do not exist."""

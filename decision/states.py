@@ -29,6 +29,9 @@ VALID_TRANSITIONS: Dict[BotState, Set[BotState]] = {
         BotState.EXPLORING,
         BotState.TRAVELLING,
         BotState.HUNTING,
+        BotState.COMBAT,
+        BotState.HEALING,
+        BotState.STUCK,
         BotState.EMERGENCY_STOP,
     },
     BotState.OBSERVING: {
@@ -74,6 +77,7 @@ VALID_TRANSITIONS: Dict[BotState, Set[BotState]] = {
     BotState.COMBAT: {
         BotState.IDLE,
         BotState.HUNTING,
+        BotState.TRAVELLING,
         BotState.LOOTING,
         BotState.HEALING,
         BotState.RETREATING,

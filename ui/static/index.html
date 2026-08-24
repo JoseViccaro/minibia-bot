@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MiniBia Bot HUD & Control Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;800&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+</head>
+<body class="dark-theme">
+  <!-- Top Navigation / Status Header -->
+  <header class="hud-header">
+    <div class="brand">
+      <span class="brand-logo">⚡</span>
+      <span class="brand-name">MINIBIA<span class="brand-sub">HUD</span></span>
+    </div>
+    
+    <div class="header-badges">
+      <div class="badge-item">
+        <span class="badge-label">STATUS:</span>
+        <span id="badge-status" class="badge-value status-idle">IDLE</span>
+      </div>
+      <div class="badge-item">
+        <span class="badge-label">FSM:</span>
+        <span id="badge-fsm" class="badge-value state-badge">IDLE</span>
+      </div>
+      <div class="badge-item">
+        <span class="badge-label">MODE:</span>
+        <span id="badge-mode" class="badge-value mode-badge">OBSERVE_ONLY</span>
+      </div>
+      <div class="badge-item">
+        <span class="badge-label">FPS:</span>
+        <span id="badge-fps" class="badge-value">0.0</span>
+      </div>
+    </div>
+
+    <div class="emergency-container">
+      <button id="btn-emergency-stop" class="btn btn-danger btn-pulse" title="Immediate Actuation Kill">
+        ⚠️ EMERGENCY STOP
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Grid Layout -->
+  <main class="hud-main">
+    <!-- Left Column: Live Canvas Stream -->
+    <section class="panel stream-panel">
+      <div class="panel-header">
+        <h2>LIVE VIEWPORT STREAM</h2>
+        <div class="stream-controls">
+          <span id="stream-status" class="indicator-dot connected"></span>
+          <span id="stream-status-text">CONNECTED</span>
+        </div>
+      </div>
+      <div class="canvas-container">
+        <canvas id="stream-canvas" width="480" height="360"></canvas>
+        <div id="canvas-overlay-watermark" class="overlay-watermark">MINIBIA PERCEPTION</div>
+      </div>
+      <div class="panel-footer stream-footer">
+        <div class="legend-items">
+          <span class="legend-item"><span class="legend-color color-viewport"></span> Viewport</span>
+          <span class="legend-item"><span class="legend-color color-vitals"></span> Vitals</span>
+          <span class="legend-item"><span class="legend-color color-battle"></span> Battle</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Telemetry & Controls -->
+    <div class="right-stack">
+      <!-- Agent Execution Control Bar -->
+      <section class="panel control-panel">
+        <div class="panel-header">
+          <h2>AGENT CONTROLS</h2>
+        </div>
+        <div class="control-actions">
+          <button id="btn-start" class="btn btn-success">▶ START</button>
+          <button id="btn-pause" class="btn btn-warning">⏸ PAUSE</button>
+          <button id="btn-resume" class="btn btn-info">⏯ RESUME</button>
+        </div>
+        <div class="mode-selection">
+          <label for="mode-select">Active Bot Mode:</label>
+          <select id="mode-select" class="hud-select">
+            <option value="OBSERVE_ONLY">OBSERVE_ONLY</option>
+            <option value="CAVEBOT">CAVEBOT</option>
+            <option value="TARGETING_ONLY">TARGETING_ONLY</option>
+          </select>
+          <button id="btn-set-mode" class="btn btn-secondary">Apply Mode</button>
+        </div>
+      </section>
+
+      <!-- Player Vitals & Coordinates -->
+      <section class="panel vitals-panel">
+        <div class="panel-header">
+          <h2>PLAYER VITALS & TELEMETRY</h2>
+        </div>
+        <div class="vitals-content">
+          <!-- HP Bar -->
+          <div class="gauge-group">
+            <div class="gauge-labels">
+              <span class="gauge-name">HEALTH POINTS</span>
+              <span id="hp-text" class="gauge-value">100%</span>
+            </div>
+            <div class="progress-bar-bg">
+              <div id="hp-bar" class="progress-bar-fill fill-hp" style="width: 100%;"></div>
+            </div>
+          </div>
+
+          <!-- Mana Bar -->
+          <div class="gauge-group">
+            <div class="gauge-labels">
+              <span class="gauge-name">MANA POINTS</span>
+              <span id="mana-text" class="gauge-value">100%</span>
+            </div>
+            <div class="progress-bar-bg">
+              <div id="mana-bar" class="progress-bar-fill fill-mana" style="width: 100%;"></div>
+            </div>
+          </div>
+
+          <!-- Position & Navigation Coordinates -->
+          <div class="coords-grid">
+            <div class="coord-card">
+              <span class="coord-axis">X</span>
+              <span id="coord-x" class="coord-val">0</span>
+            </div>
+            <div class="coord-card">
+              <span class="coord-axis">Y</span>
+              <span id="coord-y" class="coord-val">0</span>
+            </div>
+            <div class="coord-card">
+              <span class="coord-axis">Z (Floor)</span>
+              <span id="coord-z" class="coord-val">7</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Combat & Route Management Panel -->
+      <div class="bottom-split">
+        <!-- Combat Status Card -->
+        <section class="panel combat-panel">
+          <div class="panel-header">
+            <h2>COMBAT TARGET</h2>
+          </div>
+          <div class="combat-content">
+            <div class="target-card">
+              <div class="target-row">
+                <span class="target-label">TARGET:</span>
+                <span id="target-name" class="target-val">None</span>
+              </div>
+              <div class="target-row">
+                <span class="target-label">ENGAGEMENT:</span>
+                <span id="engagement-status" class="target-val status-idle">IDLE</span>
+              </div>
+              <div class="target-row">
+                <span class="target-label">TARGET HP:</span>
+                <span id="target-hp" class="target-val">0%</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Route Manager Panel -->
+        <section class="panel route-panel">
+          <div class="panel-header">
+            <h2>ROUTE MANAGER</h2>
+          </div>
+          <div class="route-content">
+            <div class="route-selector-row">
+              <select id="route-select" class="hud-select">
+                <option value="">-- Select Saved Route --</option>
+              </select>
+              <button id="btn-load-route" class="btn btn-secondary">Load</button>
+            </div>
+            <div class="route-active-details">
+              <span class="route-info-label">Active:</span>
+              <span id="active-route-name" class="route-info-val">None</span>
+              <span id="active-route-progress" class="route-progress-val">WP: 0 / 0</span>
+            </div>
+            <div class="route-record-row">
+              <input type="text" id="record-route-name" class="hud-input" placeholder="New Route Name...">
+              <button id="btn-record-toggle" class="btn btn-record">⏺ Record</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="hud-footer">
+    <span class="footer-msg" id="hud-message-log">System Ready.</span>
+    <span class="footer-clock" id="hud-clock">00:00:00</span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -8,15 +8,29 @@ from typing import Optional
 
 from app.config import BotConfig, get_config
 from app.logger import get_logger, setup_logging
-from control.game_interface import GameInterface, ObserveOnlyGameInterface
-from core.models import BotMode, GameState
+from control.game_interface import GameInterface, ObserveOnlyGameInterface, WindowsGameInterface
+from core.models import BotMode, Direction, GameState, Position
+from decision.combat_manager import CombatConfig, CombatManager, EngagementStatus
 from decision.state_machine import StateMachine
 from decision.states import BotState
+from mapping.route_models import Route
 from mapping.world_model import WorldModel
+from navigation.pathfinder import AStarPathfinder
+from navigation.recovery import RecoveryController, RecoveryState, StuckDetector, StuckReason
+from navigation.route_follower import FollowerStatus, RouteFollower
 from perception.base import PerceptionSource
 from perception.mock_source import MockPerceptionSource
+from perception.window_locator import WindowLocator
 
 logger = get_logger("minibia.agent")
+
+_DELTA_TO_DIRECTION = {
+    direction.delta: direction for direction in Direction
+}
+
+
+def _sign(value: int) -> int:
+    return (value > 0) - (value < 0)
 
 
 class MiniBiaAgent:
@@ -27,6 +41,10 @@ class MiniBiaAgent:
         config: Optional[BotConfig] = None,
         perception_source: Optional[PerceptionSource] = None,
         game_interface: Optional[GameInterface] = None,
+        route_follower: Optional[RouteFollower] = None,
+        stuck_detector: Optional[StuckDetector] = None,
+        recovery_controller: Optional[RecoveryController] = None,
+        combat_manager: Optional[CombatManager] = None,
     ) -> None:
         self.config = config or get_config()
         self.world_model = WorldModel(
@@ -37,8 +55,36 @@ class MiniBiaAgent:
             initial_state=BotState.OBSERVING if self.config.bot_mode == BotMode.OBSERVE_ONLY else BotState.IDLE
         )
         self.perception = perception_source or MockPerceptionSource()
-        self.control = game_interface or ObserveOnlyGameInterface()
+        if game_interface is not None:
+            self.control = game_interface
+        elif self.config.bot_mode == BotMode.OBSERVE_ONLY:
+            self.control = ObserveOnlyGameInterface()
+        else:
+            if WindowsGameInterface is not None:
+                self.control = WindowsGameInterface(
+                    window_locator=WindowLocator(),
+                    cooldown_ms=self.config.action_cooldown_ms,
+                )
+            else:
+                self.control = ObserveOnlyGameInterface()
+
+        self.pathfinder = AStarPathfinder(self.world_model)
+        self.route_follower = route_follower or RouteFollower(self.world_model, self.pathfinder)
+        self.stuck_detector = stuck_detector or StuckDetector(standstill_ticks=self.config.max_stuck_ticks)
+        self.recovery_controller = recovery_controller or RecoveryController(
+            follower=self.route_follower,
+            pathfinder=self.pathfinder,
+            world_model=self.world_model,
+            stuck_detector=self.stuck_detector,
+        )
+        self.combat_manager = combat_manager or CombatManager(self.config.combat_config)
+
         self._running = False
+
+    def load_route(self, route: Optional[Route]) -> None:
+        """Load or replace the active route for autonomous navigation."""
+        self.route_follower.load_route(route)
+        logger.info(f"Loaded route: {route.name if route else 'None'}")
 
     def start(self) -> None:
         """Start agent main execution loop."""
@@ -79,15 +125,108 @@ class MiniBiaAgent:
         for entity in game_state.hostile_entities:
             self.world_model.record_threat(entity.position, count=1)
 
-        # 3. State & Safety Check
+        player_pos = game_state.player.position
+
+        # 3. Step 2: Safety & Emergency Healing Check (HEALING)
         if game_state.player.hp_percentage <= self.config.emergency_hp_threshold_percent:
-            if self.state_machine.can_transition_to(BotState.HEALING):
+            if self.state_machine.current_state != BotState.HEALING and self.state_machine.can_transition_to(BotState.HEALING):
                 self.state_machine.transition_to(
                     BotState.HEALING,
                     reason=f"Emergency HP threshold reached: {game_state.player.hp_percentage:.1f}%",
                 )
+            if self.config.bot_mode != BotMode.OBSERVE_ONLY and self.state_machine.current_state == BotState.HEALING:
+                self.control.heal()
+            self._log_tick(tick, game_state)
+            return
 
-        # 4. Observe-only telemetry logging
+        # If we were HEALING and HP recovered, transition to IDLE / allow next state
+        if self.state_machine.current_state == BotState.HEALING and game_state.player.hp_percentage > self.config.emergency_hp_threshold_percent:
+            if self.state_machine.can_transition_to(BotState.IDLE):
+                self.state_machine.transition_to(BotState.IDLE, reason="HP recovered above emergency threshold")
+
+        # 4. Step 3: Stuck Detection & Active Recovery Execution (STUCK)
+        stuck_reason = self.stuck_detector.record(player_pos)
+        is_recovering = self.recovery_controller.state in (RecoveryState.LOCAL_REROUTE, RecoveryState.BACKTRACKING)
+
+        if stuck_reason != StuckReason.NONE or is_recovering:
+            if self.state_machine.current_state != BotState.STUCK and self.state_machine.can_transition_to(BotState.STUCK):
+                self.state_machine.transition_to(BotState.STUCK, reason=f"Stuck detected ({stuck_reason.value}) or recovery active")
+
+            if self.recovery_controller.state == RecoveryState.NORMAL and stuck_reason != StuckReason.NONE:
+                self.recovery_controller.begin_recovery(player_pos)
+
+            if self.recovery_controller.state in (RecoveryState.LOCAL_REROUTE, RecoveryState.BACKTRACKING):
+                self.recovery_controller.report_progress(player_pos)
+                next_step = self.recovery_controller.get_recovery_step()
+                if next_step is not None and self.config.bot_mode != BotMode.OBSERVE_ONLY:
+                    dx = _sign(next_step.x - player_pos.x)
+                    dy = _sign(next_step.y - player_pos.y)
+                    if (dx, dy) in _DELTA_TO_DIRECTION:
+                        self.control.move(_DELTA_TO_DIRECTION[(dx, dy)])
+
+            if self.recovery_controller.state == RecoveryState.NORMAL and self.state_machine.current_state == BotState.STUCK:
+                if self.state_machine.can_transition_to(BotState.TRAVELLING if self.route_follower.route else BotState.IDLE):
+                    target_st = BotState.TRAVELLING if self.route_follower.route else BotState.IDLE
+                    self.state_machine.transition_to(target_st, reason="Recovery completed successfully")
+
+            if self.state_machine.current_state == BotState.STUCK:
+                self._log_tick(tick, game_state)
+                return
+
+        # 5. Step 4: Combat Evaluation, Target Pursuit, and Attack Dispatch (COMBAT)
+        hostiles = game_state.hostile_entities
+        engagement_status = self.combat_manager.update(game_state.player, hostiles)
+
+        if engagement_status != EngagementStatus.IDLE:
+            if self.state_machine.current_state != BotState.COMBAT and self.state_machine.can_transition_to(BotState.COMBAT):
+                self.state_machine.transition_to(BotState.COMBAT, reason=f"Engaging target {self.combat_manager.active_target.id if self.combat_manager.active_target else 'unknown'}")
+
+            if self.config.bot_mode != BotMode.OBSERVE_ONLY and self.state_machine.current_state == BotState.COMBAT:
+                active_target = self.combat_manager.active_target
+                if active_target is not None:
+                    if engagement_status == EngagementStatus.ATTACKING:
+                        if self.combat_manager.can_attack():
+                            self.control.attack(active_target.id)
+                            self.combat_manager.record_attack()
+                    elif engagement_status == EngagementStatus.APPROACHING:
+                        dx = _sign(active_target.position.x - player_pos.x)
+                        dy = _sign(active_target.position.y - player_pos.y)
+                        if (dx, dy) in _DELTA_TO_DIRECTION:
+                            self.control.move(_DELTA_TO_DIRECTION[(dx, dy)])
+
+            self._log_tick(tick, game_state)
+            return
+
+        # If leaving combat
+        if self.state_machine.current_state == BotState.COMBAT and engagement_status == EngagementStatus.IDLE:
+            target_st = BotState.TRAVELLING if self.route_follower.route else BotState.IDLE
+            if self.state_machine.can_transition_to(target_st):
+                self.state_machine.transition_to(target_st, reason="Combat ended, no hostiles remaining")
+
+        # 6. Step 5: Route Navigation Waypoint Steering (TRAVELLING)
+        if self.route_follower.route is not None:
+            follower_status = self.route_follower.update(player_pos)
+            if follower_status != FollowerStatus.ROUTE_COMPLETED:
+                if self.state_machine.current_state != BotState.TRAVELLING and self.state_machine.can_transition_to(BotState.TRAVELLING):
+                    self.state_machine.transition_to(BotState.TRAVELLING, reason="Navigating active route")
+
+                steering = self.route_follower.get_steering(player_pos)
+                if steering is not None and steering.direction is not None and self.config.bot_mode != BotMode.OBSERVE_ONLY:
+                    self.control.move(steering.direction)
+
+                self._log_tick(tick, game_state)
+                return
+
+        # 7. Step 6: Fallback Idle / Observation (IDLE / OBSERVING)
+        fallback_state = BotState.OBSERVING if self.config.bot_mode == BotMode.OBSERVE_ONLY else BotState.IDLE
+        if self.state_machine.current_state not in (BotState.IDLE, BotState.OBSERVING):
+            if self.state_machine.can_transition_to(fallback_state):
+                self.state_machine.transition_to(fallback_state, reason="No active tasks, idling")
+
+        self._log_tick(tick, game_state)
+
+    def _log_tick(self, tick: int, game_state: GameState) -> None:
+        """Log state telemetry periodically."""
         if tick % 10 == 0:
             logger.info(
                 f"[Tick {tick}] State: {self.state_machine.current_state.value} | "
@@ -104,6 +243,8 @@ class MiniBiaAgent:
                 },
             )
 
+
+
     def stop(self) -> None:
         """Halt agent loop and ensure all actions are safely stopped."""
         self._running = False
@@ -111,10 +252,43 @@ class MiniBiaAgent:
         logger.info("MiniBia Agent stopped safely.")
 
 
-def main() -> None:
-    """CLI Entrypoint."""
+def run_dashboard(host: Optional[str] = None, port: Optional[int] = None) -> None:
+    """Entrypoint to launch the FastAPI HUD dashboard server."""
+    import uvicorn
+    from ui.server import app
+
     config = get_config()
     setup_logging(config)
+
+    server_host = host or config.dashboard_host
+    server_port = port or config.dashboard_port
+
+    logger.info(f"Starting MiniBia Dashboard at http://{server_host}:{server_port}")
+    uvicorn.run(app, host=server_host, port=server_port)
+
+
+def main() -> None:
+    """CLI Entrypoint."""
+    import argparse
+    import webbrowser
+
+    parser = argparse.ArgumentParser(description="MiniBia Bot & Dashboard")
+    parser.add_argument("--dashboard", action="store_true", help="Launch interactive web HUD dashboard")
+    parser.add_argument("--host", type=str, default=None, help="Dashboard server host")
+    parser.add_argument("--port", type=int, default=None, help="Dashboard server port")
+    args = parser.parse_args()
+
+    config = get_config()
+    setup_logging(config)
+
+    if args.dashboard:
+        host = args.host or config.dashboard_host
+        port = args.port or config.dashboard_port
+        url = f"http://{host}:{port}"
+        logger.info(f"Opening MiniBia Dashboard at {url}")
+        webbrowser.open(url)
+        run_dashboard(host=host, port=port)
+        return
 
     agent = MiniBiaAgent(config=config)
 
@@ -131,3 +305,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
