@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 from core.models import (
     BotMode,
@@ -11,8 +11,10 @@ from core.models import (
     Entity,
     EntityType,
     GameState,
+    PerceptionQuality,
     PlayerState,
     Position,
+    SubsystemQuality,
     Tile,
     TileType,
 )
@@ -54,6 +56,7 @@ class LivePerceptionSource(PerceptionSource):
         world_model: Optional[WorldModel] = None,
         world_synchronizer: Optional[WorldModelSynchronizer] = None,
         map_recorder: Optional[Any] = None,
+        min_vitals_confidence: float = 0.85,
     ) -> None:
         self.capture = capture
         self.segmenter = segmenter
@@ -68,6 +71,7 @@ class LivePerceptionSource(PerceptionSource):
         self.world_model = world_model
         self.world_synchronizer = world_synchronizer or WorldModelSynchronizer(world_model=self.world_model)
         self.map_recorder = map_recorder
+        self.min_vitals_confidence = min_vitals_confidence
 
         self._last_known_player_pos = Position(100, 100, 7)
         self._last_direction = Direction.SOUTH
@@ -87,51 +91,74 @@ class LivePerceptionSource(PerceptionSource):
 
 
     def capture_frame(self) -> GameState:
-        """Execute capture-validate-segment pipeline and return GameState snapshot."""
+        """Execute capture-validate-segment pipeline and return GameState snapshot.
+
+        Fail-closed contract: detector failures are reported through
+        ``GameState.perception_quality`` with unknown values (0/0 vitals,
+        empty battle/tiles) instead of invented healthy defaults. The one
+        deliberate exception is inventory, whose detector errors still
+        propagate unwrapped (existing spec contract); the agent treats a
+        perception exception as a no-actuation tick.
+        """
         timestamp = time.time()
         raw_frame = None
+        capture_error: Optional[str] = None
 
         try:
             raw_frame = self.capture.capture_frame()
         except Exception as exc:
+            capture_error = f"capture_error:{type(exc).__name__}"
             logger.error("Screen capture failed: %s", exc)
 
         validation = self.capture.validate_frame(raw_frame)
         if not validation.is_valid:
-            logger.warning("Captured frame invalid: %s", validation.reason)
+            reason = capture_error or f"invalid_frame:{validation.reason or 'unknown'}"
+            logger.warning("Captured frame invalid: %s", reason)
             if self.debug_viewer and raw_frame is not None:
                 try:
                     self.debug_viewer.save_snapshot(
                         raw_frame,
                         prefix="invalid_frame",
-                        metadata={"reason": validation.reason, "timestamp": timestamp},
+                        metadata={"reason": reason, "timestamp": timestamp},
                     )
                 except Exception as save_exc:
                     logger.debug("Failed saving invalid frame snapshot: %s", save_exc)
-
-            # Return fallback game state with last known player state
-            return self._build_fallback_gamestate(timestamp)
+            return self._build_unavailable_gamestate(timestamp, reason)
 
         # Slice frame into ROIs
-        rois = self.segmenter.segment(raw_frame)
+        try:
+            rois = self.segmenter.segment(raw_frame)
+        except Exception as exc:
+            logger.error("ROI segmentation failed: %s", exc)
+            return self._build_unavailable_gamestate(
+                timestamp, f"segmentation_error:{type(exc).__name__}"
+            )
 
-        # Decode state using detectors with graceful degradation
+        # Decode state using detectors; each reports its own quality.
         player_res = self._detect_player(rois.get("viewport"))
-        vitals_res = self._detect_vitals(rois.get("vitals"))
-        battle_entities_res = self._detect_battle(rois.get("battle_list"))
+        vitals_res, vitals_quality = self._detect_vitals(rois.get("vitals"))
+        battle_entities_res, battle_quality = self._detect_battle(rois.get("battle_list"))
 
         # Inventory is an explicit error contract: failures propagate unwrapped
         # BEFORE PlayerState exists, so no defaulted/stale inventory is emitted.
         inv_res = self._detect_inventory(rois.get("inventory"))
 
-        # Determine combat state if any entity is targeted
-        is_in_combat = any(e.is_targeted for e in battle_entities_res)
+        # Determine combat state only from a reliable battle reading.
+        is_in_combat = battle_quality.is_reliable and any(
+            e.is_targeted for e in battle_entities_res
+        )
 
-        # Compute max HP/Mana default scaling
+        # Unknown vitals stay unknown (0/0), never "full HP".
         max_hp = 1000
         max_mana = 500
-        hp = int((vitals_res.hp_percent / 100.0) * max_hp) if vitals_res else max_hp
-        mana = int((vitals_res.mana_percent / 100.0) * max_mana) if vitals_res else max_mana
+        if vitals_res is not None and vitals_quality.is_reliable:
+            hp = int((vitals_res.hp_percent / 100.0) * max_hp)
+            mana = int((vitals_res.mana_percent / 100.0) * max_mana)
+        else:
+            hp = 0
+            max_hp = 0
+            mana = 0
+            max_mana = 0
 
         player = PlayerState(
             position=self._last_known_player_pos,
@@ -146,8 +173,29 @@ class LivePerceptionSource(PerceptionSource):
             gold_count=inv_res.gold_count,
         )
 
-        visible_tiles = self._decode_tiles(rois.get("viewport"))
-        battle_list = self._convert_battle_entities(battle_entities_res)
+        visible_tiles, tiles_quality = self._decode_tiles(rois.get("viewport"))
+        battle_list = (
+            self._convert_battle_entities(battle_entities_res)
+            if battle_quality.is_reliable
+            else []
+        )
+
+        quality = PerceptionQuality(
+            capture=SubsystemQuality.ok(),
+            vitals=vitals_quality,
+            battle=battle_quality,
+            tiles=tiles_quality,
+            inventory=SubsystemQuality.ok(confidence=None),
+            # Absolute position is not tracked yet (phase 5): the stored
+            # coordinate is a placeholder, so movement stays blocked while
+            # heal/attack may still use their own reliable inputs.
+            position=SubsystemQuality.unknown("absolute_position_not_tracked"),
+        )
+        if quality.critical_failures:
+            logger.warning(
+                "Perception not reliable for actuation: %s",
+                quality.describe_failures(),
+            )
 
         return GameState(
             timestamp=timestamp,
@@ -156,6 +204,7 @@ class LivePerceptionSource(PerceptionSource):
             visible_entities=battle_list,
             battle_list=battle_list,
             mode=self.mode,
+            perception_quality=quality,
         )
 
     def _detect_player(self, viewport_roi: Any) -> Optional[PlayerDetectionResult]:
@@ -170,15 +219,24 @@ class LivePerceptionSource(PerceptionSource):
             logger.debug("Player detection failed: %s", exc)
             return None
 
-    def _detect_vitals(self, vitals_roi: Any) -> Optional[VitalsResult]:
-        """Extract HP and Mana levels from vitals ROI."""
+    def _detect_vitals(
+        self, vitals_roi: Any
+    ) -> Tuple[Optional[VitalsResult], SubsystemQuality]:
+        """Extract HP/Mana; missing ROI, errors or low confidence = FAILED."""
         if vitals_roi is None:
-            return None
+            return None, SubsystemQuality.failed("missing_vitals_roi")
         try:
-            return self.vitals_detector.detect(vitals_roi)
+            result = self.vitals_detector.detect(vitals_roi)
         except Exception as exc:
-            logger.debug("Vitals detection failed: %s", exc)
-            return None
+            logger.warning("Vitals detection failed: %s", exc)
+            return None, SubsystemQuality.failed(
+                f"vitals_detector_error:{type(exc).__name__}"
+            )
+        if result.confidence < self.min_vitals_confidence:
+            return None, SubsystemQuality.failed(
+                "low_vitals_confidence", confidence=result.confidence
+            )
+        return result, SubsystemQuality.ok(confidence=result.confidence)
 
     def _detect_inventory(self, inventory_roi: Any) -> InventoryResult:
         """Read the inventory panel; missing ROI key or unreadable panel raises.
@@ -193,15 +251,34 @@ class LivePerceptionSource(PerceptionSource):
             )
         return self.inventory_detector.detect(inventory_roi)
 
-    def _detect_battle(self, battle_roi: Any) -> List[BattleEntityResult]:
-        """Extract battle list entities from battle ROI."""
+    def _detect_battle(
+        self, battle_roi: Any
+    ) -> Tuple[List[BattleEntityResult], SubsystemQuality]:
+        """Extract battle entities; failure is FAILED, not 'no enemies'."""
         if battle_roi is None:
-            return []
+            return [], SubsystemQuality.failed("missing_battle_roi")
+        if not self._roi_has_minimum_size(battle_roi, min_height=20):
+            return [], SubsystemQuality.failed("invalid_battle_roi")
         try:
-            return self.battle_detector.detect_entities(battle_roi)
+            return self.battle_detector.detect_entities(battle_roi), SubsystemQuality.ok(
+                confidence=None
+            )
         except Exception as exc:
-            logger.debug("Battle list detection failed: %s", exc)
-            return []
+            logger.warning("Battle list detection failed: %s", exc)
+            return [], SubsystemQuality.failed(
+                f"battle_detector_error:{type(exc).__name__}"
+            )
+
+    @staticmethod
+    def _roi_has_minimum_size(roi: Any, min_height: int = 1, min_width: int = 1) -> bool:
+        try:
+            if hasattr(roi, "shape"):
+                return roi.shape[0] >= min_height and roi.shape[1] >= min_width
+            if isinstance(roi, (list, tuple)):
+                return len(roi) >= min_height and len(roi[0]) >= min_width
+        except Exception:
+            return False
+        return False
 
     def _convert_battle_entities(self, results: List[BattleEntityResult]) -> List[Entity]:
         """Convert BattleEntityResults to core domain Entity models."""
@@ -220,50 +297,73 @@ class LivePerceptionSource(PerceptionSource):
             )
         return entities
 
-    def _decode_tiles(self, viewport_roi: Any) -> List[Tile]:
-        """Extract visible tile grid around player using TileDetector, TerrainClassifier, and WorldModelSynchronizer."""
+    def _decode_tiles(
+        self, viewport_roi: Any
+    ) -> Tuple[List[Tile], SubsystemQuality]:
+        """Decode visible tiles, keeping only confidently classified ones.
+
+        Low-confidence/UNKNOWN tiles are dropped before they can reach the
+        WorldModel. Any dropped tile degrades the subsystem (movement is
+        blocked); a decode error yields no tiles at all instead of an
+        invented walkable grid.
+        """
         if viewport_roi is None:
-            return []
+            return [], SubsystemQuality.failed("missing_viewport_roi")
 
         try:
             tile_crops = self.tile_detector.slice_tiles(viewport_roi)
             if not tile_crops:
-                return []
+                return [], SubsystemQuality.failed("no_tile_crops")
 
             classified_results = self.terrain_classifier.classify_grid(tile_crops)
+            threshold = getattr(
+                self.terrain_classifier, "min_confidence_threshold", 0.4
+            )
+            reliable = [
+                res
+                for res in classified_results
+                if res.tile_type is not TileType.UNKNOWN
+                and res.confidence >= threshold
+            ]
+            dropped = len(classified_results) - len(reliable)
+            if not reliable:
+                return [], SubsystemQuality.failed(
+                    "all_tiles_low_confidence", confidence=0.0
+                )
+
             tiles = self.world_synchronizer.synchronize(
-                classified_results,
+                reliable,
                 self._last_known_player_pos,
-                record_visit=True,
+                record_visit=False,
                 decay_danger=False,
             )
-            return tiles
+            fraction = len(reliable) / len(classified_results)
+            if dropped:
+                return tiles, SubsystemQuality.degraded(
+                    f"{dropped}_tiles_low_confidence", confidence=fraction
+                )
+            return tiles, SubsystemQuality.ok(confidence=fraction)
         except Exception as exc:
-            logger.debug("Tile decoding failed: %s", exc)
-            # Fallback to default walkable grid
-            tiles_fallback: List[Tile] = []
-            for dx in range(-7, 8):
-                for dy in range(-5, 6):
-                    pos = self._last_known_player_pos.offset(dx, dy)
-                    tiles_fallback.append(
-                        Tile(
-                            position=pos,
-                            tile_type=TileType.WALKABLE,
-                            is_walkable=True,
-                            explored=True,
-                        )
-                    )
-            return tiles_fallback
+            logger.warning("Tile decoding failed: %s", exc)
+            return [], SubsystemQuality.failed(
+                f"tile_decode_error:{type(exc).__name__}"
+            )
 
-    def _build_fallback_gamestate(self, timestamp: float) -> GameState:
-        """Construct safe default GameState when frame capture or validation fails."""
+    def _build_unavailable_gamestate(self, timestamp: float, reason: str) -> GameState:
+        """GameState for capture/segmentation failure: everything unknown.
+
+        Vitals are 0/0 (unknown, not full), battle/tiles are empty with
+        FAILED quality, so no consumer can mistake this for a healthy,
+        enemy-free frame.
+        """
+        failed = SubsystemQuality.failed(reason)
         player = PlayerState(
             position=self._last_known_player_pos,
-            hp=1000,
-            max_hp=1000,
-            mana=500,
-            max_mana=500,
-            level=50,
+            hp=0,
+            max_hp=0,
+            mana=0,
+            max_mana=0,
+            level=0,
             is_in_combat=False,
             is_stuck=False,
         )
@@ -274,4 +374,12 @@ class LivePerceptionSource(PerceptionSource):
             visible_entities=[],
             battle_list=[],
             mode=self.mode,
+            perception_quality=PerceptionQuality(
+                capture=failed,
+                vitals=failed,
+                battle=failed,
+                tiles=failed,
+                inventory=failed,
+                position=SubsystemQuality.unknown("absolute_position_not_tracked"),
+            ),
         )

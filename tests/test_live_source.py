@@ -132,14 +132,22 @@ class TestLivePerceptionSource(unittest.TestCase):
             self.assertGreater(self.world_model.total_tiles, 0)
             player_tile = self.world_model.get_tile(self.source._last_known_player_pos)
             self.assertIsNotNone(player_tile)
-            self.assertGreaterEqual(player_tile.visit_count, 1)
+            # Phase 2: absolute position is not tracked yet, so no player
+            # visit is recorded against the placeholder coordinate.
+            self.assertEqual(player_tile.visit_count, 0)
+            self.assertTrue(state.perception_quality.tiles.is_reliable)
+            self.assertFalse(state.perception_quality.position.is_reliable)
+            self.assertFalse(state.perception_quality.can_move)
 
     def test_capture_failure_fallback(self):
-        # Mock capture throwing an exception or returning empty
+        # Capture failure yields unknown state, never invented full HP.
         with patch.object(self.capture, "capture_frame", side_effect=RuntimeError("Device disconnected")):
             state = self.source.capture_frame()
             self.assertIsInstance(state, GameState)
-            self.assertIsNotNone(state.player)
+            self.assertEqual((state.player.hp, state.player.max_hp), (0, 0))
+            self.assertEqual(state.battle_list, [])
+            self.assertFalse(state.perception_quality.capture.is_reliable)
+            self.assertFalse(state.perception_quality.is_reliable_for_actuation)
 
     def test_empty_frame_handling(self):
         with patch.object(self.capture, "capture_frame", return_value=[]):
@@ -208,8 +216,11 @@ class TestInventoryPipelineContract(unittest.TestCase):
         patches = self._patched_capture(rois_no_vitals)
         with patches[0], patches[1], patches[2]:
             state = self.source.capture_frame()
-        # Vitals path degraded to defaults instead of raising...
-        self.assertEqual(state.player.hp, state.player.max_hp)
+        # Vitals path fails closed instead of raising or inventing full HP:
+        # unknown vitals are 0/0 with FAILED quality.
+        self.assertEqual((state.player.hp, state.player.max_hp), (0, 0))
+        self.assertFalse(state.perception_quality.vitals.is_reliable)
+        self.assertIn("vitals", state.perception_quality.critical_failures)
 
         # ...while an absent inventory key still raises.
         rois_no_inventory = {

@@ -71,6 +71,7 @@ class AgentCoordinator:
         self._frame_listeners: List[Callable[[bytes], None]] = []
 
         self._current_route_name: Optional[str] = None
+        self._perception_degraded_since: Dict[str, float] = {}
         self._fps: float = 0.0
         self._last_tick_time: float = 0.0
 
@@ -243,6 +244,8 @@ class AgentCoordinator:
                         switch_target_hp_diff=self.config.switch_target_hp_diff,
                         dashboard_host=self.config.dashboard_host,
                         dashboard_port=self.config.dashboard_port,
+                        dashboard_token=self.config.dashboard_token,
+                        perception_source=self.config.perception_source,
                         telemetry_broadcast_hz=self.config.telemetry_broadcast_hz,
                     )
                     self.agent.config = self.config
@@ -319,28 +322,61 @@ class AgentCoordinator:
         )
         mode_val = self.config.bot_mode.value
 
-        player_data = {"x": 0, "y": 0, "z": 7, "hp_percent": 100.0, "mana_percent": 100.0}
-        combat_data = {"target_id": None, "target_name": "None", "engagement_status": "IDLE", "target_hp_percent": 0.0, "target_locked": False}
+        # Unknown values are null, never invented healthy defaults.
+        player_data = {"x": None, "y": None, "z": None, "hp_percent": None, "mana_percent": None}
+        combat_data = {"target_id": None, "target_name": "None", "engagement_status": "IDLE", "target_hp_percent": None, "target_locked": False, "battle_status": "UNKNOWN"}
         route_data = {"name": self._current_route_name or "None", "waypoint_index": 0, "total_waypoints": 0}
+        perception_data: Dict[str, Any] = {
+            "reliable_for_actuation": False,
+            "critical_failures": ["capture"],
+            "subsystems": {},
+            "degraded_since": {},
+            "actuation_blocked": True,
+        }
 
         if game_state and game_state.player:
+            quality = game_state.perception_quality
             player_data = {
-                "x": game_state.player.position.x,
-                "y": game_state.player.position.y,
-                "z": game_state.player.position.z,
-                "hp_percent": game_state.player.hp_percentage,
-                "mana_percent": game_state.player.mana_percentage,
+                "x": game_state.player.position.x if quality.position.is_reliable else None,
+                "y": game_state.player.position.y if quality.position.is_reliable else None,
+                "z": game_state.player.position.z if quality.position.is_reliable else None,
+                "hp_percent": game_state.player.hp_percentage if quality.vitals.is_reliable else None,
+                "mana_percent": game_state.player.mana_percentage if quality.vitals.is_reliable else None,
             }
+            # Track since when each subsystem has been unreliable.
+            for name in quality.SUBSYSTEMS:
+                if quality.get(name).is_reliable:
+                    self._perception_degraded_since.pop(name, None)
+                elif name not in self._perception_degraded_since:
+                    self._perception_degraded_since[name] = now
+            perception_data = {
+                "reliable_for_actuation": quality.is_reliable_for_actuation,
+                "critical_failures": list(quality.critical_failures),
+                "subsystems": quality.to_dict(),
+                "degraded_since": dict(self._perception_degraded_since),
+                "actuation_blocked": not quality.is_reliable_for_actuation,
+                "can_heal": quality.can_heal,
+                "can_attack": quality.can_attack,
+                "can_move": quality.can_move,
+            }
+            combat_data["battle_status"] = quality.battle.status.value
+            if not quality.battle.is_reliable:
+                # Distinguish detector failure from "no enemies".
+                combat_data["target_name"] = "Unknown (battle detector failed)"
 
-        if hasattr(self.agent, "combat_manager"):
+        battle_reliable = bool(
+            game_state and game_state.perception_quality.battle.is_reliable
+        )
+        if battle_reliable and hasattr(self.agent, "combat_manager"):
             cm = self.agent.combat_manager
             target = cm.active_target
             combat_data = {
                 "target_id": target.id if target else None,
                 "target_name": target.name if target else "None",
                 "engagement_status": cm.engagement_status.value if hasattr(cm.engagement_status, "value") else str(cm.engagement_status),
-                "target_hp_percent": target.hp_percentage if target else 0.0,
+                "target_hp_percent": target.hp_percentage if target else None,
                 "target_locked": target is not None,
+                "battle_status": combat_data["battle_status"],
             }
 
         if hasattr(self.agent, "route_follower") and self.agent.route_follower.route:
@@ -359,6 +395,7 @@ class AgentCoordinator:
             "player": player_data,
             "combat": combat_data,
             "route": route_data,
+            "perception": perception_data,
             "fps": round(self._fps, 1),
             "metrics": {
                 "tick_rate_fps": round(self._fps, 1),

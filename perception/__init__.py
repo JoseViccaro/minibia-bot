@@ -14,6 +14,7 @@ from perception.inventory_detector import (
 )
 from perception.live_source import LivePerceptionSource
 from perception.mock_source import MockPerceptionSource
+from perception.unavailable_source import UnavailablePerceptionSource
 from perception.player_detector import PlayerDetectionResult, PlayerDetector
 from perception.roi_segmenter import ROIDefinition, ROISegmenter, ROIType
 from perception.screen_capture import (
@@ -30,6 +31,7 @@ from perception.world_synchronizer import WorldModelSynchronizer
 __all__ = [
     "PerceptionSource",
     "MockPerceptionSource",
+    "UnavailablePerceptionSource",
     "CaptureBackend",
     "CaptureBounds",
     "FrameValidationResult",

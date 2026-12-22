@@ -9,8 +9,11 @@ from core.models import (
     Entity,
     EntityType,
     GameState,
+    PerceptionQuality,
+    PerceptionStatus,
     PlayerState,
     Position,
+    SubsystemQuality,
     Tile,
     TileType,
 )
@@ -87,4 +90,17 @@ class MockPerceptionSource(PerceptionSource):
             visible_entities=list(self.entities),
             battle_list=list(self.entities),
             mode=self.mode,
+            # Explicit simulation: synthetic values are "known" by
+            # construction, but labelled simulated so telemetry can tell
+            # them apart from live perception.
+            perception_quality=PerceptionQuality(
+                **{
+                    name: SubsystemQuality(
+                        status=PerceptionStatus.OK,
+                        confidence=1.0,
+                        reason="simulated",
+                    )
+                    for name in PerceptionQuality.SUBSYSTEMS
+                }
+            ),
         )

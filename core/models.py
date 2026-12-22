@@ -254,6 +254,153 @@ class InventoryState:
         return self.food_count == MAX_FOOD_SLOTS
 
 
+class PerceptionStatus(str, Enum):
+    """Reliability of one perception subsystem for a single tick.
+
+    Only ``OK`` is reliable enough to act on. ``DEGRADED`` means a partial
+    reading exists (useful for display), ``FAILED`` means the detector or
+    capture errored, and ``UNKNOWN`` means the value was never measured
+    (e.g. absolute player position before phase 5 tracking exists).
+    """
+
+    OK = "OK"
+    DEGRADED = "DEGRADED"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class SubsystemQuality:
+    """Quality metadata for one perception subsystem."""
+
+    status: PerceptionStatus = PerceptionStatus.OK
+    confidence: Optional[float] = 1.0
+    reason: Optional[str] = None
+
+    @property
+    def is_reliable(self) -> bool:
+        """True only when the reading may drive actuation."""
+        return self.status is PerceptionStatus.OK
+
+    @classmethod
+    def ok(cls, confidence: Optional[float] = 1.0) -> "SubsystemQuality":
+        return cls(status=PerceptionStatus.OK, confidence=confidence)
+
+    @classmethod
+    def degraded(cls, reason: str, confidence: Optional[float] = None) -> "SubsystemQuality":
+        return cls(status=PerceptionStatus.DEGRADED, confidence=confidence, reason=reason)
+
+    @classmethod
+    def failed(cls, reason: str, confidence: Optional[float] = 0.0) -> "SubsystemQuality":
+        return cls(status=PerceptionStatus.FAILED, confidence=confidence, reason=reason)
+
+    @classmethod
+    def unknown(cls, reason: str) -> "SubsystemQuality":
+        return cls(status=PerceptionStatus.UNKNOWN, confidence=None, reason=reason)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "confidence": self.confidence,
+            "reason": self.reason,
+            "reliable": self.is_reliable,
+        }
+
+
+@dataclass(frozen=True)
+class PerceptionQuality:
+    """Per-subsystem reliability attached to every :class:`GameState`.
+
+    Defaults are ``OK`` so hand-built/synthetic states (tests, explicit
+    simulation) keep their previous meaning; live perception must opt in to
+    reporting failures explicitly.
+
+    Actuation policy (fail closed, granular by action):
+
+    - ``capture``, ``vitals``, ``battle`` and ``tiles`` are *critical*: if any
+      of them is not ``OK`` the agent must not move, attack, follow a route
+      or heal on that tick.
+    - ``position`` additionally gates every movement (route following,
+      recovery, combat approach) because steering needs real coordinates.
+      Healing and attacking do not need coordinates, so they are not blocked
+      by unknown position alone.
+    - ``inventory`` is non-critical for now: no actuation consumes it yet,
+      but its failure is still surfaced instead of defaulted silently.
+    """
+
+    capture: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    vitals: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    battle: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    tiles: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    inventory: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    position: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+
+    CRITICAL_SUBSYSTEMS: Tuple[str, ...] = ("capture", "vitals", "battle", "tiles")
+    SUBSYSTEMS: Tuple[str, ...] = (
+        "capture",
+        "vitals",
+        "battle",
+        "tiles",
+        "inventory",
+        "position",
+    )
+
+    def get(self, subsystem: str) -> SubsystemQuality:
+        return getattr(self, subsystem)
+
+    @property
+    def unreliable_subsystems(self) -> Tuple[str, ...]:
+        """Subsystems that are not OK, in stable order."""
+        return tuple(name for name in self.SUBSYSTEMS if not self.get(name).is_reliable)
+
+    @property
+    def critical_failures(self) -> Tuple[str, ...]:
+        """Critical subsystems that are not OK; any of these blocks actuation."""
+        return tuple(
+            name for name in self.CRITICAL_SUBSYSTEMS if not self.get(name).is_reliable
+        )
+
+    @property
+    def is_reliable_for_actuation(self) -> bool:
+        """True when every critical subsystem is OK."""
+        return not self.critical_failures
+
+    @property
+    def can_heal(self) -> bool:
+        return self.capture.is_reliable and self.vitals.is_reliable
+
+    @property
+    def can_attack(self) -> bool:
+        return self.can_heal and self.battle.is_reliable
+
+    @property
+    def can_move(self) -> bool:
+        return (
+            self.is_reliable_for_actuation
+            and self.position.is_reliable
+        )
+
+    def describe_failures(self) -> str:
+        """Human-readable summary for logs/telemetry, e.g. ``vitals=FAILED(missing_roi)``."""
+        parts = []
+        for name in self.unreliable_subsystems:
+            quality = self.get(name)
+            suffix = f"({quality.reason})" if quality.reason else ""
+            parts.append(f"{name}={quality.status.value}{suffix}")
+        return ", ".join(parts)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            name: self.get(name).to_dict() for name in self.SUBSYSTEMS
+        } | {
+            "critical_failures": list(self.critical_failures),
+            "reliable_for_actuation": self.is_reliable_for_actuation,
+            "can_heal": self.can_heal,
+            "can_attack": self.can_attack,
+            "can_move": self.can_move,
+        }
+
+
 @dataclass(frozen=True)
 class GameState:
     """Immutable snapshot of the entire game world at a single tick."""
@@ -263,6 +410,7 @@ class GameState:
     visible_entities: List[Entity] = field(default_factory=list)
     battle_list: List[Entity] = field(default_factory=list)
     mode: BotMode = BotMode.OBSERVE_ONLY
+    perception_quality: PerceptionQuality = field(default_factory=PerceptionQuality)
 
     @property
     def hostile_entities(self) -> List[Entity]:
@@ -278,6 +426,7 @@ class GameState:
             "visible_entities": [e.to_dict() for e in self.visible_entities],
             "battle_list": [e.to_dict() for e in self.battle_list],
             "mode": self.mode.value,
+            "perception_quality": self.perception_quality.to_dict(),
         }
 
 

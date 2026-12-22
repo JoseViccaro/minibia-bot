@@ -22,6 +22,7 @@ from perception.base import PerceptionSource
 from perception.debug_viewer import DebugViewer
 from perception.live_source import LivePerceptionSource
 from perception.mock_source import MockPerceptionSource
+from perception.unavailable_source import UnavailablePerceptionSource
 from perception.roi_segmenter import ROISegmenter
 from perception.screen_capture import CaptureBackend, ScreenCapture
 from perception.window_locator import WindowLocator
@@ -60,11 +61,23 @@ class MiniBiaAgent:
         )
         if perception_source is not None:
             self.perception = perception_source
+        elif getattr(self.config, "perception_source", "live") == "mock":
+            # Simulation only when explicitly requested (PERCEPTION_SOURCE=mock
+            # or --mock); never as a silent fallback for live failures.
+            logger.warning("Using MockPerceptionSource: explicit simulation mode")
+            self.perception = MockPerceptionSource()
+            self.perception.mode = self.config.bot_mode
         else:
             try:
                 locator = WindowLocator(target_title=getattr(self.config, "target_window_title", "MiniBia"))
                 win_info = locator.find_window() or locator.get_fallback_bounds()
-                capture = ScreenCapture(bounds=win_info.bounds, backend=CaptureBackend.MSS)
+                capture = ScreenCapture(
+                    bounds=win_info.bounds,
+                    backend=CaptureBackend.MSS,
+                    # A failed live capture must surface as FAILED quality,
+                    # not as a synthetic mock frame.
+                    fallback_to_mock=False,
+                )
                 segmenter = ROISegmenter(bounds=win_info.bounds)
                 debug_viewer = DebugViewer()
                 self.perception = LivePerceptionSource(
@@ -73,9 +86,17 @@ class MiniBiaAgent:
                     debug_viewer=debug_viewer,
                     mode=self.config.bot_mode,
                     world_model=self.world_model,
+                    min_vitals_confidence=self.config.perception_confidence_threshold,
                 )
-            except Exception:
-                self.perception = MockPerceptionSource()
+            except Exception as exc:
+                logger.exception(
+                    "Live perception failed to start; agent will stay "
+                    "non-operational (no actuation) instead of using mock data"
+                )
+                self.perception = UnavailablePerceptionSource(
+                    reason=f"live_perception_startup_failed:{type(exc).__name__}",
+                    mode=self.config.bot_mode,
+                )
         if game_interface is not None:
             self.control = game_interface
         elif self.config.bot_mode == BotMode.OBSERVE_ONLY:
@@ -101,6 +122,7 @@ class MiniBiaAgent:
         self.combat_manager = combat_manager or CombatManager(self.config.combat_config)
 
         self._running = False
+        self._last_perception_signature: str = ""
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
@@ -135,18 +157,43 @@ class MiniBiaAgent:
 
     def _step(self, tick: int) -> None:
         """Execute a single perception-mapping-decision cycle."""
-        # 1. Perception
-        game_state: GameState = self.perception.capture_frame()
+        # 1. Perception. A perception exception (e.g. the inventory
+        # raise-through contract) is a no-actuation tick, not a crash and
+        # never a reason to act on stale/invented state.
+        try:
+            game_state: GameState = self.perception.capture_frame()
+        except Exception as exc:
+            logger.error(
+                "Perception failed on tick %s (%s: %s); skipping actuation",
+                tick, type(exc).__name__, exc,
+            )
+            self.control.stop_actions()
+            return
 
-        # 2. World Model Update
-        if game_state.visible_tiles:
+        quality = game_state.perception_quality
+        self._log_perception_quality(tick, game_state)
+
+        # 2. World Model Update: only from reliable readings. Low-confidence
+        # tiles, unknown position and failed battle detection must not
+        # contaminate the map with invented terrain/visits/threats.
+        if game_state.visible_tiles and quality.tiles.is_reliable:
             self.world_model.update_batch(game_state.visible_tiles)
-        self.world_model.record_player_visit(game_state.player.position)
-
-        for entity in game_state.hostile_entities:
-            self.world_model.record_threat(entity.position, count=1)
+        if quality.position.is_reliable:
+            self.world_model.record_player_visit(game_state.player.position)
+            if quality.battle.is_reliable:
+                for entity in game_state.hostile_entities:
+                    self.world_model.record_threat(entity.position, count=1)
 
         player_pos = game_state.player.position
+
+        # Fail-closed gate: with any critical subsystem unreliable
+        # (capture/vitals/battle/tiles) there is no healing, attacking,
+        # recovery or route following on this tick. Actuation resumes
+        # automatically on the first reliable tick.
+        if not quality.is_reliable_for_actuation:
+            self.control.stop_actions()
+            self._log_tick(tick, game_state)
+            return
 
         # 3. Step 2: Safety & Emergency Healing Check (HEALING)
         if game_state.player.hp_percentage <= self.config.emergency_hp_threshold_percent:
@@ -179,7 +226,7 @@ class MiniBiaAgent:
             if self.recovery_controller.state in (RecoveryState.LOCAL_REROUTE, RecoveryState.BACKTRACKING):
                 self.recovery_controller.report_progress(player_pos)
                 next_step = self.recovery_controller.get_recovery_step()
-                if next_step is not None and self.config.bot_mode != BotMode.OBSERVE_ONLY:
+                if next_step is not None and quality.can_move and self.config.bot_mode != BotMode.OBSERVE_ONLY:
                     dx = _sign(next_step.x - player_pos.x)
                     dy = _sign(next_step.y - player_pos.y)
                     if (dx, dy) in _DELTA_TO_DIRECTION:
@@ -209,7 +256,7 @@ class MiniBiaAgent:
                         if self.combat_manager.can_attack():
                             self.control.attack(active_target.id)
                             self.combat_manager.record_attack()
-                    elif engagement_status == EngagementStatus.APPROACHING:
+                    elif engagement_status == EngagementStatus.APPROACHING and quality.can_move:
                         dx = _sign(active_target.position.x - player_pos.x)
                         dy = _sign(active_target.position.y - player_pos.y)
                         if (dx, dy) in _DELTA_TO_DIRECTION:
@@ -232,7 +279,7 @@ class MiniBiaAgent:
                     self.state_machine.transition_to(BotState.TRAVELLING, reason="Navigating active route")
 
                 steering = self.route_follower.get_steering(player_pos)
-                if steering is not None and steering.direction is not None and self.config.bot_mode != BotMode.OBSERVE_ONLY:
+                if steering is not None and steering.direction is not None and quality.can_move and self.config.bot_mode != BotMode.OBSERVE_ONLY:
                     self.control.move(steering.direction)
 
                 self._log_tick(tick, game_state)
@@ -246,13 +293,29 @@ class MiniBiaAgent:
 
         self._log_tick(tick, game_state)
 
+    def _log_perception_quality(self, tick: int, game_state: GameState) -> None:
+        """Log perception degradation/recovery transitions (not every tick)."""
+        quality = game_state.perception_quality
+        signature = quality.describe_failures()
+        if signature == self._last_perception_signature:
+            return
+        self._last_perception_signature = signature
+        if signature:
+            logger.warning(
+                "Perception degraded on tick %s: %s (actuation blocked: %s)",
+                tick, signature, not quality.is_reliable_for_actuation,
+            )
+        else:
+            logger.info("Perception reliable again on tick %s", tick)
+
     def _log_tick(self, tick: int, game_state: GameState) -> None:
         """Log state telemetry periodically."""
         if tick % 10 == 0:
             logger.info(
                 f"[Tick {tick}] State: {self.state_machine.current_state.value} | "
                 f"Player: {game_state.player.position.as_tuple()} | "
-                f"HP: {game_state.player.hp_percentage:.1f}% | "
+                f"HP: {game_state.player.hp_percentage:.1f}%"
+                f"{'' if game_state.perception_quality.vitals.is_reliable else ' (unknown)'} | "
                 f"Explored Tiles: {self.world_model.explored_tiles_count}",
                 extra={
                     "extra_data": {
@@ -300,9 +363,17 @@ def main() -> None:
     parser.add_argument("--dashboard", action="store_true", help="Launch interactive web HUD dashboard")
     parser.add_argument("--host", type=str, default=None, help="Dashboard server host")
     parser.add_argument("--port", type=int, default=None, help="Dashboard server port")
+    parser.add_argument(
+        "--mock", "--simulation", dest="mock", action="store_true",
+        help="Explicitly use synthetic mock perception (simulation only)",
+    )
     args = parser.parse_args()
 
     config = get_config()
+    if args.mock:
+        from dataclasses import replace
+
+        config = replace(config, perception_source="mock")
     setup_logging(config)
 
     if args.dashboard:

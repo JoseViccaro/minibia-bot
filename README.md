@@ -126,3 +126,25 @@ loopback origins and foreign-`Origin` control requests are rejected.
 - Set `DASHBOARD_TOKEN` in `.env` for a fixed token (letters, digits and
   `. _ ~ -` only). It is **required** if `DASHBOARD_HOST` is not loopback;
   the server refuses to start otherwise. Prefer keeping it on loopback.
+
+## 👁️ Perception reliability (fail closed)
+
+Every `GameState` carries per-subsystem quality (`capture`, `vitals`,
+`battle`, `tiles`, `inventory`, `position`). Detector failures report
+unknown values instead of invented healthy ones: no full HP on vitals
+failure, no "empty battle list" on battle-detector failure, and no
+walkable tile grid on decode failure. Low-confidence tiles are dropped
+before reaching the WorldModel.
+
+If any critical subsystem (`capture`, `vitals`, `battle`, `tiles`) is not
+reliable, the agent does not heal, attack, recover or follow a route on
+that tick; it resumes automatically when perception is reliable again.
+Absolute player position is not tracked yet, so movement stays blocked in
+live mode until position tracking lands, while healing/attacking can use
+their own reliable inputs. Dashboard telemetry shows unknown HP/coords as
+unknown and distinguishes battle-detector failure from "no enemies".
+
+Mock perception is simulation only: enable it explicitly with
+`PERCEPTION_SOURCE=mock` or `--mock`. If live perception fails to start,
+the agent stays non-operational and logs the error instead of silently
+using synthetic data.
