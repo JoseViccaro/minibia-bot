@@ -46,6 +46,9 @@ class BotConfig:
 
     screen_capture_fps: int = 15
     perception_confidence_threshold: float = 0.85
+    # "live" (default) or "mock". Mock/simulation is only used when asked
+    # for explicitly; a live startup failure never falls back to mock.
+    perception_source: str = "live"
 
     heal_hp_threshold_percent: float = 60.0
     emergency_hp_threshold_percent: float = 30.0
@@ -114,6 +117,7 @@ class BotConfig:
             log_file_path=os.getenv("LOG_FILE_PATH", "logs/bot.log"),
             screen_capture_fps=int(os.getenv("SCREEN_CAPTURE_FPS", "15")),
             perception_confidence_threshold=float(os.getenv("PERCEPTION_CONFIDENCE_THRESHOLD", "0.85")),
+            perception_source=os.getenv("PERCEPTION_SOURCE", "live").strip().lower(),
             heal_hp_threshold_percent=float(os.getenv("HEAL_HP_THRESHOLD_PERCENT", "60.0")),
             emergency_hp_threshold_percent=float(os.getenv("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0")),
             retreat_danger_threshold=float(os.getenv("RETREAT_DANGER_THRESHOLD", "50.0")),

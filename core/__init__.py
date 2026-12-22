@@ -19,6 +19,9 @@ from core.models import (
     PlayerState,
     GameState,
     BotMode,
+    PerceptionQuality,
+    PerceptionStatus,
+    SubsystemQuality,
 )
 
 __all__ = [
@@ -37,4 +40,7 @@ __all__ = [
     "PlayerState",
     "GameState",
     "BotMode",
+    "PerceptionQuality",
+    "PerceptionStatus",
+    "SubsystemQuality",
 ]

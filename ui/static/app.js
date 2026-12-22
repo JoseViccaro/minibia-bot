@@ -129,26 +129,43 @@ document.addEventListener("DOMContentLoaded", () => {
   function handleTelemetry(t) {
     updateStatusBadges(t.status, t.mode, t.fsm_state, t.fps);
 
-    // Player Vitals
+    // Player Vitals: null means unknown (detector failed), not 0%/100%.
     if (t.player) {
-      const hp = Math.max(0, Math.min(100, t.player.hp_percent || 0));
+      const hpKnown = t.player.hp_percent !== null && t.player.hp_percent !== undefined;
+      const hp = hpKnown ? Math.max(0, Math.min(100, t.player.hp_percent)) : 0;
       hpBar.style.width = `${hp}%`;
-      hpText.textContent = `${hp.toFixed(1)}%`;
+      hpText.textContent = hpKnown ? `${hp.toFixed(1)}%` : "unknown";
 
-      const mana = Math.max(0, Math.min(100, t.player.mana_percent || 0));
+      const manaKnown = t.player.mana_percent !== null && t.player.mana_percent !== undefined;
+      const mana = manaKnown ? Math.max(0, Math.min(100, t.player.mana_percent)) : 0;
       manaBar.style.width = `${mana}%`;
-      manaText.textContent = `${mana.toFixed(1)}%`;
+      manaText.textContent = manaKnown ? `${mana.toFixed(1)}%` : "unknown";
 
-      coordX.textContent = t.player.x !== undefined ? t.player.x : 0;
-      coordY.textContent = t.player.y !== undefined ? t.player.y : 0;
-      coordZ.textContent = t.player.z !== undefined ? t.player.z : 7;
+      coordX.textContent = t.player.x !== null && t.player.x !== undefined ? t.player.x : "?";
+      coordY.textContent = t.player.y !== null && t.player.y !== undefined ? t.player.y : "?";
+      coordZ.textContent = t.player.z !== null && t.player.z !== undefined ? t.player.z : "?";
+    }
+
+    // Perception reliability: log transitions so failures are visible.
+    if (t.perception) {
+      const failures = (t.perception.critical_failures || []).join(",");
+      const signature = failures || "ok";
+      if (signature !== handleTelemetry._perceptionSignature) {
+        handleTelemetry._perceptionSignature = signature;
+        if (failures) {
+          logMsg(`Perception degraded (${failures}); actuation blocked.`);
+        } else {
+          logMsg("Perception reliable.");
+        }
+      }
     }
 
     // Combat
     if (t.combat) {
       targetName.textContent = t.combat.target_name || "None";
       engagementStatus.textContent = t.combat.engagement_status || "IDLE";
-      targetHp.textContent = `${(t.combat.target_hp_percent || 0).toFixed(0)}%`;
+      const targetHpKnown = t.combat.target_hp_percent !== null && t.combat.target_hp_percent !== undefined;
+      targetHp.textContent = targetHpKnown ? `${t.combat.target_hp_percent.toFixed(0)}%` : "unknown";
     }
 
     // Route
