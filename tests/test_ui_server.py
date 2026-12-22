@@ -16,9 +16,15 @@ from ui.coordinator import AgentCoordinator, CoordinatorStatus
 from ui.server import (
     app,
     set_coordinator,
+    set_dashboard_token,
     set_route_recorder,
     set_storage_manager,
+    validate_dashboard_bind,
 )
+
+TEST_TOKEN = "test-token-123"
+AUTH_HEADERS = {"X-Dashboard-Token": TEST_TOKEN}
+WS_PROTOCOLS = ["minibia-dashboard", f"token.{TEST_TOKEN}"]
 
 
 class TestUiServer(unittest.TestCase):
@@ -46,14 +52,16 @@ class TestUiServer(unittest.TestCase):
         self.route_recorder = RouteRecorder()
 
         # Inject test dependencies
+        set_dashboard_token(TEST_TOKEN, explicit=True)
         set_coordinator(self.coordinator)
         set_storage_manager(self.storage_manager)
         set_route_recorder(self.route_recorder)
 
-        self.client = TestClient(app)
+        self.client = TestClient(app, headers=AUTH_HEADERS)
 
     def tearDown(self) -> None:
         self.coordinator.stop()
+        set_dashboard_token(None)
 
     def test_get_status_endpoint(self) -> None:
         """GET /api/status returns coordinator and bot status."""
@@ -148,17 +156,118 @@ class TestUiServer(unittest.TestCase):
 
     def test_websocket_telemetry_endpoint(self) -> None:
         """WebSocket /ws/telemetry connects and receives initial message."""
-        with self.client.websocket_connect("/ws/telemetry") as ws:
+        with self.client.websocket_connect("/ws/telemetry", subprotocols=WS_PROTOCOLS) as ws:
             ws.send_text("ping")
             resp = ws.receive_text()
             self.assertEqual(resp, "pong")
 
     def test_websocket_stream_endpoint(self) -> None:
         """WebSocket /ws/stream connects and sends ping/pong."""
-        with self.client.websocket_connect("/ws/stream") as ws:
+        with self.client.websocket_connect("/ws/stream", subprotocols=WS_PROTOCOLS) as ws:
             ws.send_text("ping")
             resp = ws.receive_text()
             self.assertEqual(resp, "pong")
+
+
+class TestDashboardSecurity(unittest.TestCase):
+    """Phase 1: token auth, CORS/Origin restrictions, bind guard."""
+
+    def setUp(self) -> None:
+        set_dashboard_token(TEST_TOKEN, explicit=True)
+        self.anon = TestClient(app)
+        self.authed = TestClient(app, headers=AUTH_HEADERS)
+
+    def tearDown(self) -> None:
+        set_dashboard_token(None)
+
+    def test_api_requires_token(self) -> None:
+        for method, path in [
+            ("GET", "/api/status"),
+            ("GET", "/api/routes"),
+            ("POST", "/api/control/start"),
+            ("POST", "/api/control/emergency-stop"),
+            ("POST", "/api/control/mode"),
+            ("POST", "/api/routes/record/start"),
+        ]:
+            res = self.anon.request(method, path, json={} if method == "POST" else None)
+            self.assertEqual(res.status_code, 401, f"{method} {path}")
+
+    def test_wrong_token_rejected_correct_token_accepted(self) -> None:
+        bad = TestClient(app, headers={"X-Dashboard-Token": "wrong"})
+        self.assertEqual(bad.get("/api/status").status_code, 401)
+        res = self.authed.get("/api/status")
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn(TEST_TOKEN, res.text)
+
+    def test_bearer_token_accepted(self) -> None:
+        client = TestClient(app, headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+        self.assertEqual(client.get("/api/status").status_code, 200)
+
+    def test_index_public_and_token_not_injected(self) -> None:
+        res = self.anon.get("/")
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn(TEST_TOKEN, res.text)
+
+    def test_foreign_origin_post_rejected_even_with_token(self) -> None:
+        res = self.authed.post(
+            "/api/control/emergency-stop",
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(res.status_code, 403)
+
+    def test_loopback_origin_post_allowed(self) -> None:
+        res = self.authed.post(
+            "/api/control/emergency-stop",
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        self.assertEqual(res.status_code, 200)
+
+    def test_cors_only_loopback_origins(self) -> None:
+        evil = self.anon.options(
+            "/api/control/start",
+            headers={
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        self.assertNotIn("access-control-allow-origin", evil.headers)
+        local = self.anon.options(
+            "/api/control/start",
+            headers={
+                "Origin": "http://127.0.0.1:8000",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        self.assertEqual(
+            local.headers.get("access-control-allow-origin"),
+            "http://127.0.0.1:8000",
+        )
+
+    def test_websocket_requires_token(self) -> None:
+        from starlette.websockets import WebSocketDisconnect
+
+        for path in ("/ws/telemetry", "/ws/stream"):
+            with self.assertRaises(WebSocketDisconnect):
+                with self.anon.websocket_connect(path) as ws:
+                    ws.receive_text()
+            with self.assertRaises(WebSocketDisconnect):
+                with self.anon.websocket_connect(
+                    path, subprotocols=["minibia-dashboard", "token.wrong"]
+                ) as ws:
+                    ws.receive_text()
+            with self.authed.websocket_connect(path, subprotocols=WS_PROTOCOLS) as ws:
+                ws.send_text("ping")
+                self.assertEqual(ws.receive_text(), "pong")
+
+    def test_non_loopback_bind_requires_explicit_token(self) -> None:
+        with self.assertRaises(RuntimeError):
+            validate_dashboard_bind("0.0.0.0", None)
+        with self.assertRaises(RuntimeError):
+            validate_dashboard_bind("192.168.1.10", None)
+        validate_dashboard_bind("0.0.0.0", "explicit-token")
+        validate_dashboard_bind("127.0.0.1", None)
+        validate_dashboard_bind("localhost", None)
+        validate_dashboard_bind("::1", None)
 
 
 if __name__ == "__main__":

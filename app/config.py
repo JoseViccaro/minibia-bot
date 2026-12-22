@@ -6,7 +6,7 @@ without introducing magic values into domain components.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -65,6 +65,10 @@ class BotConfig:
 
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8000
+    # Explicit dashboard auth token. None => an ephemeral token is generated
+    # per process start (loopback only; see ui/server.py). repr=False so the
+    # secret never leaks through config reprs/logs.
+    dashboard_token: Optional[str] = field(default=None, repr=False)
     telemetry_broadcast_hz: float = 10.0
 
     @property
@@ -124,6 +128,7 @@ class BotConfig:
             switch_target_hp_diff=float(os.getenv("SWITCH_TARGET_HP_DIFF", "30.0")),
             dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=int(os.getenv("DASHBOARD_PORT", "8000")),
+            dashboard_token=os.getenv("DASHBOARD_TOKEN") or None,
             telemetry_broadcast_hz=float(os.getenv("TELEMETRY_BROADCAST_HZ", "10.0")),
         )
 

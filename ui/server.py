@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import asyncio
-import os
+import ipaddress
+import json
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import BotConfig, get_config
 from app.logger import get_logger
@@ -22,6 +26,173 @@ from storage.route_storage import RouteStorageManager
 from ui.coordinator import AgentCoordinator, CoordinatorStatus
 
 logger = get_logger("minibia.ui.server")
+
+# ---------------------------------------------------------------------------
+# Dashboard authentication
+#
+# Threat model: the dashboard can start/stop the bot and stream the game
+# screen, so every /api/* endpoint and both WebSockets require a token.
+# A malicious website must not be able to call the local dashboard (CSRF /
+# DNS-rebinding style attacks) nor read the token:
+#   * the token is never injected into the served HTML/JS and never appears
+#     in a URL, /api/status, or request logs;
+#   * CORS only allows loopback origins of this dashboard;
+#   * state-changing requests with a foreign Origin header are rejected;
+#   * binding to a non-loopback host requires an explicit DASHBOARD_TOKEN.
+# If DASHBOARD_TOKEN is not configured, an ephemeral token is generated per
+# process start and printed once to the local console only (not the log
+# file); the user pastes it into the dashboard UI, which keeps it in
+# sessionStorage. Local processes running as the same user are out of scope.
+# ---------------------------------------------------------------------------
+
+TOKEN_HEADER = "x-dashboard-token"
+WS_AUTH_SUBPROTOCOL_PREFIX = "token."
+WS_PUBLIC_SUBPROTOCOL = "minibia-dashboard"
+
+_dashboard_token: Optional[str] = None
+_dashboard_token_explicit: bool = False
+_ephemeral_token_announced: bool = False
+
+
+def is_loopback_host(host: str) -> bool:
+    """True for localhost / 127.0.0.0/8 / ::1 bind addresses."""
+    host = (host or "").strip().lower().strip("[]")
+    if host in ("localhost", ""):
+        return host == "localhost"
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_dashboard_bind(host: str, explicit_token: Optional[str]) -> None:
+    """Refuse to expose the dashboard beyond loopback without a set token."""
+    if not is_loopback_host(host) and not explicit_token:
+        raise RuntimeError(
+            f"Refusing to start dashboard on non-loopback host {host!r} without "
+            "an explicit DASHBOARD_TOKEN. Set DASHBOARD_TOKEN in the environment "
+            "or .env, or bind to 127.0.0.1."
+        )
+
+
+def set_dashboard_token(token: Optional[str], explicit: bool = True) -> None:
+    """Set/clear the active token (used by startup wiring and tests)."""
+    global _dashboard_token, _dashboard_token_explicit, _ephemeral_token_announced
+    _dashboard_token = token
+    _dashboard_token_explicit = bool(token) and explicit
+    _ephemeral_token_announced = False
+
+
+def get_dashboard_token() -> str:
+    """Active token: configured DASHBOARD_TOKEN or ephemeral per-process one."""
+    global _dashboard_token, _dashboard_token_explicit
+    if _dashboard_token is None:
+        configured = get_config().dashboard_token
+        if configured:
+            # The token travels as a WebSocket subprotocol, so it must be
+            # token-safe; reject anything else with a clear message.
+            if not all(c.isalnum() or c in "._~-" for c in configured):
+                raise RuntimeError(
+                    "DASHBOARD_TOKEN may only contain letters, digits and . _ ~ - "
+                    "(it is sent as a WebSocket subprotocol)."
+                )
+            _dashboard_token = configured
+            _dashboard_token_explicit = True
+        else:
+            _dashboard_token = secrets.token_urlsafe(32)
+            _dashboard_token_explicit = False
+    return _dashboard_token
+
+
+def _token_matches(candidate: Optional[str]) -> bool:
+    if not candidate:
+        return False
+    return secrets.compare_digest(candidate, get_dashboard_token())
+
+
+def _origin_is_local(origin: Optional[str], host_header: Optional[str]) -> bool:
+    """Accept no Origin (non-browser client) or a same-host/loopback Origin."""
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if host_header and parsed.netloc.lower() == host_header.lower():
+        return True
+    return is_loopback_host(parsed.hostname)
+
+
+def _announce_ephemeral_token() -> None:
+    """Print an ephemeral token once to the local console (never to logs)."""
+    global _ephemeral_token_announced
+    token = get_dashboard_token()
+    if _dashboard_token_explicit or _ephemeral_token_announced:
+        return
+    _ephemeral_token_announced = True
+    print(
+        "\nMiniBia dashboard token (ephemeral, this run only):\n"
+        f"  {token}\n"
+        "Paste it into the dashboard when prompted. "
+        "Set DASHBOARD_TOKEN to use a fixed token.\n",
+        flush=True,
+    )
+
+
+class DashboardAuthMiddleware:
+    """Require the dashboard token on /api/* and API-docs paths.
+
+    The index page and static assets stay public: they contain no secrets
+    (the token is entered by the user and kept in sessionStorage).
+    """
+
+    PROTECTED_PREFIXES = ("/api/", "/docs", "/redoc", "/openapi.json")
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith(self.PROTECTED_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        if scope["method"] not in ("GET", "HEAD", "OPTIONS") and not _origin_is_local(
+            headers.get("origin"), headers.get("host")
+        ):
+            await self._reject(send, 403, "Foreign Origin rejected.")
+            return
+        candidate = headers.get(TOKEN_HEADER)
+        if not candidate:
+            auth = headers.get("authorization", "")
+            if auth.lower().startswith("bearer "):
+                candidate = auth[7:].strip()
+        if not _token_matches(candidate):
+            await self._reject(send, 401, "Missing or invalid dashboard token.")
+            return
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _reject(send: Send, code: int, detail: str) -> None:
+        body = json.dumps({"detail": detail}).encode()
+        await send({
+            "type": "http.response.start",
+            "status": code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+
+def _websocket_authorized(websocket: WebSocket) -> bool:
+    """Token via Sec-WebSocket-Protocol (avoids query strings and logs)."""
+    if not _origin_is_local(websocket.headers.get("origin"), websocket.headers.get("host")):
+        return False
+    offered = websocket.headers.get("sec-websocket-protocol", "")
+    for proto in (p.strip() for p in offered.split(",")):
+        if proto.startswith(WS_AUTH_SUBPROTOCOL_PREFIX):
+            return _token_matches(proto[len(WS_AUTH_SUBPROTOCOL_PREFIX):])
+    return False
 
 # Global instances (initialized on lifespan or dependency injection)
 _coordinator: Optional[AgentCoordinator] = None
@@ -69,6 +240,9 @@ def set_route_recorder(rec: RouteRecorder) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager initializing coordinator and background resources."""
+    config = get_config()
+    validate_dashboard_bind(config.dashboard_host, config.dashboard_token)
+    _announce_ephemeral_token()
     logger.info("Starting MiniBia Dashboard Server...")
     coord = get_coordinator()
     get_storage_manager()
@@ -97,13 +271,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS middleware
+# Auth first, CORS second: Starlette wraps in reverse order, so CORS stays
+# outermost and answers preflights before auth runs.
+app.add_middleware(DashboardAuthMiddleware)
+
+# CORS: only this dashboard's own loopback origins (any local port, so a
+# custom DASHBOARD_PORT keeps working). Never "*" with credentials.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?",
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Dashboard-Token"],
 )
 
 
@@ -141,7 +320,7 @@ class ConnectionManager:
         self._lock = asyncio.Lock()
 
     async def connect_telemetry(self, websocket: WebSocket) -> None:
-        await websocket.accept()
+        await websocket.accept(subprotocol=WS_PUBLIC_SUBPROTOCOL)
         async with self._lock:
             self.telemetry_connections.append(websocket)
 
@@ -160,7 +339,7 @@ class ConnectionManager:
                 await self.disconnect_telemetry(ws)
 
     async def connect_stream(self, websocket: WebSocket) -> None:
-        await websocket.accept()
+        await websocket.accept(subprotocol=WS_PUBLIC_SUBPROTOCOL)
         async with self._lock:
             self.stream_connections.append(websocket)
 
@@ -383,6 +562,9 @@ async def stop_recording_route(req: Optional[RouteRecordStopRequest] = None) -> 
 # WebSocket Endpoints
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket) -> None:
+    if not _websocket_authorized(websocket):
+        await websocket.close(code=4401)
+        return
     await ws_manager.connect_telemetry(websocket)
     coord = get_coordinator()
     coord.add_telemetry_listener(_on_coordinator_telemetry)
@@ -407,6 +589,9 @@ async def websocket_telemetry(websocket: WebSocket) -> None:
 
 @app.websocket("/ws/stream")
 async def websocket_stream(websocket: WebSocket) -> None:
+    if not _websocket_authorized(websocket):
+        await websocket.close(code=4401)
+        return
     await ws_manager.connect_stream(websocket)
     coord = get_coordinator()
     coord.add_frame_listener(_on_coordinator_frame)
