@@ -276,13 +276,16 @@ class MiniBiaAgent:
 def run_dashboard(host: Optional[str] = None, port: Optional[int] = None) -> None:
     """Entrypoint to launch the FastAPI HUD dashboard server."""
     import uvicorn
-    from ui.server import app
+    from ui.server import app, validate_dashboard_bind
 
     config = get_config()
     setup_logging(config)
 
     server_host = host or config.dashboard_host
     server_port = port or config.dashboard_port
+    # Fail fast: never expose the dashboard beyond loopback without an
+    # explicit DASHBOARD_TOKEN (an ephemeral token is loopback-only).
+    validate_dashboard_bind(server_host, config.dashboard_token)
 
     logger.info(f"Starting MiniBia Dashboard at http://{server_host}:{server_port}")
     uvicorn.run(app, host=server_host, port=server_port)

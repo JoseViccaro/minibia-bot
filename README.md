@@ -112,3 +112,17 @@ pytest tests/ -v
 - The bot operates exclusively via standard UI observation and development environment inputs.
 - No anti-cheat circumvention, memory injection, or binary tampering is implemented.
 - `OBSERVE_ONLY` mode guarantees zero keyboard/mouse actuation until explicitly verified.
+
+---
+
+## 🔐 Dashboard security
+
+The dashboard API and WebSockets require an auth token; CORS is limited to
+loopback origins and foreign-`Origin` control requests are rejected.
+
+- By default it binds to `127.0.0.1` and, if `DASHBOARD_TOKEN` is unset,
+  prints an ephemeral token in the server console at startup. Paste it into
+  the dashboard when prompted (it is kept in `sessionStorage`, never in a URL).
+- Set `DASHBOARD_TOKEN` in `.env` for a fixed token (letters, digits and
+  `. _ ~ -` only). It is **required** if `DASHBOARD_HOST` is not loopback;
+  the server refuses to start otherwise. Prefer keeping it on loopback.

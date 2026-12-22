@@ -61,17 +61,42 @@ document.addEventListener("DOMContentLoaded", () => {
     hudMessageLog.style.color = isError ? "var(--accent-red)" : "var(--text-muted)";
   }
 
+  // Dashboard auth token: entered by the user (printed in the server console
+  // when ephemeral, or set via DASHBOARD_TOKEN) and kept only in
+  // sessionStorage. It is never put in a URL.
+  const TOKEN_KEY = "minibiaDashboardToken";
+  function getToken() {
+    let token = sessionStorage.getItem(TOKEN_KEY);
+    if (!token) {
+      token = window.prompt(
+        "Dashboard token (shown in the server console, or your DASHBOARD_TOKEN):"
+      );
+      if (token) sessionStorage.setItem(TOKEN_KEY, token.trim());
+    }
+    return token ? token.trim() : "";
+  }
+  function forgetToken() {
+    sessionStorage.removeItem(TOKEN_KEY);
+  }
+
   // REST API Client Helpers
-  async function apiCall(endpoint, method = "GET", body = null) {
+  async function apiCall(endpoint, method = "GET", body = null, retried = false) {
     try {
       const options = {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Dashboard-Token": getToken(),
+        },
       };
       if (body) {
         options.body = JSON.stringify(body);
       }
       const res = await fetch(endpoint, options);
+      if (res.status === 401 && !retried) {
+        forgetToken();
+        return apiCall(endpoint, method, body, true);
+      }
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail?.message || data.detail || `HTTP Error ${res.status}`);
@@ -140,7 +165,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function connectTelemetryWs() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host || "127.0.0.1:8000";
-    telemetryWs = new WebSocket(`${protocol}//${host}/ws/telemetry`);
+    telemetryWs = new WebSocket(`${protocol}//${host}/ws/telemetry`, ["minibia-dashboard", `token.${getToken()}`]);
 
     telemetryWs.onopen = () => {
       logMsg("Telemetry WebSocket connected.");
@@ -155,7 +180,8 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     };
 
-    telemetryWs.onclose = () => {
+    telemetryWs.onclose = (event) => {
+      if (event.code === 4401) forgetToken();
       setTimeout(connectTelemetryWs, 2000);
     };
 
@@ -167,7 +193,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function connectStreamWs() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host || "127.0.0.1:8000";
-    streamWs = new WebSocket(`${protocol}//${host}/ws/stream`);
+    streamWs = new WebSocket(`${protocol}//${host}/ws/stream`, ["minibia-dashboard", `token.${getToken()}`]);
     streamWs.binaryType = "blob";
 
     streamWs.onopen = () => {
@@ -188,7 +214,8 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     };
 
-    streamWs.onclose = () => {
+    streamWs.onclose = (event) => {
+      if (event.code === 4401) forgetToken();
       streamStatus.className = "indicator-dot disconnected";
       streamStatusText.textContent = "DISCONNECTED";
       setTimeout(connectStreamWs, 2000);
