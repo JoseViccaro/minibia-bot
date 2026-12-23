@@ -185,13 +185,32 @@ class TesseractOCRReader:
             )
 
     def _prepare(self, pil):
-        """Grayscale, upscale and binarise light-on-dark UI text."""
+        """Value-channel, upscale and binarise light-on-dark UI text.
+
+        Battle/chat text is coloured (green names, orange chat, grey
+        level lines): plain luminance pushes saturated green/orange
+        and mid-grey toward the threshold and strokes vanish, which
+        showed up as persistent low OCR confidence at Retina
+        logical scale.  The per-pixel max channel (HSV value) keeps
+        coloured strokes bright against the dark panel.
+        """
         from PIL import Image, ImageOps
 
-        gray = pil.convert("L")
-        if self.upscale > 1:
+        if pil.mode in ("RGB", "RGBA"):
+            channels = pil.convert("RGB").split()
+            gray = channels[0]
+            for channel in channels[1:]:
+                gray = _channel_max(gray, channel)
+        else:
+            gray = pil.convert("L")
+        # Small row crops (battle rows ~67px at 1470 wide) need more
+        # than 2x for Tesseract; scale so height reaches ~160px.
+        factor = self.upscale
+        if gray.height > 0 and gray.height * factor < 160:
+            factor = min(4, max(factor, -(-160 // gray.height)))
+        if factor > 1:
             gray = gray.resize(
-                (gray.width * self.upscale, gray.height * self.upscale),
+                (gray.width * factor, gray.height * factor),
                 Image.LANCZOS,
             )
         # Game UI text is light on dark; Tesseract wants dark on light.
@@ -225,6 +244,13 @@ class TesseractOCRReader:
         except Exception:
             pass
         return None
+
+
+def _channel_max(a, b):
+    """Per-pixel maximum of two L-mode images."""
+    from PIL import ImageChops
+
+    return ImageChops.lighter(a, b)
 
 
 def default_ocr_reader(

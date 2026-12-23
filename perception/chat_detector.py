@@ -62,6 +62,7 @@ class ChatDetector:
         require_panel_confirmation: bool = True,
         reference_width: Optional[int] = None,
         reference_height: Optional[int] = None,
+        tab_centers_ratio: Optional[Sequence[float]] = None,
     ) -> None:
         if dedup_seconds < 0 or tab_strip_height < 0:
             raise ValueError("dedup_seconds/tab_strip_height must be >= 0")
@@ -87,6 +88,11 @@ class ChatDetector:
         # Retina logical captures (~0.6x) still isolate the tab strip.
         self.reference_width = reference_width
         self.reference_height = reference_height
+        # Measured tab centres (desktop: lock/scroll buttons precede
+        # Default and tabs are unequal, so equal cells misalign).
+        self.tab_centers_ratio = (
+            tuple(tab_centers_ratio) if tab_centers_ratio else None
+        )
         self._seen: Dict[str, float] = {}
 
     def detect(
@@ -230,17 +236,37 @@ class ChatDetector:
         highlight_scores: List[int] = []
         unread: List[str] = []
         for index, channel in enumerate(self.channels):
-            x0, x1 = int(index * cell_w), int((index + 1) * cell_w)
+            if (
+                self.tab_centers_ratio
+                and index < len(self.tab_centers_ratio)
+            ):
+                centre = self.tab_centers_ratio[index] * width
+                half = cell_w * 0.45
+                x0, x1 = int(centre - half), int(centre + half)
+            else:
+                x0, x1 = int(index * cell_w), int((index + 1) * cell_w)
+            x0, x1 = max(0, x0), min(width, x1)
             highlight = 0
             red = 0
-            for row in strip:
+            strip_len = len(strip)
+            for row_idx, row in enumerate(strip):
+                # Gold border lines span the strip height; orange
+                # label text sits in the middle rows.  Counting gold
+                # only in the outer rows separates the active tab's
+                # border from inactive orange labels (Default and
+                # Loot labels are both white, so white alone ties).
+                edge_row = (
+                    row_idx < strip_len * 0.3
+                    or row_idx >= strip_len * 0.7
+                )
                 for px in row[x0:x1]:
                     r, g, b = px
-                    # Active tab border: yellow (Default) or green.
-                    if r > 160 and g > 140 and b < 110:
-                        highlight += 1
-                    elif g > 150 and r < 120 and b < 120:
-                        highlight += 1
+                    if r > 190 and g > 190 and b > 180:
+                        highlight += 2
+                    elif edge_row and r > 140 and g > 110 and b < 110 and r > b + 60:
+                        highlight += 3
+                    elif edge_row and g > 150 and r < 120 and b < 120:
+                        highlight += 3
                     # Unread badge: saturated red disc.
                     if r > 170 and g < 80 and b < 80:
                         red += 1
@@ -252,7 +278,7 @@ class ChatDetector:
         if best >= max(8, round(20 * scale_h * scale_w)):
             ranked = sorted(highlight_scores, reverse=True)
             # Require a clear winner, not a tie across tabs.
-            if len(ranked) == 1 or best >= ranked[1] * 1.5:
+            if len(ranked) == 1 or best >= ranked[1] * 1.35:
                 active = self.channels[highlight_scores.index(best)]
         return active, tuple(unread)
 
