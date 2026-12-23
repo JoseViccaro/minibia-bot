@@ -27,6 +27,8 @@ dependencies = []
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
+    # Required by fastapi.testclient.TestClient used in dashboard tests.
+    "httpx>=0.24.0",
 ]
 perception = [
     "numpy>=1.20.0",
@@ -37,7 +39,29 @@ perception = [
 dashboard = [
     "fastapi>=0.100.0",
     "uvicorn>=0.22.0",
+    # Used by ui/coordinator.py to encode the live stream frames.
+    "Pillow>=9.0.0",
+    "numpy>=1.20.0",
 ]
+
+# Flat-layout repo with several top-level packages: list them explicitly so
+# setuptools does not fail auto-discovery (openspec/, tests/, data/ are not
+# importable packages of the distribution).
+[tool.setuptools]
+packages = [
+    "app",
+    "control",
+    "core",
+    "decision",
+    "mapping",
+    "navigation",
+    "perception",
+    "storage",
+    "ui",
+]
+
+[tool.setuptools.package-data]
+ui = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

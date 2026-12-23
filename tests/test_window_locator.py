@@ -4,12 +4,18 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import platform
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
 from perception.screen_capture import CaptureBounds
 from perception.window_locator import WindowInfo, WindowLocator
 
+
+requires_windows = unittest.skipUnless(
+    sys.platform == "win32",
+    "requires the Windows Win32 API (ctypes.windll); runs on Windows CI",
+)
 
 class TestWindowLocatorWindows(unittest.TestCase):
     """Test suite verifying Win32 ctypes window discovery, coordinate calculation, and edge cases."""
@@ -18,6 +24,7 @@ class TestWindowLocatorWindows(unittest.TestCase):
         self.locator = WindowLocator(target_title="MiniBia")
 
     @patch("platform.system", return_value="Windows")
+    @requires_windows
     @patch("ctypes.windll.user32")
     def test_find_window_success_exact_match(self, mock_user32: MagicMock, mock_sys: MagicMock) -> None:
         """Verify successful window matching and bounding box extraction."""
@@ -70,6 +77,7 @@ class TestWindowLocatorWindows(unittest.TestCase):
         self.assertEqual(win_info.dpi_scale, 1.0)
 
     @patch("platform.system", return_value="Windows")
+    @requires_windows
     @patch("ctypes.windll.user32")
     def test_find_window_minimized(self, mock_user32: MagicMock, mock_sys: MagicMock) -> None:
         """Verify minimized window returns None."""
@@ -93,6 +101,7 @@ class TestWindowLocatorWindows(unittest.TestCase):
         self.assertIsNone(win_info)
 
     @patch("platform.system", return_value="Windows")
+    @requires_windows
     @patch("ctypes.windll.user32")
     def test_find_window_not_found(self, mock_user32: MagicMock, mock_sys: MagicMock) -> None:
         """Verify non-matching window title returns None."""
@@ -114,6 +123,7 @@ class TestWindowLocatorWindows(unittest.TestCase):
         self.assertIsNone(win_info)
 
     @patch("platform.system", return_value="Windows")
+    @requires_windows
     @patch("ctypes.windll.user32")
     def test_find_window_dpi_scaling(self, mock_user32: MagicMock, mock_sys: MagicMock) -> None:
         """Verify DPI scaling calculation (e.g. 144 DPI -> 1.5x scale)."""

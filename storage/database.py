@@ -32,6 +32,12 @@ class SQLiteDatabase(StorageProtocol):
             conn.execute("PRAGMA synchronous=NORMAL;")
             yield conn
         finally:
+            try:
+                # Fold the WAL back into the main file so no -wal/-shm
+                # handles linger (Windows cannot delete open files).
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except sqlite3.Error:
+                pass
             conn.close()
 
     def _init_db(self) -> None:
