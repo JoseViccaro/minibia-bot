@@ -1,6 +1,7 @@
 """Unit tests for AgentCoordinator thread lifecycle, concurrency, command queue, and pub/sub."""
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 import unittest
@@ -18,11 +19,15 @@ class TestAgentCoordinator(unittest.TestCase):
     """Test suite for AgentCoordinator."""
 
     def setUp(self) -> None:
-        self.temp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        # Path inside a TemporaryDirectory, not an open file handle:
+        # on Windows sqlite3 cannot open a held-open NamedTemporaryFile.
+        self._temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp_dir.cleanup)
+        self.temp_db_path = os.path.join(self._temp_dir.name, "test.db")
         self.config = BotConfig(
             bot_mode=BotMode.OBSERVE_ONLY,
             tick_rate_hz=50.0,  # Fast ticks for responsive testing
-            database_path=self.temp_db.name,
+            database_path=self.temp_db_path,
         )
         self.mock_agent = MagicMock()
         self.mock_agent.config = self.config
@@ -31,7 +36,7 @@ class TestAgentCoordinator(unittest.TestCase):
         self.mock_agent.perception = MagicMock()
         self.mock_agent.control = MagicMock()
 
-        self.storage_manager = RouteStorageManager(self.temp_db.name)
+        self.storage_manager = RouteStorageManager(self.temp_db_path)
         self.coordinator = AgentCoordinator(
             agent=self.mock_agent,
             config=self.config,
