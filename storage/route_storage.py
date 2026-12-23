@@ -33,6 +33,12 @@ class RouteStorageManager(RouteStorageProtocol):
             conn.execute("PRAGMA synchronous = NORMAL;")
             yield conn
         finally:
+            try:
+                # Fold the WAL back into the main file so no -wal/-shm
+                # handles linger (Windows cannot delete open files).
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except sqlite3.Error:
+                pass
             conn.close()
 
     def _init_db(self) -> None:
@@ -181,9 +187,9 @@ class RouteStorageManager(RouteStorageProtocol):
             cursor = conn.cursor()
             cursor.execute("SELECT route_id FROM routes_v2 WHERE name = ?", (name,))
             row = cursor.fetchone()
-            if not row:
-                return None
-            return self.get_route(row["route_id"])
+            route_id = row["route_id"] if row else None
+        # Outer connection is closed before the nested lookup opens its own.
+        return self.get_route(route_id) if route_id else None
 
     def delete_route(self, route_id: str) -> bool:
         """Delete a route and cascade-delete its waypoints."""
@@ -202,20 +208,21 @@ class RouteStorageManager(RouteStorageProtocol):
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT route_id FROM routes_v2 ORDER BY created_at DESC")
-            rows = cursor.fetchall()
+            route_ids = [row["route_id"] for row in cursor.fetchall()]
 
-            routes: List[Route] = []
-            for row in rows:
-                r = self.get_route(row["route_id"])
-                if not r:
-                    continue
-                if floor_z is not None and floor_z not in r.floors:
-                    continue
-                if tag is not None and tag not in r.tags:
-                    continue
-                routes.append(r)
-
-            return routes
+        # Outer connection closed first: no overlapping connections on the
+        # same file (file locking on Windows).
+        routes: List[Route] = []
+        for route_id in route_ids:
+            r = self.get_route(route_id)
+            if not r:
+                continue
+            if floor_z is not None and floor_z not in r.floors:
+                continue
+            if tag is not None and tag not in r.tags:
+                continue
+            routes.append(r)
+        return routes
 
     def export_to_json(self, route_id: str, file_path: str) -> bool:
         """Export Route to formatted JSON file."""

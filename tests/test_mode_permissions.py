@@ -3,6 +3,7 @@ swaps the real control interface, and honest degradation to
 OBSERVE_ONLY when active control cannot be created."""
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from typing import List, Optional
@@ -369,11 +370,16 @@ class TestDegradation(unittest.TestCase):
 
 class TestCoordinatorModeCoherence(unittest.TestCase):
     def _coordinator(self, agent, config) -> AgentCoordinator:
-        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        # Path inside a TemporaryDirectory, not an open file handle:
+        # on Windows sqlite3 cannot open a held-open NamedTemporaryFile.
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
         return AgentCoordinator(
             agent=agent,
             config=config,
-            storage_manager=RouteStorageManager(tmp.name),
+            storage_manager=RouteStorageManager(
+                os.path.join(tmp_dir.name, "test.db")
+            ),
         )
 
     def test_dashboard_switch_swaps_control_and_telemetry_mode(self) -> None:

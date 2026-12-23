@@ -24,6 +24,11 @@ from perception.screen_capture import CaptureBounds
 from perception.window_locator import WindowInfo, WindowLocator
 
 
+requires_windows = unittest.skipUnless(
+    sys.platform == "win32",
+    "requires the Windows Win32 API (ctypes.windll); runs on Windows CI",
+)
+
 class DummyPerception(PerceptionSource):
     """Perception source stub returning controlled GameState."""
 
@@ -67,6 +72,7 @@ class TestWindowsActuation(unittest.TestCase):
         self.mock_locator = MagicMock(spec=WindowLocator)
         self.interface = WindowsGameInterface(window_locator=self.mock_locator, cooldown_ms=50)
 
+    @requires_windows
     @patch("ctypes.windll.user32.SendInput")
     def test_press_key_scan_code_down_up_dispatch(self, mock_send_input: MagicMock) -> None:
         """Verify press_key generates down and up inputs with correct scan code and flags."""
@@ -94,6 +100,7 @@ class TestWindowsActuation(unittest.TestCase):
         self.assertEqual(arr_2[0].union.ki.wScan, SCAN_CODES["W"])
         self.assertTrue(bool(arr_2[0].union.ki.dwFlags & KEYEVENTF_KEYUP))
 
+    @requires_windows
     @patch("ctypes.windll.user32.SendInput")
     def test_extended_key_flag_on_arrow_keys(self, mock_send_input: MagicMock) -> None:
         """Verify directional arrow keys have KEYEVENTF_EXTENDEDKEY set."""
@@ -110,6 +117,7 @@ class TestWindowsActuation(unittest.TestCase):
         res = self.interface.press_key("INVALID_KEY_XYZ", hold_duration=0.0)
         self.assertFalse(res)
 
+    @requires_windows
     @patch("ctypes.windll.user32.SendInput")
     def test_cooldown_rejection(self, mock_send_input: MagicMock) -> None:
         """Verify rapid actions on the same channel are rate limited."""
@@ -121,6 +129,7 @@ class TestWindowsActuation(unittest.TestCase):
         second_press = self.interface.press_key("2", hold_duration=0.0, channel="combat", cooldown_ms=200)
         self.assertFalse(second_press)
 
+    @requires_windows
     @patch("ctypes.windll.user32.SendInput")
     def test_stop_actions_releases_held_keys(self, mock_send_input: MagicMock) -> None:
         """Verify stop_actions emits key-up for any held keys and clears tracking."""
@@ -133,6 +142,7 @@ class TestWindowsActuation(unittest.TestCase):
         self.assertEqual(len(self.interface._held_keys), 0)
         self.assertEqual(mock_send_input.call_count, 1)
 
+    @requires_windows
     @patch("ctypes.windll.user32.GetSystemMetrics", return_value=1920)
     @patch("ctypes.windll.user32.SendInput")
     def test_click_at_normalization(self, mock_send_input: MagicMock, mock_metrics: MagicMock) -> None:

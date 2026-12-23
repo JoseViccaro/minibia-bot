@@ -32,6 +32,26 @@ def _load_env_file(filepath: Path) -> None:
                 os.environ[key] = val
 
 
+class ConfigError(ValueError):
+    """Raised when configuration values are invalid or out of range."""
+
+
+def _env_float(name: str, default: str) -> float:
+    raw = os.getenv(name, default)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{name}={raw!r} is not a valid number") from None
+
+
+def _env_int(name: str, default: str) -> int:
+    raw = os.getenv(name, default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{name}={raw!r} is not a valid integer") from None
+
+
 @dataclass(frozen=True)
 class BotConfig:
     """Strongly typed application configuration."""
@@ -74,6 +94,60 @@ class BotConfig:
     dashboard_token: Optional[str] = field(default=None, repr=False)
     telemetry_broadcast_hz: float = 10.0
 
+
+    def __post_init__(self) -> None:
+        """Validate ranges; fail fast with the field and expected range."""
+        def check(field_name: str, value: float, lo: float, hi: float,
+                  *, lo_exclusive: bool = False) -> None:
+            below = value <= lo if lo_exclusive else value < lo
+            if below or value > hi:
+                left = "(" if lo_exclusive else "["
+                raise ConfigError(
+                    f"{field_name}={value!r} out of range; expected {left}{lo}, {hi}]"
+                )
+
+        check("tick_rate_hz", self.tick_rate_hz, 0, 1000, lo_exclusive=True)
+        check("action_cooldown_ms", self.action_cooldown_ms, 0, 60000)
+        check("screen_capture_fps", self.screen_capture_fps, 0, 240, lo_exclusive=True)
+        check("perception_confidence_threshold",
+              self.perception_confidence_threshold, 0.0, 1.0)
+        check("heal_hp_threshold_percent", self.heal_hp_threshold_percent, 0.0, 100.0)
+        check("emergency_hp_threshold_percent",
+              self.emergency_hp_threshold_percent, 0.0, 100.0)
+        check("retreat_danger_threshold", self.retreat_danger_threshold, 0.0, 100.0)
+        check("max_stuck_ticks", self.max_stuck_ticks, 0, 100000, lo_exclusive=True)
+        check("grid_default_danger", self.grid_default_danger, 0.0, 1000.0)
+        check("danger_decay_rate", self.danger_decay_rate, 0.0, 1.0, lo_exclusive=True)
+        check("combat_attack_cooldown_ms", self.combat_attack_cooldown_ms, 0, 60000)
+        check("combat_max_range", self.combat_max_range, 0.0, 100.0, lo_exclusive=True)
+        check("switch_target_hp_diff", self.switch_target_hp_diff, 0.0, 100.0)
+        check("dashboard_port", self.dashboard_port, 1, 65535)
+        check("telemetry_broadcast_hz", self.telemetry_broadcast_hz, 0, 1000,
+              lo_exclusive=True)
+        if self.emergency_hp_threshold_percent > self.heal_hp_threshold_percent:
+            raise ConfigError(
+                "emergency_hp_threshold_percent="
+                f"{self.emergency_hp_threshold_percent!r} must be <= "
+                f"heal_hp_threshold_percent={self.heal_hp_threshold_percent!r}"
+            )
+        if self.perception_source not in ("live", "mock"):
+            raise ConfigError(
+                f"perception_source={self.perception_source!r} invalid; "
+                "expected 'live' or 'mock'"
+            )
+        if self.log_level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            raise ConfigError(
+                f"log_level={self.log_level!r} invalid; expected DEBUG, INFO, "
+                "WARNING, ERROR or CRITICAL"
+            )
+        if self.combat_target_strategy not in ("CLOSEST", "LOWEST_HP", "LOCKED"):
+            raise ConfigError(
+                f"combat_target_strategy={self.combat_target_strategy!r} invalid; "
+                "expected CLOSEST, LOWEST_HP or LOCKED"
+            )
+        if not self.dashboard_host.strip():
+            raise ConfigError("dashboard_host must not be empty")
+
     @property
     def combat_config(self) -> CombatConfig:
         """Construct a CombatConfig instance from BotConfig parameters."""
@@ -109,31 +183,31 @@ class BotConfig:
 
         return cls(
             bot_mode=bot_mode,
-            tick_rate_hz=float(os.getenv("TICK_RATE_HZ", "10.0")),
-            action_cooldown_ms=int(os.getenv("ACTION_COOLDOWN_MS", "200")),
+            tick_rate_hz=_env_float("TICK_RATE_HZ", "10.0"),
+            action_cooldown_ms=_env_int("ACTION_COOLDOWN_MS", "200"),
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             log_format=os.getenv("LOG_FORMAT", "JSON").upper(),
             log_to_file=os.getenv("LOG_TO_FILE", "true").lower() in ("true", "1", "yes"),
             log_file_path=os.getenv("LOG_FILE_PATH", "logs/bot.log"),
-            screen_capture_fps=int(os.getenv("SCREEN_CAPTURE_FPS", "15")),
-            perception_confidence_threshold=float(os.getenv("PERCEPTION_CONFIDENCE_THRESHOLD", "0.85")),
+            screen_capture_fps=_env_int("SCREEN_CAPTURE_FPS", "15"),
+            perception_confidence_threshold=_env_float("PERCEPTION_CONFIDENCE_THRESHOLD", "0.85"),
             perception_source=os.getenv("PERCEPTION_SOURCE", "live").strip().lower(),
-            heal_hp_threshold_percent=float(os.getenv("HEAL_HP_THRESHOLD_PERCENT", "60.0")),
-            emergency_hp_threshold_percent=float(os.getenv("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0")),
-            retreat_danger_threshold=float(os.getenv("RETREAT_DANGER_THRESHOLD", "50.0")),
-            max_stuck_ticks=int(os.getenv("MAX_STUCK_TICKS", "20")),
-            grid_default_danger=float(os.getenv("GRID_DEFAULT_DANGER", "1.0")),
-            danger_decay_rate=float(os.getenv("DANGER_DECAY_RATE", "0.995")),
+            heal_hp_threshold_percent=_env_float("HEAL_HP_THRESHOLD_PERCENT", "60.0"),
+            emergency_hp_threshold_percent=_env_float("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0"),
+            retreat_danger_threshold=_env_float("RETREAT_DANGER_THRESHOLD", "50.0"),
+            max_stuck_ticks=_env_int("MAX_STUCK_TICKS", "20"),
+            grid_default_danger=_env_float("GRID_DEFAULT_DANGER", "1.0"),
+            danger_decay_rate=_env_float("DANGER_DECAY_RATE", "0.995"),
             database_path=os.getenv("DATABASE_PATH", "data/minibia.db"),
             routes_directory=os.getenv("ROUTES_DIRECTORY", "data/routes"),
-            combat_attack_cooldown_ms=int(os.getenv("COMBAT_ATTACK_COOLDOWN_MS", "1000")),
+            combat_attack_cooldown_ms=_env_int("COMBAT_ATTACK_COOLDOWN_MS", "1000"),
             combat_target_strategy=os.getenv("COMBAT_TARGET_STRATEGY", "CLOSEST").upper(),
-            combat_max_range=float(os.getenv("COMBAT_MAX_RANGE", "7.0")),
-            switch_target_hp_diff=float(os.getenv("SWITCH_TARGET_HP_DIFF", "30.0")),
+            combat_max_range=_env_float("COMBAT_MAX_RANGE", "7.0"),
+            switch_target_hp_diff=_env_float("SWITCH_TARGET_HP_DIFF", "30.0"),
             dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
-            dashboard_port=int(os.getenv("DASHBOARD_PORT", "8000")),
+            dashboard_port=_env_int("DASHBOARD_PORT", "8000"),
             dashboard_token=os.getenv("DASHBOARD_TOKEN") or None,
-            telemetry_broadcast_hz=float(os.getenv("TELEMETRY_BROADCAST_HZ", "10.0")),
+            telemetry_broadcast_hz=_env_float("TELEMETRY_BROADCAST_HZ", "10.0"),
         )
 
 

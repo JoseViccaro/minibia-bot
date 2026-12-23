@@ -57,7 +57,13 @@ class MapRecorder:
             return
 
         self._stop_event.set()
-        self._worker_thread.join(timeout=2.0)
+        self._worker_thread.join(timeout=10.0)
+        if self._worker_thread.is_alive():
+            # Never write concurrently with the worker: that races SQLite
+            # file access (WinError 32 on Windows teardown).
+            logger.error("MapRecorder worker did not stop within 10s; "
+                         "skipping final flush.")
+            return
         # Drain any remaining tiles
         self._flush_all_queued()
         logger.info("MapRecorder background worker stopped.")

@@ -1,6 +1,7 @@
 """Phase 2: perception reliability / fail-closed actuation tests."""
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -322,10 +323,14 @@ class TestCoordinatorTelemetryQuality(unittest.TestCase):
         agent.combat_manager.engagement_status.value = "IDLE"
         agent.route_follower.route = None
         agent.perception = MagicMock(spec=[])  # no capture attr -> synthetic frame path
-        with tempfile.NamedTemporaryFile(suffix=".db") as tmp:
+        # TemporaryDirectory + path (not an open NamedTemporaryFile):
+        # on Windows sqlite3 cannot open a file whose handle is held open.
+        with tempfile.TemporaryDirectory() as tmp_dir:
             coordinator = AgentCoordinator(
                 agent=agent, config=config,
-                storage_manager=RouteStorageManager(tmp.name),
+                storage_manager=RouteStorageManager(
+                    os.path.join(tmp_dir, "test.db")
+                ),
             )
             state = make_state(quality_with(
                 vitals=SubsystemQuality.failed("missing_vitals_roi"),
