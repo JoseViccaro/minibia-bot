@@ -14,6 +14,9 @@ from core.models import BotMode, Position
 
 if TYPE_CHECKING:
     from decision.alerts import AlertConfig
+    from perception.battle_detector import BattleDetector
+    from perception.chat_detector import ChatDetector
+    from perception.roi_segmenter import ROIDefinition
     from decision.combat_manager import CombatConfig
     from decision.vitals_policy import VitalsPolicyConfig
     from navigation.route_controller import RouteConfig
@@ -65,6 +68,16 @@ def _env_optional_int(name: str) -> Optional[int]:
         raise ConfigError(f"{name}={raw!r} is not a valid integer") from None
 
 
+def _env_optional_float(name: str) -> Optional[float]:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        raise ConfigError(f"{name}={raw!r} is not a valid number") from None
+
+
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -106,6 +119,36 @@ class BotConfig:
     initial_position_x: Optional[int] = None
     initial_position_y: Optional[int] = None
     initial_position_z: Optional[int] = None
+    # Battle-list/chat perception. Layout preset: "default" desktop
+    # placeholders or "web_vertical" (observed 786x1704 web client;
+    # recalibrate at the real window size/DPI). OCR is optional:
+    # without pytesseract + the tesseract binary, battle/chat degrade
+    # honestly instead of inventing names/messages.
+    perception_layout: str = "default"
+    ocr_enabled: bool = True
+    ocr_language: str = "eng"
+    ocr_min_confidence: float = 0.55
+    battle_row_height: int = 72
+    battle_header_height: int = 56
+    battle_max_rows: int = 15
+    known_creature_names: Tuple[str, ...] = (
+        "Rat", "Cave Rat", "Rotworm", "Troll", "Snake", "Spider",
+        "Orc", "Skeleton", "Ghoul", "Dragon",
+    )
+    known_npc_names: Tuple[str, ...] = ()
+    known_summon_names: Tuple[str, ...] = ()
+    chat_default_channel: str = "Default"
+    chat_assume_default_channel: bool = False
+    chat_dedup_seconds: float = 180.0
+    # Optional ROI ratio overrides (all four per panel, or none).
+    battle_roi_left: Optional[float] = None
+    battle_roi_top: Optional[float] = None
+    battle_roi_width: Optional[float] = None
+    battle_roi_height: Optional[float] = None
+    chat_roi_left: Optional[float] = None
+    chat_roi_top: Optional[float] = None
+    chat_roi_width: Optional[float] = None
+    chat_roi_height: Optional[float] = None
 
     heal_hp_threshold_percent: float = 60.0
     emergency_hp_threshold_percent: float = 30.0
@@ -255,6 +298,44 @@ class BotConfig:
                 f"target_queue_priority={self.target_queue_priority!r} invalid; "
                 "expected FIRST_SEEN, LOWEST_HP or CLOSEST"
             )
+        if self.perception_layout not in ("default", "web_vertical"):
+            raise ConfigError(
+                f"perception_layout={self.perception_layout!r} invalid; "
+                "expected 'default' or 'web_vertical'"
+            )
+        check("ocr_min_confidence", self.ocr_min_confidence, 0.0, 1.0)
+        check("battle_row_height", self.battle_row_height, 12, 400)
+        check("battle_header_height", self.battle_header_height, 0, 400)
+        check("battle_max_rows", self.battle_max_rows, 1, 100)
+        check("chat_dedup_seconds", self.chat_dedup_seconds, 0.0, 86400.0)
+        if not self.ocr_language.strip():
+            raise ConfigError("ocr_language must not be empty")
+        if not self.chat_default_channel.strip():
+            raise ConfigError("chat_default_channel must not be empty")
+        for panel in ("battle", "chat"):
+            values = tuple(
+                getattr(self, f"{panel}_roi_{part}")
+                for part in ("left", "top", "width", "height")
+            )
+            if any(v is not None for v in values) and not all(
+                v is not None for v in values
+            ):
+                raise ConfigError(
+                    f"{panel}_roi_left/top/width/height must be set "
+                    "together or not at all"
+                )
+            if all(v is not None for v in values):
+                left, top, width, height = values
+                for part, value in zip(
+                    ("left", "top", "width", "height"), values
+                ):
+                    check(f"{panel}_roi_{part}", value, 0.0, 1.0)
+                if width <= 0 or height <= 0:
+                    raise ConfigError(f"{panel}_roi width/height must be > 0")
+                if left + width > 1.0 + 1e-9 or top + height > 1.0 + 1e-9:
+                    raise ConfigError(
+                        f"{panel}_roi left+width and top+height must be <= 1"
+                    )
         check("dashboard_port", self.dashboard_port, 1, 65535)
         check("telemetry_broadcast_hz", self.telemetry_broadcast_hz, 0, 1000,
               lo_exclusive=True)
@@ -392,6 +473,63 @@ class BotConfig:
         )
 
     @property
+    def roi_definitions(self) -> dict:
+        """ROI ratios for the configured layout plus env overrides."""
+        from perception.roi_segmenter import (
+            DEFAULT_ROIS,
+            ROIDefinition,
+            web_client_vertical_rois,
+        )
+
+        rois = (
+            web_client_vertical_rois()
+            if self.perception_layout == "web_vertical"
+            else dict(DEFAULT_ROIS)
+        )
+        for panel, roi_name in (("battle", "battle_list"), ("chat", "chat")):
+            left = getattr(self, f"{panel}_roi_left")
+            if left is not None:
+                rois[roi_name] = ROIDefinition(
+                    name=roi_name,
+                    left_ratio=left,
+                    top_ratio=getattr(self, f"{panel}_roi_top"),
+                    width_ratio=getattr(self, f"{panel}_roi_width"),
+                    height_ratio=getattr(self, f"{panel}_roi_height"),
+                )
+        return rois
+
+    def make_battle_detector(self) -> "BattleDetector":
+        from perception.battle_detector import BattleDetector
+        from perception.ocr import default_ocr_reader
+
+        return BattleDetector(
+            row_height=self.battle_row_height,
+            max_rows=self.battle_max_rows,
+            header_height=self.battle_header_height,
+            ocr_reader=default_ocr_reader(
+                enabled=self.ocr_enabled, language=self.ocr_language
+            ),
+            known_creature_names=self.known_creature_names,
+            known_npc_names=self.known_npc_names,
+            known_summon_names=self.known_summon_names,
+            min_ocr_confidence=self.ocr_min_confidence,
+        )
+
+    def make_chat_detector(self) -> "ChatDetector":
+        from perception.chat_detector import ChatDetector
+        from perception.ocr import default_ocr_reader
+
+        return ChatDetector(
+            ocr_reader=default_ocr_reader(
+                enabled=self.ocr_enabled, language=self.ocr_language
+            ),
+            default_channel=self.chat_default_channel,
+            assume_default_channel=self.chat_assume_default_channel,
+            min_ocr_confidence=self.ocr_min_confidence,
+            dedup_seconds=self.chat_dedup_seconds,
+        )
+
+    @property
     def tick_interval_seconds(self) -> float:
         """Calculate tick sleep interval from frequency."""
         return 1.0 / max(1.0, self.tick_rate_hz)
@@ -422,6 +560,33 @@ class BotConfig:
             initial_position_x=_env_optional_int("INITIAL_POSITION_X"),
             initial_position_y=_env_optional_int("INITIAL_POSITION_Y"),
             initial_position_z=_env_optional_int("INITIAL_POSITION_Z"),
+            perception_layout=os.getenv(
+                "PERCEPTION_LAYOUT", "default").strip().lower(),
+            ocr_enabled=_env_bool("OCR_ENABLED", True),
+            ocr_language=os.getenv("OCR_LANGUAGE", "eng"),
+            ocr_min_confidence=_env_float("OCR_MIN_CONFIDENCE", "0.55"),
+            battle_row_height=_env_int("BATTLE_ROW_HEIGHT", "72"),
+            battle_header_height=_env_int("BATTLE_HEADER_HEIGHT", "56"),
+            battle_max_rows=_env_int("BATTLE_MAX_ROWS", "15"),
+            known_creature_names=_env_list(
+                "KNOWN_CREATURE_NAMES",
+                ("Rat", "Cave Rat", "Rotworm", "Troll", "Snake",
+                 "Spider", "Orc", "Skeleton", "Ghoul", "Dragon"),
+            ),
+            known_npc_names=_env_list("KNOWN_NPC_NAMES"),
+            known_summon_names=_env_list("KNOWN_SUMMON_NAMES"),
+            chat_default_channel=os.getenv("CHAT_DEFAULT_CHANNEL", "Default"),
+            chat_assume_default_channel=_env_bool(
+                "CHAT_ASSUME_DEFAULT_CHANNEL", False),
+            chat_dedup_seconds=_env_float("CHAT_DEDUP_SECONDS", "180.0"),
+            battle_roi_left=_env_optional_float("BATTLE_ROI_LEFT"),
+            battle_roi_top=_env_optional_float("BATTLE_ROI_TOP"),
+            battle_roi_width=_env_optional_float("BATTLE_ROI_WIDTH"),
+            battle_roi_height=_env_optional_float("BATTLE_ROI_HEIGHT"),
+            chat_roi_left=_env_optional_float("CHAT_ROI_LEFT"),
+            chat_roi_top=_env_optional_float("CHAT_ROI_TOP"),
+            chat_roi_width=_env_optional_float("CHAT_ROI_WIDTH"),
+            chat_roi_height=_env_optional_float("CHAT_ROI_HEIGHT"),
             heal_hp_threshold_percent=_env_float("HEAL_HP_THRESHOLD_PERCENT", "60.0"),
             emergency_hp_threshold_percent=_env_float("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0"),
             heal_spell_or_item=os.getenv("HEAL_SPELL_OR_ITEM", "default"),

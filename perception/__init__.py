@@ -2,7 +2,20 @@
 from __future__ import annotations
 
 from perception.base import PerceptionSource, PerceptionTick, capture_tick_from
-from perception.battle_detector import BattleDetector, BattleEntityResult
+from perception.battle_detector import (
+    BattleDetectionResult,
+    BattleDetector,
+    BattleEntityResult,
+    parse_battle_row_text,
+)
+from perception.chat_detector import ChatDetectionResult, ChatDetector
+from perception.ocr import (
+    OCRReader,
+    OCRReading,
+    TesseractOCRReader,
+    UnavailableOCRReader,
+    default_ocr_reader,
+)
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsDetector, VitalsResult
 from perception.inventory_detector import (
@@ -22,7 +35,12 @@ from perception.position_tracker import (
     PositionTracker,
     estimate_frame_displacement,
 )
-from perception.roi_segmenter import ROIDefinition, ROISegmenter, ROIType
+from perception.roi_segmenter import (
+    ROIDefinition,
+    ROISegmenter,
+    ROIType,
+    web_client_vertical_rois,
+)
 from perception.screen_capture import (
     CaptureBackend,
     CaptureBounds,
@@ -67,6 +85,16 @@ __all__ = [
     "GoldReadError",
     "BattleDetector",
     "BattleEntityResult",
+    "BattleDetectionResult",
+    "parse_battle_row_text",
+    "ChatDetector",
+    "ChatDetectionResult",
+    "OCRReader",
+    "OCRReading",
+    "TesseractOCRReader",
+    "UnavailableOCRReader",
+    "default_ocr_reader",
+    "web_client_vertical_rois",
     "TileDetector",
     "TileCrop",
     "TileGridBounds",

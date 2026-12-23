@@ -1,0 +1,234 @@
+"""Chat perception: OCR lines, channel tabs and unread badges.
+
+Observed web client: expandable bottom chat with channel tabs
+(Default/Console/Loot/World/Trade/Help/Team, horizontally scrollable),
+local chat in orange as ``HH:MM Name [level]: text``, system lines in
+white, private conversations as their own channel, and red unread
+badges on tabs.
+
+Honesty rules:
+- No OCR => UNKNOWN quality and no messages (never invented chat).
+- If the panel/tabs cannot be confirmed in the region, UNKNOWN and
+  no messages: OCR of the game viewport must not become fake chat.
+- The active channel is reported only when the tab highlight is
+  actually detected; otherwise messages carry the configured default
+  channel with DEGRADED quality, so private/mention alerts do not
+  fire on a guess.  Set ``assume_default_channel=False`` to label
+  them ``Unknown`` instead.
+- Lines are deduplicated across ticks (chat stays on screen); only
+  newly seen lines are emitted each tick.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from core.models import ChatMessage, SubsystemQuality
+from decision.alerts import parse_chat_line
+from perception.battle_detector import _to_pixels
+from perception.ocr import OCRReader, default_ocr_reader
+
+DEFAULT_CHANNELS: Tuple[str, ...] = (
+    "Default", "Console", "Loot", "World", "Trade", "Help", "Team",
+)
+
+
+@dataclass(frozen=True)
+class ChatDetectionResult:
+    messages: List[ChatMessage] = field(default_factory=list)
+    quality: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    active_channel: Optional[str] = None
+    unread_channels: Tuple[str, ...] = ()
+    panel_confirmed: bool = False
+
+
+class ChatDetector:
+    """Reads the chat ROI into structured, deduplicated messages."""
+
+    def __init__(
+        self,
+        *,
+        ocr_reader: Optional[OCRReader] = None,
+        channels: Sequence[str] = DEFAULT_CHANNELS,
+        default_channel: str = "Default",
+        assume_default_channel: bool = False,
+        private_channel_names: Sequence[str] = (),
+        min_ocr_confidence: float = 0.55,
+        dedup_seconds: float = 180.0,
+        tab_strip_height: int = 56,
+        require_panel_confirmation: bool = True,
+    ) -> None:
+        if dedup_seconds < 0 or tab_strip_height < 0:
+            raise ValueError("dedup_seconds/tab_strip_height must be >= 0")
+        self.ocr_reader = ocr_reader if ocr_reader is not None else default_ocr_reader()
+        self.channels = tuple(channels) or DEFAULT_CHANNELS
+        self.default_channel = default_channel or "Default"
+        self.assume_default_channel = assume_default_channel
+        self.private_channel_names = {
+            name.strip().lower() for name in private_channel_names if name.strip()
+        }
+        self.min_ocr_confidence = float(min_ocr_confidence)
+        self.dedup_seconds = float(dedup_seconds)
+        self.tab_strip_height = int(tab_strip_height)
+        self.require_panel_confirmation = require_panel_confirmation
+        self._seen: Dict[str, float] = {}
+
+    def detect(
+        self, chat_crop: Any, *, timestamp: Optional[float] = None
+    ) -> ChatDetectionResult:
+        now = time.time() if timestamp is None else timestamp
+        pixels = _to_pixels(chat_crop)
+        if not pixels or not pixels[0]:
+            return ChatDetectionResult(
+                quality=SubsystemQuality.failed("invalid_chat_crop")
+            )
+        if not self.ocr_reader.available:
+            return ChatDetectionResult(
+                quality=SubsystemQuality.unknown(
+                    self.ocr_reader.unavailable_reason or "ocr_unavailable"
+                )
+            )
+
+        reading = self.ocr_reader.read(chat_crop, psm=6)
+        if not reading.available:
+            return ChatDetectionResult(
+                quality=SubsystemQuality.unknown(
+                    reading.reason or "ocr_unavailable"
+                )
+            )
+        if reading.reason:
+            return ChatDetectionResult(
+                quality=SubsystemQuality.failed(reading.reason)
+            )
+
+        lines = list(reading.lines)
+        panel_confirmed = self._panel_confirmed(lines)
+        if self.require_panel_confirmation and not panel_confirmed:
+            return ChatDetectionResult(
+                quality=SubsystemQuality.unknown("chat_panel_not_confirmed"),
+                panel_confirmed=False,
+            )
+
+        active_channel, unread = self._read_tabs(pixels)
+        reasons: List[str] = []
+        if (
+            reading.confidence is not None
+            and reading.confidence < self.min_ocr_confidence
+        ):
+            reasons.append("chat_ocr_low_confidence")
+
+        if active_channel is None:
+            reasons.append("active_channel_unknown")
+            channel = (
+                self.default_channel if self.assume_default_channel else "Unknown"
+            )
+        else:
+            channel = active_channel
+        is_private = channel.strip().lower() in self.private_channel_names
+
+        messages: List[ChatMessage] = []
+        for line in lines:
+            if self._is_tab_or_input_line(line):
+                continue
+            message = parse_chat_line(
+                line, channel=channel, timestamp=now, is_private=is_private
+            )
+            if not message.text:
+                continue
+            fingerprint = (
+                f"{channel.lower()}|{(message.sender or '').lower()}|"
+                f"{message.clock or ''}|{message.text}"
+            )
+            last = self._seen.get(fingerprint)
+            if last is not None and now - last < self.dedup_seconds:
+                continue
+            self._seen[fingerprint] = now
+            messages.append(message)
+        self._prune_seen(now)
+
+        if reasons:
+            quality = SubsystemQuality.degraded(
+                ";".join(sorted(set(reasons))),
+                confidence=reading.confidence,
+            )
+        else:
+            quality = SubsystemQuality.ok(confidence=reading.confidence)
+        return ChatDetectionResult(
+            messages=messages,
+            quality=quality,
+            active_channel=active_channel,
+            unread_channels=unread,
+            panel_confirmed=panel_confirmed,
+        )
+
+    # -- panel / tabs ------------------------------------------------------
+    def _panel_confirmed(self, lines: Sequence[str]) -> bool:
+        """Tabs/input placeholder visible in OCR => this is the chat."""
+        text = " ".join(lines).lower()
+        tab_hits = sum(1 for ch in self.channels if ch.lower() in text)
+        if tab_hits >= 2:
+            return True
+        return "press enter to chat" in text or "enter player name" in text
+
+    def _is_tab_or_input_line(self, line: str) -> bool:
+        lowered = line.strip().lower()
+        if "press enter to chat" in lowered or "enter player name" in lowered:
+            return True
+        words = lowered.replace("|", " ").split()
+        if words and all(
+            word.capitalize() in self.channels or word.isdigit()
+            for word in words
+        ):
+            return True
+        return False
+
+    def _read_tabs(
+        self, pixels
+    ) -> Tuple[Optional[str], Tuple[str, ...]]:
+        """Active tab from its highlight border; unread from red badges.
+
+        The bottom strip is split into one cell per configured channel
+        (the observed tab order).  This is a calibration-sensitive
+        heuristic: when no cell stands out, active stays None.
+        """
+        height, width = len(pixels), len(pixels[0])
+        strip_h = min(self.tab_strip_height, height)
+        if strip_h <= 0 or width <= 0 or not self.channels:
+            return None, ()
+        strip = pixels[height - strip_h:]
+        cell_w = width / len(self.channels)
+        highlight_scores: List[int] = []
+        unread: List[str] = []
+        for index, channel in enumerate(self.channels):
+            x0, x1 = int(index * cell_w), int((index + 1) * cell_w)
+            highlight = 0
+            red = 0
+            for row in strip:
+                for px in row[x0:x1]:
+                    r, g, b = px
+                    # Active tab border: yellow (Default) or green.
+                    if r > 160 and g > 140 and b < 110:
+                        highlight += 1
+                    elif g > 150 and r < 120 and b < 120:
+                        highlight += 1
+                    # Unread badge: saturated red disc.
+                    if r > 170 and g < 80 and b < 80:
+                        red += 1
+            highlight_scores.append(highlight)
+            if red >= 12:
+                unread.append(channel)
+        best = max(highlight_scores) if highlight_scores else 0
+        active = None
+        if best >= 20:
+            ranked = sorted(highlight_scores, reverse=True)
+            # Require a clear winner, not a tie across tabs.
+            if len(ranked) == 1 or best >= ranked[1] * 1.5:
+                active = self.channels[highlight_scores.index(best)]
+        return active, tuple(unread)
+
+    def _prune_seen(self, now: float) -> None:
+        if len(self._seen) <= 500:
+            return
+        cutoff = now - max(self.dedup_seconds, 1.0)
+        self._seen = {k: v for k, v in self._seen.items() if v >= cutoff}

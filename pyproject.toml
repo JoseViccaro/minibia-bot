@@ -36,6 +36,9 @@ perception = [
     "opencv-python>=4.7.0",
     "Pillow>=9.0.0",
     "mss>=9.0.0",
+    # Optional OCR for battle-list/chat names. Also needs the system
+    # tesseract binary; without either, perception degrades honestly.
+    "pytesseract>=0.3.10",
 ]
 dashboard = [
     "fastapi>=0.100.0",

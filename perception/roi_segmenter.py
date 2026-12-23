@@ -14,6 +14,7 @@ class ROIType(str, Enum):
     VITALS = "vitals"
     BATTLE_LIST = "battle_list"
     INVENTORY = "inventory"
+    CHAT = "chat"
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,16 @@ class ROIDefinition:
     top_ratio: float
     width_ratio: float
     height_ratio: float
+
+    def __post_init__(self) -> None:
+        for field_name in ("left_ratio", "top_ratio", "width_ratio", "height_ratio"):
+            value = getattr(self, field_name)
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"{field_name}={value!r} out of range [0, 1]")
+        if self.width_ratio <= 0 or self.height_ratio <= 0:
+            raise ValueError("ROI width/height ratios must be > 0")
+        # left+width may exceed 1: the segmenter clamps to the frame
+        # (existing contract).  Config-level ROI overrides are stricter.
 
 
 DEFAULT_ROIS: Dict[str, ROIDefinition] = {
@@ -57,14 +68,58 @@ DEFAULT_ROIS: Dict[str, ROIDefinition] = {
         width_ratio=0.26,
         height_ratio=0.20,
     ),
+    # Bottom chat strip (desktop placeholder; calibrate per client).
+    ROIType.CHAT.value: ROIDefinition(
+        name=ROIType.CHAT.value,
+        left_ratio=0.0,
+        top_ratio=0.78,
+        width_ratio=0.70,
+        height_ratio=0.20,
+    ),
 }
+
+
+def web_client_vertical_rois() -> Dict[str, ROIDefinition]:
+    """Preset from the observed web client at 786x1704 (2026-12-23).
+
+    Battle panel approx x450-775, y70-425; expanded chat covers the
+    lower half.  These ratios are a starting point only: recalibrate
+    at the actual window size/DPI and with the panels in the state
+    (battle open, chat expanded) the bot will run with.
+    """
+    rois = dict(DEFAULT_ROIS)
+    rois[ROIType.BATTLE_LIST.value] = ROIDefinition(
+        name=ROIType.BATTLE_LIST.value,
+        left_ratio=450 / 786,
+        top_ratio=70 / 1704,
+        width_ratio=(775 - 450) / 786,
+        height_ratio=(425 - 70) / 1704,
+    )
+    rois[ROIType.CHAT.value] = ROIDefinition(
+        name=ROIType.CHAT.value,
+        left_ratio=0.0,
+        top_ratio=0.50,
+        width_ratio=1.0,
+        height_ratio=0.42,
+    )
+    return rois
+
 
 
 class ROISegmenter:
     """Slices frames into named sub-regions based on proportional coordinates."""
 
-    def __init__(self, custom_rois: Optional[Dict[str, ROIDefinition]] = None) -> None:
-        self.rois: Dict[str, ROIDefinition] = custom_rois if custom_rois is not None else DEFAULT_ROIS
+    def __init__(
+        self,
+        custom_rois: Optional[Dict[str, ROIDefinition]] = None,
+        bounds: Optional[CaptureBounds] = None,
+    ) -> None:
+        # ``bounds`` is the captured window bounds (informational; ROI
+        # ratios are applied to each frame's actual shape).
+        self.bounds = bounds
+        self.rois: Dict[str, ROIDefinition] = (
+            dict(custom_rois) if custom_rois is not None else dict(DEFAULT_ROIS)
+        )
 
     def get_pixel_bounds(self, frame_shape: Tuple[int, ...]) -> Dict[str, CaptureBounds]:
         """Convert relative ROI ratios to absolute pixel bounds based on frame dimensions."""
