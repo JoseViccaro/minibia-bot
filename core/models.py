@@ -67,6 +67,7 @@ class ModePermissions:
     can_attack: bool = False
     can_heal: bool = False
     can_recover: bool = False   # stuck recovery movement
+    can_cast_spells: bool = False  # non-healing spells (e.g. mana burn)
     can_stop: bool = True
 
     def to_dict(self) -> Dict[str, bool]:
@@ -75,6 +76,7 @@ class ModePermissions:
             "can_attack": self.can_attack,
             "can_heal": self.can_heal,
             "can_recover": self.can_recover,
+            "can_cast_spells": self.can_cast_spells,
             "can_stop": self.can_stop,
         }
 
@@ -85,7 +87,9 @@ class ModePermissions:
 #   notion of a user-selected target yet, so no attacking) and stop.
 # - TARGETING_ONLY: fight and heal in place; no autonomous navigation,
 #   no target pursuit movement, no route following, no recovery.
-# - CAVEBOT: route navigation + combat + healing + stuck recovery.
+# - CAVEBOT: route navigation + combat + healing + stuck recovery +
+#   non-healing spells (mana burn). MANUAL_ASSIST/TARGETING_ONLY never
+#   burn mana: the user / the fight owns the character there.
 # - AUTONOMOUS: everything the other policies allow; currently the same
 #   ceiling as CAVEBOT, kept distinct for broader decision scope later.
 MODE_PERMISSIONS: Dict[BotMode, ModePermissions] = {
@@ -93,10 +97,12 @@ MODE_PERMISSIONS: Dict[BotMode, ModePermissions] = {
     BotMode.MANUAL_ASSIST: ModePermissions(can_heal=True),
     BotMode.TARGETING_ONLY: ModePermissions(can_attack=True, can_heal=True),
     BotMode.CAVEBOT: ModePermissions(
-        can_move=True, can_attack=True, can_heal=True, can_recover=True
+        can_move=True, can_attack=True, can_heal=True, can_recover=True,
+        can_cast_spells=True,
     ),
     BotMode.AUTONOMOUS: ModePermissions(
-        can_move=True, can_attack=True, can_heal=True, can_recover=True
+        can_move=True, can_attack=True, can_heal=True, can_recover=True,
+        can_cast_spells=True,
     ),
 }
 
@@ -118,7 +124,9 @@ class EntityType(str, Enum):
     PLAYER = "PLAYER"
     MONSTER = "MONSTER"
     NPC = "NPC"
+    SUMMON = "SUMMON"
     LOOT = "LOOT"
+    UNKNOWN = "UNKNOWN"
 
 
 @dataclass(frozen=True)
@@ -221,6 +229,10 @@ class Entity:
     hp_percentage: float = 100.0
     is_hostile: bool = False
     distance_to_player: Optional[float] = None
+    # Battle-list metadata when perception can read it (web client shows
+    # level + vocation for players); None until OCR/classification lands.
+    level: Optional[int] = None
+    vocation: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize entity to dictionary."""
@@ -232,6 +244,8 @@ class Entity:
             "hp_percentage": self.hp_percentage,
             "is_hostile": self.is_hostile,
             "distance_to_player": self.distance_to_player,
+            "level": self.level,
+            "vocation": self.vocation,
         }
 
 
@@ -457,6 +471,38 @@ class PerceptionQuality:
 
 
 @dataclass(frozen=True)
+class ChatMessage:
+    """One structured chat line (perception output, alert-engine input).
+
+    ``channel`` is the client tab name (Default/Console/Loot/World/Trade/
+    Help/Team) or ``Private`` for a private conversation. ``sender`` is
+    None for system lines. ``timestamp`` is epoch seconds when known;
+    the printed ``HH:MM`` clock is kept in ``clock`` for display/dedup.
+    """
+
+    channel: str
+    text: str
+    sender: Optional[str] = None
+    sender_level: Optional[int] = None
+    timestamp: Optional[float] = None
+    clock: Optional[str] = None
+    is_private: bool = False
+    is_system: bool = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "channel": self.channel,
+            "text": self.text,
+            "sender": self.sender,
+            "sender_level": self.sender_level,
+            "timestamp": self.timestamp,
+            "clock": self.clock,
+            "is_private": self.is_private,
+            "is_system": self.is_system,
+        }
+
+
+@dataclass(frozen=True)
 class GameState:
     """Immutable snapshot of the entire game world at a single tick."""
     timestamp: float
@@ -464,6 +510,7 @@ class GameState:
     visible_tiles: List[Tile] = field(default_factory=list)
     visible_entities: List[Entity] = field(default_factory=list)
     battle_list: List[Entity] = field(default_factory=list)
+    chat_messages: List[ChatMessage] = field(default_factory=list)
     mode: BotMode = BotMode.OBSERVE_ONLY
     perception_quality: PerceptionQuality = field(default_factory=PerceptionQuality)
 
@@ -480,6 +527,7 @@ class GameState:
             "visible_tiles_count": len(self.visible_tiles),
             "visible_entities": [e.to_dict() for e in self.visible_entities],
             "battle_list": [e.to_dict() for e in self.battle_list],
+            "chat_messages": [m.to_dict() for m in self.chat_messages],
             "mode": self.mode.value,
             "perception_quality": self.perception_quality.to_dict(),
         }

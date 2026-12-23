@@ -358,10 +358,12 @@ class LivePerceptionSource(PerceptionSource):
                     # Battle-list entries carry no coordinates: unknown
                     # stays explicit instead of faking the player's tile.
                     position=None,
-                    entity_type=EntityType.MONSTER,
+                    entity_type=res.entity_type,
                     hp_percentage=res.hp_percent,
-                    is_hostile=True,
+                    is_hostile=res.entity_type is EntityType.MONSTER,
                     distance_to_player=None,
+                    level=res.level,
+                    vocation=res.vocation,
                 )
             )
         return entities

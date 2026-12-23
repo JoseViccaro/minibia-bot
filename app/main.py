@@ -5,13 +5,15 @@ import signal
 import sys
 import time
 from dataclasses import replace
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.config import BotConfig, get_config
 from app.logger import get_logger, setup_logging
 from control.game_interface import ControlSelection, GameInterface, create_game_interface
 from core.models import BotMode, Direction, GameState, ModePermissions, Position
+from decision.alerts import AlertEngine, AlertEvent, AlertReaction
 from decision.combat_manager import CombatConfig, CombatManager, EngagementStatus
+from decision.vitals_policy import VitalsAction, VitalsPolicy
 from decision.state_machine import StateMachine
 from decision.states import BotState
 from mapping.route_models import Route
@@ -51,6 +53,8 @@ class MiniBiaAgent:
         stuck_detector: Optional[StuckDetector] = None,
         recovery_controller: Optional[RecoveryController] = None,
         combat_manager: Optional[CombatManager] = None,
+        alert_engine: Optional[AlertEngine] = None,
+        vitals_policy: Optional[VitalsPolicy] = None,
         control_factory: Optional[Callable[[BotMode], ControlSelection]] = None,
     ) -> None:
         self.config = config or get_config()
@@ -141,6 +145,12 @@ class MiniBiaAgent:
             stuck_detector=self.stuck_detector,
         )
         self.combat_manager = combat_manager or CombatManager(self.config.combat_config)
+        self.alert_engine = alert_engine or AlertEngine(self.config.alert_config)
+        self.vitals_policy = vitals_policy or VitalsPolicy(self.config.vitals_config)
+        self.last_alerts: List[AlertEvent] = []
+        self.alert_pause_requested = False
+        self.alert_stop_requested = False
+        self._alert_paused = False
 
         self._running = False
         self._last_perception_signature: str = ""
@@ -149,6 +159,43 @@ class MiniBiaAgent:
         """Load or replace the active route for autonomous navigation."""
         self.route_follower.load_route(route)
         logger.info(f"Loaded route: {route.name if route else 'None'}")
+
+    # -- Alerts / vitals telemetry ------------------------------------
+    def alert_telemetry(self) -> Dict[str, Any]:
+        data = self.alert_engine.telemetry()
+        data["pause_requested"] = self.alert_pause_requested
+        data["stop_requested"] = self.alert_stop_requested
+        data["paused_by_alert"] = self._alert_paused
+        return data
+
+    def vitals_telemetry(self) -> Dict[str, Any]:
+        return self.vitals_policy.telemetry()
+
+    def resume_from_alert_pause(self) -> None:
+        """Operator resume: clear an alert-driven pause."""
+        self._alert_paused = False
+        self.alert_pause_requested = False
+
+    def _observe_alerts(self, game_state: GameState) -> AlertReaction:
+        """Feed battle list + chat to the alert engine; log new alerts.
+
+        Entity alerts require reliable battle perception (the engine
+        enforces it); chat lines are structured input. Returns the
+        strongest reaction among alerts emitted this tick.
+        """
+        now = game_state.timestamp or time.time()
+        events = self.alert_engine.observe_entities(
+            game_state.battle_list,
+            battle_reliable=game_state.perception_quality.battle.is_reliable,
+            now=now,
+        )
+        events += self.alert_engine.observe_chat(game_state.chat_messages, now=now)
+        self.last_alerts = events
+        for event in events:
+            log = logger.critical if event.severity.value == "critical" else logger.warning
+            log("ALERT %s: %s (reaction=%s)", event.alert_type.value,
+                event.message, event.reaction.value)
+        return AlertReaction.strongest(e.reaction for e in events)
 
     # -- Mode / control coherence -------------------------------------
     @property
@@ -292,6 +339,29 @@ class MiniBiaAgent:
 
         player_pos = game_state.player.position
 
+        # Alerts run even when actuation is blocked (they only notify),
+        # but pause/stop reactions apply only to an active effective
+        # mode: OBSERVE_ONLY keeps observing and reporting.
+        reaction = self._observe_alerts(game_state)
+        if reaction is not AlertReaction.NOTIFY_ONLY and (
+            self._effective_mode is not BotMode.OBSERVE_ONLY
+        ):
+            self.control.stop_actions()
+            if reaction is AlertReaction.STOP:
+                self.alert_stop_requested = True
+                self._running = False
+                logger.critical("Alert reaction STOP: halting agent")
+            else:
+                self.alert_pause_requested = True
+                self._alert_paused = True
+                logger.warning("Alert reaction PAUSE: bot paused until operator resumes")
+            self._log_tick(tick, game_state)
+            return perception_tick
+        if self._alert_paused:
+            # Paused by an earlier alert; keep perceiving/alerting only.
+            self._log_tick(tick, game_state)
+            return perception_tick
+
         # Fail-closed gate: with any critical subsystem unreliable
         # (capture/vitals/battle/tiles) there is no healing, attacking,
         # recovery or route following on this tick. Actuation resumes
@@ -301,22 +371,33 @@ class MiniBiaAgent:
             self._log_tick(tick, game_state)
             return perception_tick
 
-        # 3. Step 2: Safety & Emergency Healing Check (HEALING)
-        if game_state.player.hp_percentage <= self.config.emergency_hp_threshold_percent:
+        # 3. Step 2: Vitals policy (healing outranks combat/mana burn).
+        vitals = self.vitals_policy.evaluate(
+            game_state.player,
+            self.permissions,
+            quality,
+            now=game_state.timestamp or time.time(),
+            in_combat=bool(game_state.hostile_entities) or game_state.player.is_in_combat,
+        )
+        if vitals.action is VitalsAction.HEAL:
             if self.state_machine.current_state != BotState.HEALING and self.state_machine.can_transition_to(BotState.HEALING):
                 self.state_machine.transition_to(
                     BotState.HEALING,
-                    reason=f"Emergency HP threshold reached: {game_state.player.hp_percentage:.1f}%",
+                    reason=f"Healing: HP {game_state.player.hp_percentage:.1f}% ({vitals.reason})",
                 )
-            if self.permissions.can_heal and self.state_machine.current_state == BotState.HEALING:
-                self.control.heal()
+            if vitals.executable:
+                if self.control.heal(vitals.spell_or_item or "default"):
+                    self.vitals_policy.record_action(vitals)
+            # Healing need owns the tick (even on cooldown / observe
+            # recommendation): no combat, recovery or route movement
+            # while HP is at/below the heal threshold.
             self._log_tick(tick, game_state)
             return perception_tick
 
         # If we were HEALING and HP recovered, transition to IDLE / allow next state
-        if self.state_machine.current_state == BotState.HEALING and game_state.player.hp_percentage > self.config.emergency_hp_threshold_percent:
+        if self.state_machine.current_state == BotState.HEALING and game_state.player.hp_percentage > self.config.heal_hp_threshold_percent:
             if self.state_machine.can_transition_to(BotState.IDLE):
-                self.state_machine.transition_to(BotState.IDLE, reason="HP recovered above emergency threshold")
+                self.state_machine.transition_to(BotState.IDLE, reason="HP recovered above heal threshold")
 
         # 4. Step 3: Stuck Detection & Active Recovery Execution (STUCK)
         stuck_reason = self.stuck_detector.record(player_pos)
@@ -376,6 +457,12 @@ class MiniBiaAgent:
             target_st = BotState.TRAVELLING if self.route_follower.route else BotState.IDLE
             if self.state_machine.can_transition_to(target_st):
                 self.state_machine.transition_to(target_st, reason="Combat ended, no hostiles remaining")
+
+        # Mana burn: only reached with no healing need and no combat
+        # engagement; casting does not block route steering this tick.
+        if vitals.action is VitalsAction.BURN_MANA and vitals.executable:
+            if self.control.cast_spell(vitals.spell_or_item or ""):
+                self.vitals_policy.record_action(vitals)
 
         # 6. Step 5: Route Navigation Waypoint Steering (TRAVELLING)
         if self.route_follower.route is not None:

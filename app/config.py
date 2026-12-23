@@ -8,12 +8,14 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Tuple
 
 from core.models import BotMode, Position
 
 if TYPE_CHECKING:
+    from decision.alerts import AlertConfig
     from decision.combat_manager import CombatConfig
+    from decision.vitals_policy import VitalsPolicyConfig
 
 
 def _load_env_file(filepath: Path) -> None:
@@ -62,6 +64,25 @@ def _env_optional_int(name: str) -> Optional[int]:
         raise ConfigError(f"{name}={raw!r} is not a valid integer") from None
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in ("true", "1", "yes", "on"):
+        return True
+    if value in ("false", "0", "no", "off"):
+        return False
+    raise ConfigError(f"{name}={raw!r} is not a valid boolean")
+
+
+def _env_list(name: str, default: Tuple[str, ...] = ()) -> Tuple[str, ...]:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
 @dataclass(frozen=True)
 class BotConfig:
     """Strongly typed application configuration."""
@@ -87,6 +108,27 @@ class BotConfig:
 
     heal_hp_threshold_percent: float = 60.0
     emergency_hp_threshold_percent: float = 30.0
+    heal_spell_or_item: str = "default"
+    heal_cooldown_ms: int = 1000
+    # Mana burn (e.g. utani hur at near-full mana). Only ever executes
+    # in CAVEBOT/AUTONOMOUS with reliable vitals and safe HP.
+    mana_burn_enabled: bool = True
+    mana_burn_threshold_percent: float = 95.0
+    mana_burn_min_hp_percent: float = 80.0
+    mana_burn_spell: str = "utani hur"
+    mana_burn_cooldown_ms: int = 10000
+    # Alerts: player/GM appearance + chat. Defaults notify only,
+    # except GM which pauses an active bot.
+    alerts_enabled: bool = True
+    alert_cooldown_seconds: float = 60.0
+    player_alert_reaction: str = "notify_only"
+    gm_alert_reaction: str = "pause"
+    private_message_alert_reaction: str = "notify_only"
+    local_mention_alert_reaction: str = "notify_only"
+    gm_name_prefixes: Tuple[str, ...] = ("GM", "CM")
+    gm_names: Tuple[str, ...] = ()
+    player_character_name: Optional[str] = None
+    ignored_player_names: Tuple[str, ...] = ()
     retreat_danger_threshold: float = 50.0
     max_stuck_ticks: int = 20
 
@@ -130,6 +172,26 @@ class BotConfig:
         check("emergency_hp_threshold_percent",
               self.emergency_hp_threshold_percent, 0.0, 100.0)
         check("retreat_danger_threshold", self.retreat_danger_threshold, 0.0, 100.0)
+        check("heal_cooldown_ms", self.heal_cooldown_ms, 0, 60000)
+        check("mana_burn_threshold_percent",
+              self.mana_burn_threshold_percent, 0.0, 100.0)
+        check("mana_burn_min_hp_percent", self.mana_burn_min_hp_percent, 0.0, 100.0)
+        check("mana_burn_cooldown_ms", self.mana_burn_cooldown_ms, 0, 600000)
+        check("alert_cooldown_seconds", self.alert_cooldown_seconds, 0.0, 86400.0)
+        for reaction_field in (
+            "player_alert_reaction", "gm_alert_reaction",
+            "private_message_alert_reaction", "local_mention_alert_reaction",
+        ):
+            value = getattr(self, reaction_field)
+            if value not in ("notify_only", "pause", "stop"):
+                raise ConfigError(
+                    f"{reaction_field}={value!r} invalid; expected "
+                    "notify_only, pause or stop"
+                )
+        if not self.heal_spell_or_item.strip():
+            raise ConfigError("heal_spell_or_item must not be empty")
+        if self.mana_burn_enabled and not self.mana_burn_spell.strip():
+            raise ConfigError("mana_burn_spell must not be empty when enabled")
         check("max_stuck_ticks", self.max_stuck_ticks, 0, 100000, lo_exclusive=True)
         check("grid_default_danger", self.grid_default_danger, 0.0, 1000.0)
         check("danger_decay_rate", self.danger_decay_rate, 0.0, 1.0, lo_exclusive=True)
@@ -199,6 +261,45 @@ class BotConfig:
         )
 
     @property
+    def vitals_config(self) -> VitalsPolicyConfig:
+        """Construct a VitalsPolicyConfig from BotConfig parameters."""
+        from decision.vitals_policy import VitalsPolicyConfig
+
+        return VitalsPolicyConfig(
+            heal_hp_threshold_percent=self.heal_hp_threshold_percent,
+            emergency_hp_threshold_percent=self.emergency_hp_threshold_percent,
+            heal_spell_or_item=self.heal_spell_or_item,
+            heal_cooldown_seconds=self.heal_cooldown_ms / 1000.0,
+            mana_burn_enabled=self.mana_burn_enabled,
+            mana_burn_threshold_percent=self.mana_burn_threshold_percent,
+            mana_burn_min_hp_percent=self.mana_burn_min_hp_percent,
+            mana_burn_spell=self.mana_burn_spell,
+            mana_burn_cooldown_seconds=self.mana_burn_cooldown_ms / 1000.0,
+        )
+
+    @property
+    def alert_config(self) -> AlertConfig:
+        """Construct an AlertConfig from BotConfig parameters."""
+        from decision.alerts import AlertConfig, AlertReaction
+
+        return AlertConfig(
+            enabled=self.alerts_enabled,
+            cooldown_seconds=self.alert_cooldown_seconds,
+            player_reaction=AlertReaction(self.player_alert_reaction),
+            gm_reaction=AlertReaction(self.gm_alert_reaction),
+            private_message_reaction=AlertReaction(
+                self.private_message_alert_reaction
+            ),
+            local_mention_reaction=AlertReaction(
+                self.local_mention_alert_reaction
+            ),
+            gm_name_prefixes=self.gm_name_prefixes,
+            gm_names=self.gm_names,
+            player_character_name=self.player_character_name,
+            ignored_player_names=self.ignored_player_names,
+        )
+
+    @property
     def tick_interval_seconds(self) -> float:
         """Calculate tick sleep interval from frequency."""
         return 1.0 / max(1.0, self.tick_rate_hz)
@@ -231,6 +332,27 @@ class BotConfig:
             initial_position_z=_env_optional_int("INITIAL_POSITION_Z"),
             heal_hp_threshold_percent=_env_float("HEAL_HP_THRESHOLD_PERCENT", "60.0"),
             emergency_hp_threshold_percent=_env_float("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0"),
+            heal_spell_or_item=os.getenv("HEAL_SPELL_OR_ITEM", "default"),
+            heal_cooldown_ms=_env_int("HEAL_COOLDOWN_MS", "1000"),
+            mana_burn_enabled=_env_bool("MANA_BURN_ENABLED", True),
+            mana_burn_threshold_percent=_env_float("MANA_BURN_THRESHOLD_PERCENT", "95.0"),
+            mana_burn_min_hp_percent=_env_float("MANA_BURN_MIN_HP_PERCENT", "80.0"),
+            mana_burn_spell=os.getenv("MANA_BURN_SPELL", "utani hur"),
+            mana_burn_cooldown_ms=_env_int("MANA_BURN_COOLDOWN_MS", "10000"),
+            alerts_enabled=_env_bool("ALERTS_ENABLED", True),
+            alert_cooldown_seconds=_env_float("ALERT_COOLDOWN_SECONDS", "60.0"),
+            player_alert_reaction=os.getenv(
+                "PLAYER_ALERT_REACTION", "notify_only").strip().lower(),
+            gm_alert_reaction=os.getenv(
+                "GM_ALERT_REACTION", "pause").strip().lower(),
+            private_message_alert_reaction=os.getenv(
+                "PRIVATE_MESSAGE_ALERT_REACTION", "notify_only").strip().lower(),
+            local_mention_alert_reaction=os.getenv(
+                "LOCAL_MENTION_ALERT_REACTION", "notify_only").strip().lower(),
+            gm_name_prefixes=_env_list("GM_NAME_PREFIXES", ("GM", "CM")),
+            gm_names=_env_list("GM_NAMES"),
+            player_character_name=os.getenv("PLAYER_CHARACTER_NAME") or None,
+            ignored_player_names=_env_list("IGNORED_PLAYER_NAMES"),
             retreat_danger_threshold=_env_float("RETREAT_DANGER_THRESHOLD", "50.0"),
             max_stuck_ticks=_env_int("MAX_STUCK_TICKS", "20"),
             grid_default_danger=_env_float("GRID_DEFAULT_DANGER", "1.0"),

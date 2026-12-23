@@ -259,6 +259,25 @@ class WindowsGameInterface(GameInterface):
         logger.debug(f"Executing heal action: {spell_or_item}")
         return self.press_key("F1", hold_duration=0.05, channel="heal")
 
+    def cast_spell(self, spell: str) -> bool:
+        """Dispatch a non-healing spell action.
+
+        Only hotkey-style actions (F1..F12) are dispatchable today:
+        typing spell words into chat is not implemented and must not
+        be faked. Configure MANA_BURN_SPELL to the hotkey bound to the
+        spell (e.g. "F5") until chat typing exists; a spell name such
+        as "utani hur" returns False and the policy stays honest.
+        """
+        action = (spell or "").strip().upper()
+        if len(action) >= 2 and action[0] == "F" and action[1:].isdigit():
+            logger.debug(f"Executing cast action: {action}")
+            return self.press_key(action, hold_duration=0.05, channel="cast")
+        logger.warning(
+            "cast_spell %r not dispatchable: bind it to a hotkey and "
+            "configure the hotkey (e.g. F5) instead", spell,
+        )
+        return False
+
     def click_at(
         self,
         client_x: int,

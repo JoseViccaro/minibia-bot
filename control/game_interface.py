@@ -39,6 +39,16 @@ class GameInterface(abc.ABC, GameInterfaceProtocol):
         """Halt all active actions."""
         pass
 
+    def cast_spell(self, spell: str) -> bool:
+        """Send a non-healing spell. Default: unsupported (no-op).
+
+        Concrete interfaces override when they can dispatch a spell
+        action; returning False keeps cooldowns honest (the policy
+        only records actions that were actually dispatched).
+        """
+        logger.debug(f"cast_spell unsupported by {type(self).__name__}: {spell}")
+        return False
+
     def press_key(self, key_or_code: str | int, hold_duration: float = 0.05) -> bool:
         """Press and release a key (optional extension)."""
         return False
@@ -61,6 +71,10 @@ class ObserveOnlyGameInterface(GameInterface):
 
     def heal(self, spell_or_item: str = "default") -> bool:
         logger.debug(f"[OBSERVE_ONLY] Heal requested: {spell_or_item} -> Ignored.")
+        return False
+
+    def cast_spell(self, spell: str) -> bool:
+        logger.debug(f"[OBSERVE_ONLY] Cast requested: {spell} -> Ignored.")
         return False
 
     def stop_actions(self) -> None:

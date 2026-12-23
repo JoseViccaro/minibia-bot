@@ -9,6 +9,21 @@ from decision.combat_manager import (
     EngagementStatus,
     TargetStrategy,
 )
+from decision.alerts import (
+    AlertConfig,
+    AlertEngine,
+    AlertEvent,
+    AlertReaction,
+    AlertSeverity,
+    AlertType,
+    parse_chat_line,
+)
+from decision.vitals_policy import (
+    VitalsAction,
+    VitalsDecision,
+    VitalsPolicy,
+    VitalsPolicyConfig,
+)
 
 __all__ = [
     "BotState",
@@ -19,5 +34,16 @@ __all__ = [
     "CombatManager",
     "EngagementStatus",
     "TargetStrategy",
+    "AlertConfig",
+    "AlertEngine",
+    "AlertEvent",
+    "AlertReaction",
+    "AlertSeverity",
+    "AlertType",
+    "parse_chat_line",
+    "VitalsAction",
+    "VitalsDecision",
+    "VitalsPolicy",
+    "VitalsPolicyConfig",
 ]
 
