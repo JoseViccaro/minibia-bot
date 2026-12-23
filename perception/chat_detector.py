@@ -57,10 +57,16 @@ class ChatDetector:
         min_ocr_confidence: float = 0.55,
         dedup_seconds: float = 180.0,
         tab_strip_height: int = 56,
+        tab_position: str = "bottom",
+        tab_strip_width_ratio: float = 1.0,
         require_panel_confirmation: bool = True,
     ) -> None:
         if dedup_seconds < 0 or tab_strip_height < 0:
             raise ValueError("dedup_seconds/tab_strip_height must be >= 0")
+        if tab_position not in ("top", "bottom"):
+            raise ValueError("tab_position must be 'top' or 'bottom'")
+        if not 0 < tab_strip_width_ratio <= 1.0:
+            raise ValueError("tab_strip_width_ratio must be in (0, 1]")
         self.ocr_reader = ocr_reader if ocr_reader is not None else default_ocr_reader()
         self.channels = tuple(channels) or DEFAULT_CHANNELS
         self.default_channel = default_channel or "Default"
@@ -71,6 +77,8 @@ class ChatDetector:
         self.min_ocr_confidence = float(min_ocr_confidence)
         self.dedup_seconds = float(dedup_seconds)
         self.tab_strip_height = int(tab_strip_height)
+        self.tab_position = tab_position
+        self.tab_strip_width_ratio = float(tab_strip_width_ratio)
         self.require_panel_confirmation = require_panel_confirmation
         self._seen: Dict[str, float] = {}
 
@@ -169,11 +177,19 @@ class ChatDetector:
         tab_hits = sum(1 for ch in self.channels if ch.lower() in text)
         if tab_hits >= 2:
             return True
-        return "press enter to chat" in text or "enter player name" in text
+        return (
+            "press enter to chat" in text
+            or "press enter to unlock" in text
+            or "enter player name" in text
+        )
 
     def _is_tab_or_input_line(self, line: str) -> bool:
         lowered = line.strip().lower()
-        if "press enter to chat" in lowered or "enter player name" in lowered:
+        if (
+            "press enter to chat" in lowered
+            or "press enter to unlock" in lowered
+            or "enter player name" in lowered
+        ):
             return True
         words = lowered.replace("|", " ").split()
         if words and all(
@@ -188,16 +204,18 @@ class ChatDetector:
     ) -> Tuple[Optional[str], Tuple[str, ...]]:
         """Active tab from its highlight border; unread from red badges.
 
-        The bottom strip is split into one cell per configured channel
-        (the observed tab order).  This is a calibration-sensitive
-        heuristic: when no cell stands out, active stays None.
+        The tab strip (bottom on the vertical client, top on the
+        desktop client) is split into one cell per configured channel
+        (the observed tab order) across ``tab_strip_width_ratio`` of
+        the ROI width.  This is a calibration-sensitive heuristic:
+        when no cell stands out, active stays None.
         """
         height, width = len(pixels), len(pixels[0])
         strip_h = min(self.tab_strip_height, height)
         if strip_h <= 0 or width <= 0 or not self.channels:
             return None, ()
-        strip = pixels[height - strip_h:]
-        cell_w = width / len(self.channels)
+        strip = pixels[:strip_h] if self.tab_position == "top" else pixels[height - strip_h:]
+        cell_w = (width * self.tab_strip_width_ratio) / len(self.channels)
         highlight_scores: List[int] = []
         unread: List[str] = []
         for index, channel in enumerate(self.channels):

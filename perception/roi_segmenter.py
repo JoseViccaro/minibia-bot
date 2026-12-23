@@ -15,6 +15,7 @@ class ROIType(str, Enum):
     BATTLE_LIST = "battle_list"
     INVENTORY = "inventory"
     CHAT = "chat"
+    MINIMAP = "minimap"
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,31 @@ def web_client_vertical_rois() -> Dict[str, ROIDefinition]:
     )
     return rois
 
+def web_client_desktop_rois() -> Dict[str, ROIDefinition]:
+    """Preset measured from Jose's Mac web-client captures (2026-12-23).
+
+    Reference frame 2460x1696 (second capture; first was 2484x1710,
+    same layout): left panels, central viewport, right column with
+    minimap, HP/mana bars, equipment/buttons, Battle panel and
+    backpack; hotkeys above a bottom chat whose channel tabs sit at
+    the TOP of the chat panel.  Ratios tolerate small window-size
+    changes only while the layout/proportions are kept and the
+    Battle panel stays open in the same place; moving/resizing
+    panels or capturing only the window content (without the title
+    bar included in the reference screenshots) needs recalibration.
+    """
+    W, H = 2460, 1696
+    def roi(name, x, y, w, h):
+        return ROIDefinition(name=name, left_ratio=x / W, top_ratio=y / H,
+                             width_ratio=w / W, height_ratio=h / H)
+    rois = dict(DEFAULT_ROIS)
+    rois[ROIType.VIEWPORT.value] = roi(ROIType.VIEWPORT.value, 365, 70, 1650, 1255)
+    rois[ROIType.VITALS.value] = roi(ROIType.VITALS.value, 2055, 428, 375, 86)
+    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 2055, 900, 375, 395)
+    rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 2055, 1365, 375, 325)
+    rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 365, 1430, 1650, 260)
+    rois[ROIType.MINIMAP.value] = roi(ROIType.MINIMAP.value, 2055, 78, 350, 340)
+    return rois
 
 
 class ROISegmenter:

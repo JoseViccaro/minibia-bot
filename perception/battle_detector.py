@@ -41,8 +41,10 @@ DEFAULT_KNOWN_CREATURES: Tuple[str, ...] = (
 )
 
 _HP_TEXT_RE = re.compile(r"(\d{1,7})\s*/\s*(\d{1,7})")
+# Vertical client: "13 [S]"; desktop client: "LVL 32 [MS]".
 _LEVEL_VOCATION_RE = re.compile(
-    r"\b(\d{1,4})\s*\[\s*([A-Za-z][A-Za-z ]{0,20}?)\s*\]"
+    r"\b(?:lvl|level|lv)?\.?\s*(\d{1,4})\s*\[\s*([A-Za-z][A-Za-z ]{0,20}?)\s*\]",
+    re.I,
 )
 _LEVEL_ONLY_RE = re.compile(r"\b(?:level|lvl|lv)\.?\s*(\d{1,4})\b", re.I)
 _SUMMON_MARKER_RE = re.compile(r"\b(summon|familiar|pet)\b", re.I)
@@ -106,8 +108,9 @@ class ParsedBattleRow:
 def parse_battle_row_text(text: str) -> ParsedBattleRow:
     """Parse OCR text of one battle card.
 
-    Accepts multi-line (``Mariuniu`` / ``13 [S]`` / ``210 / 210``) and
-    single-line (``Mariuniu 13 [S] 210/210``) forms.
+    Accepts multi-line (``Mariuniu`` / ``13 [S]`` / ``210 / 210``),
+    single-line (``Mariuniu 13 [S] 210/210``) and desktop
+    (``Henkthethankisback`` / ``LVL 32 [MS]`` / ``305 / 305``) forms.
     """
     raw = (text or "").strip()
     hp_current = hp_max = None
