@@ -167,6 +167,34 @@ class RouteFollower:
             self._status = FollowerStatus.NAVIGATING
         return self._status
 
+    def invalidate_path(self) -> None:
+        """Drop the cached segment so the next steering request re-plans."""
+        self._invalidate_path()
+        self._epoch += 1
+
+    def skip_current_waypoint(self) -> FollowerStatus:
+        """Advance past the active waypoint without reaching it.
+
+        Used by the route controller's stuck-recovery ladder when a
+        waypoint proves unreachable. Wraps on cyclic routes; on a
+        single-pass route skipping the final waypoint completes it.
+        """
+        if self._route is None or not self._route.waypoints:
+            return FollowerStatus.IDLE
+        if self._status is FollowerStatus.ROUTE_COMPLETED:
+            return self._status
+        self._invalidate_path()
+        self._epoch += 1
+        if self._index >= len(self._route.waypoints) - 1:
+            if not self._route.is_cyclic:
+                self._status = FollowerStatus.ROUTE_COMPLETED
+                return self._status
+            self._index = 0
+        else:
+            self._index += 1
+        self._status = FollowerStatus.NAVIGATING
+        return self._status
+
     def mark_stuck(self) -> FollowerStatus:
         """Flag the follower as stuck (called by the recovery controller)."""
         if self._status in (FollowerStatus.NAVIGATING, FollowerStatus.WAYPOINT_REACHED):

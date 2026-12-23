@@ -19,8 +19,9 @@ from decision.states import BotState
 from mapping.route_models import Route
 from mapping.world_model import WorldModel
 from navigation.pathfinder import AStarPathfinder
-from navigation.recovery import RecoveryController, RecoveryState, StuckDetector, StuckReason
-from navigation.route_follower import FollowerStatus, RouteFollower
+from navigation.recovery import RecoveryController, StuckDetector
+from navigation.route_controller import RouteController, RouteStatus
+from navigation.route_follower import RouteFollower
 from perception.base import PerceptionSource, PerceptionTick, capture_tick_from
 from perception.debug_viewer import DebugViewer
 from perception.live_source import LivePerceptionSource
@@ -55,6 +56,7 @@ class MiniBiaAgent:
         combat_manager: Optional[CombatManager] = None,
         alert_engine: Optional[AlertEngine] = None,
         vitals_policy: Optional[VitalsPolicy] = None,
+        route_controller: Optional[RouteController] = None,
         control_factory: Optional[Callable[[BotMode], ControlSelection]] = None,
     ) -> None:
         self.config = config or get_config()
@@ -144,6 +146,13 @@ class MiniBiaAgent:
             world_model=self.world_model,
             stuck_detector=self.stuck_detector,
         )
+        self.route_controller = route_controller or RouteController(
+            world_model=self.world_model,
+            follower=self.route_follower,
+            recovery=self.recovery_controller,
+            stuck_detector=self.stuck_detector,
+            config=self.config.route_config,
+        )
         self.combat_manager = combat_manager or CombatManager(self.config.combat_config)
         self.alert_engine = alert_engine or AlertEngine(self.config.alert_config)
         self.vitals_policy = vitals_policy or VitalsPolicy(self.config.vitals_config)
@@ -160,7 +169,7 @@ class MiniBiaAgent:
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
-        self.route_follower.load_route(route)
+        self.route_controller.load_route(route)
         logger.info(f"Loaded route: {route.name if route else 'None'}")
 
     # -- Alerts / vitals telemetry ------------------------------------
@@ -173,6 +182,11 @@ class MiniBiaAgent:
 
     def vitals_telemetry(self) -> Dict[str, Any]:
         return self.vitals_policy.telemetry()
+
+    def route_telemetry(self) -> Dict[str, Any]:
+        data = self.route_controller.telemetry()
+        data["recommended_only"] = not self.permissions.can_move
+        return data
 
     def targeting_telemetry(self) -> Dict[str, Any]:
         data = self.combat_manager.telemetry()
@@ -380,10 +394,14 @@ class MiniBiaAgent:
                 self.alert_pause_requested = True
                 self._alert_paused = True
                 logger.warning("Alert reaction PAUSE: bot paused until operator resumes")
+            self.route_controller.note_interruption(
+                game_state.timestamp or time.time())
             self._log_tick(tick, game_state)
             return perception_tick
         if self._alert_paused:
             # Paused by an earlier alert; keep perceiving/alerting only.
+            self.route_controller.note_interruption(
+                game_state.timestamp or time.time())
             self._log_tick(tick, game_state)
             return perception_tick
 
@@ -403,6 +421,8 @@ class MiniBiaAgent:
             else:
                 self._update_targeting(game_state, evaluate_evidence=False)
             self.control.stop_actions()
+            self.route_controller.note_interruption(
+                game_state.timestamp or time.time())
             self._log_tick(tick, game_state)
             return perception_tick
 
@@ -440,6 +460,8 @@ class MiniBiaAgent:
             # observes (queue/death), its evidence timers pause and
             # the lock is kept for when healing ends.
             self._update_targeting(game_state, evaluate_evidence=False)
+            self.route_controller.note_interruption(
+                game_state.timestamp or time.time())
             self._log_tick(tick, game_state)
             return perception_tick
 
@@ -448,39 +470,14 @@ class MiniBiaAgent:
             if self.state_machine.can_transition_to(BotState.IDLE):
                 self.state_machine.transition_to(BotState.IDLE, reason="HP recovered above heal threshold")
 
-        # 4. Step 3: Stuck Detection & Active Recovery Execution (STUCK)
-        stuck_reason = self.stuck_detector.record(player_pos)
-        is_recovering = self.recovery_controller.state in (RecoveryState.LOCAL_REROUTE, RecoveryState.BACKTRACKING)
-
-        if self.permissions.can_recover and (stuck_reason != StuckReason.NONE or is_recovering):
-            if self.state_machine.current_state != BotState.STUCK and self.state_machine.can_transition_to(BotState.STUCK):
-                self.state_machine.transition_to(BotState.STUCK, reason=f"Stuck detected ({stuck_reason.value}) or recovery active")
-
-            if self.recovery_controller.state == RecoveryState.NORMAL and stuck_reason != StuckReason.NONE:
-                self.recovery_controller.begin_recovery(player_pos)
-
-            if self.recovery_controller.state in (RecoveryState.LOCAL_REROUTE, RecoveryState.BACKTRACKING):
-                self.recovery_controller.report_progress(player_pos)
-                next_step = self.recovery_controller.get_recovery_step()
-                if next_step is not None and quality.can_move and self.permissions.can_move:
-                    dx = _sign(next_step.x - player_pos.x)
-                    dy = _sign(next_step.y - player_pos.y)
-                    if (dx, dy) in _DELTA_TO_DIRECTION:
-                        self.control.move(_DELTA_TO_DIRECTION[(dx, dy)])
-
-            if self.recovery_controller.state == RecoveryState.NORMAL and self.state_machine.current_state == BotState.STUCK:
-                if self.state_machine.can_transition_to(BotState.TRAVELLING if self.route_follower.route else BotState.IDLE):
-                    target_st = BotState.TRAVELLING if self.route_follower.route else BotState.IDLE
-                    self.state_machine.transition_to(target_st, reason="Recovery completed successfully")
-
-            if self.state_machine.current_state == BotState.STUCK:
-                self._log_tick(tick, game_state)
-                return perception_tick
-
         # 5. Step 4: Combat Evaluation, Target Pursuit, and Attack Dispatch (COMBAT)
         engagement_status = self._update_targeting(game_state)
 
         if engagement_status != EngagementStatus.IDLE:
+            # Combat pauses the route; it resumes from the real
+            # position once no reachable attacker remains.
+            self.route_controller.note_interruption(
+                game_state.timestamp or time.time())
             if self.state_machine.current_state != BotState.COMBAT and self.state_machine.can_transition_to(BotState.COMBAT):
                 self.state_machine.transition_to(BotState.COMBAT, reason=f"Engaging target {self.combat_manager.active_target.id if self.combat_manager.active_target else 'unknown'}")
 
@@ -518,19 +515,44 @@ class MiniBiaAgent:
             if self.control.cast_spell(vitals.spell_or_item or ""):
                 self.vitals_policy.record_action(vitals)
 
-        # 6. Step 5: Route Navigation Waypoint Steering (TRAVELLING)
-        if self.route_follower.route is not None:
-            follower_status = self.route_follower.update(player_pos)
-            if follower_status != FollowerStatus.ROUTE_COMPLETED:
+        # 6. Step 5: Cave route (waypoints + bounded stuck recovery).
+        # Only reached with no healing need and no reachable attacker.
+        # Arrival/stuck evidence require reliable position; movement
+        # additionally requires a mode that can move. In observe modes
+        # the decision is a recommendation and nothing is dispatched.
+        if self.route_controller.route is not None:
+            now = game_state.timestamp or time.time()
+            decision = self.route_controller.update(
+                player_pos,
+                position_reliable=quality.position.is_reliable,
+                can_move=self.permissions.can_move and quality.can_move,
+                now=now,
+            )
+            for event in decision.events:
+                log = logger.critical if event.kind == "route_failed" else logger.info
+                log("Route %s: %s", event.kind, event.message)
+                if event.kind == "route_failed":
+                    alerts = self.alert_engine.emit_route_failure(
+                        subject=self.route_controller.route.name,
+                        message=event.message,
+                        now=now,
+                        details=event.details,
+                    )
+                    self.last_alerts = alerts
+            if decision.status is RouteStatus.RECOVERING:
+                if self.state_machine.current_state != BotState.STUCK and self.state_machine.can_transition_to(BotState.STUCK):
+                    self.state_machine.transition_to(
+                        BotState.STUCK,
+                        reason=f"Route recovery {decision.stage.value}",
+                    )
+            elif decision.status is RouteStatus.NAVIGATING:
                 if self.state_machine.current_state != BotState.TRAVELLING and self.state_machine.can_transition_to(BotState.TRAVELLING):
-                    self.state_machine.transition_to(BotState.TRAVELLING, reason="Navigating active route")
-
-                steering = self.route_follower.get_steering(player_pos)
-                if steering is not None and steering.direction is not None and quality.can_move and self.permissions.can_move:
-                    self.control.move(steering.direction)
-
-                self._log_tick(tick, game_state)
-                return perception_tick
+                    self.state_machine.transition_to(
+                        BotState.TRAVELLING, reason="Navigating cave route")
+            if decision.executable and decision.direction is not None:
+                self.control.move(decision.direction)
+            self._log_tick(tick, game_state)
+            return perception_tick
 
         # 7. Step 6: Fallback Idle / Observation (IDLE / OBSERVING)
         fallback_state = BotState.OBSERVING if self._effective_mode == BotMode.OBSERVE_ONLY else BotState.IDLE

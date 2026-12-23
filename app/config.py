@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from decision.alerts import AlertConfig
     from decision.combat_manager import CombatConfig
     from decision.vitals_policy import VitalsPolicyConfig
+    from navigation.route_controller import RouteConfig
 
 
 def _load_env_file(filepath: Path) -> None:
@@ -151,6 +152,19 @@ class BotConfig:
     unreachable_approach_timeout_seconds: float = 10.0
     unreachable_blocked_steps: int = 3
     unreachable_ignore_seconds: float = 60.0
+    # Cave route: loop mode (route|loop|stop), arrival radius override
+    # (0 = per-waypoint tolerance) and bounded stuck-recovery ladder.
+    route_loop_mode: str = "route"
+    route_arrival_radius: float = 0.0
+    route_waypoint_timeout_seconds: float = 120.0
+    route_no_progress_seconds: float = 8.0
+    route_blocked_step_limit: int = 3
+    route_retry_attempts: int = 2
+    route_lateral_attempts: int = 2
+    route_recovery_stage_timeout_seconds: float = 15.0
+    route_max_consecutive_skips: int = 2
+    route_skip_cooldown_seconds: float = 300.0
+    route_failed_alert_reaction: str = "notify_only"
 
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8000
@@ -190,6 +204,7 @@ class BotConfig:
         for reaction_field in (
             "player_alert_reaction", "gm_alert_reaction",
             "private_message_alert_reaction", "local_mention_alert_reaction",
+            "route_failed_alert_reaction",
         ):
             value = getattr(self, reaction_field)
             if value not in ("notify_only", "pause", "stop"):
@@ -218,6 +233,23 @@ class BotConfig:
               lo_exclusive=True)
         check("unreachable_min_attacks", self.unreachable_min_attacks, 1, 1000)
         check("unreachable_blocked_steps", self.unreachable_blocked_steps, 1, 1000)
+        if self.route_loop_mode not in ("route", "loop", "stop"):
+            raise ConfigError(
+                f"route_loop_mode={self.route_loop_mode!r} invalid; "
+                "expected route, loop or stop"
+            )
+        check("route_arrival_radius", self.route_arrival_radius, 0.0, 100.0)
+        for _field in (
+            "route_waypoint_timeout_seconds", "route_no_progress_seconds",
+            "route_recovery_stage_timeout_seconds",
+            "route_skip_cooldown_seconds",
+        ):
+            check(_field, getattr(self, _field), 0.0, 86400.0, lo_exclusive=True)
+        for _field in (
+            "route_blocked_step_limit", "route_retry_attempts",
+            "route_lateral_attempts", "route_max_consecutive_skips",
+        ):
+            check(_field, getattr(self, _field), 1, 1000)
         if self.target_queue_priority not in ("FIRST_SEEN", "LOWEST_HP", "CLOSEST"):
             raise ConfigError(
                 f"target_queue_priority={self.target_queue_priority!r} invalid; "
@@ -330,10 +362,33 @@ class BotConfig:
             local_mention_reaction=AlertReaction(
                 self.local_mention_alert_reaction
             ),
+            route_failed_reaction=AlertReaction(
+                self.route_failed_alert_reaction
+            ),
             gm_name_prefixes=self.gm_name_prefixes,
             gm_names=self.gm_names,
             player_character_name=self.player_character_name,
             ignored_player_names=self.ignored_player_names,
+        )
+
+    @property
+    def route_config(self) -> RouteConfig:
+        """Construct a RouteConfig from BotConfig parameters."""
+        from navigation.route_controller import RouteConfig
+
+        return RouteConfig(
+            loop_mode=self.route_loop_mode,
+            arrival_radius_override=self.route_arrival_radius,
+            waypoint_timeout_seconds=self.route_waypoint_timeout_seconds,
+            no_progress_seconds=self.route_no_progress_seconds,
+            blocked_step_limit=self.route_blocked_step_limit,
+            retry_attempts=self.route_retry_attempts,
+            lateral_attempts=self.route_lateral_attempts,
+            recovery_stage_timeout_seconds=(
+                self.route_recovery_stage_timeout_seconds
+            ),
+            max_consecutive_skips=self.route_max_consecutive_skips,
+            skip_cooldown_seconds=self.route_skip_cooldown_seconds,
         )
 
     @property
@@ -410,6 +465,23 @@ class BotConfig:
             unreachable_blocked_steps=_env_int("UNREACHABLE_BLOCKED_STEPS", "3"),
             unreachable_ignore_seconds=_env_float(
                 "UNREACHABLE_IGNORE_SECONDS", "60.0"),
+            route_loop_mode=os.getenv("ROUTE_LOOP_MODE", "route").strip().lower(),
+            route_arrival_radius=_env_float("ROUTE_ARRIVAL_RADIUS", "0.0"),
+            route_waypoint_timeout_seconds=_env_float(
+                "ROUTE_WAYPOINT_TIMEOUT_SECONDS", "120.0"),
+            route_no_progress_seconds=_env_float(
+                "ROUTE_NO_PROGRESS_SECONDS", "8.0"),
+            route_blocked_step_limit=_env_int("ROUTE_BLOCKED_STEP_LIMIT", "3"),
+            route_retry_attempts=_env_int("ROUTE_RETRY_ATTEMPTS", "2"),
+            route_lateral_attempts=_env_int("ROUTE_LATERAL_ATTEMPTS", "2"),
+            route_recovery_stage_timeout_seconds=_env_float(
+                "ROUTE_RECOVERY_STAGE_TIMEOUT_SECONDS", "15.0"),
+            route_max_consecutive_skips=_env_int(
+                "ROUTE_MAX_CONSECUTIVE_SKIPS", "2"),
+            route_skip_cooldown_seconds=_env_float(
+                "ROUTE_SKIP_COOLDOWN_SECONDS", "300.0"),
+            route_failed_alert_reaction=os.getenv(
+                "ROUTE_FAILED_ALERT_REACTION", "notify_only").strip().lower(),
             dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=_env_int("DASHBOARD_PORT", "8000"),
             dashboard_token=os.getenv("DASHBOARD_TOKEN") or None,

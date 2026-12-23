@@ -424,13 +424,10 @@ class AgentCoordinator:
                 "battle_status": combat_data["battle_status"],
             }
 
-        if hasattr(self.agent, "route_follower") and self.agent.route_follower.route:
-            rf = self.agent.route_follower
-            route_data = {
-                "name": rf.route.name,
-                "waypoint_index": rf.current_index,
-                "total_waypoints": len(rf.route.waypoints),
-            }
+        route_data = self._agent_telemetry(
+            "route_telemetry",
+            {"active": False, "status": "IDLE", "stage": "NONE"},
+        )
 
         telemetry = {
             "timestamp": now,

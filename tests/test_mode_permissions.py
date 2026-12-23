@@ -235,15 +235,25 @@ class TestPermissionsEnforcedInAgent(unittest.TestCase):
                     self.assertEqual(moves, [])
 
     def test_stuck_recovery_only_with_recover_permission(self) -> None:
+        # Route steps are dispatched but the (static) reliable
+        # position never moves: blocked-step evidence engages the
+        # route recovery ladder in CAVEBOT only.
+        route = Route(
+            route_id="r1",
+            name="East",
+            waypoints=[Waypoint(position=Position(108, 100, 7), action=WaypointAction.WALK)],
+        )
         agent, _ = make_agent(BotMode.CAVEBOT, make_state(), max_stuck_ticks=3)
-        for tick in range(1, 4):
+        agent.load_route(route)
+        for tick in range(1, 8):
             agent._step(tick)
         self.assertEqual(agent.state_machine.current_state, BotState.STUCK)
 
         agent, created = make_agent(
             BotMode.TARGETING_ONLY, make_state(), max_stuck_ticks=3
         )
-        for tick in range(1, 4):
+        agent.load_route(route)
+        for tick in range(1, 8):
             agent._step(tick)
         self.assertNotEqual(agent.state_machine.current_state, BotState.STUCK)
         self.assertEqual(created[0].moves, [])

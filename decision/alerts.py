@@ -36,6 +36,7 @@ class AlertType(str, Enum):
     GM_APPEARED = "gm_appeared"
     PRIVATE_MESSAGE = "private_message"
     LOCAL_MESSAGE_MENTION = "local_message_mention"
+    ROUTE_FAILED = "route_failed"
 
 
 class AlertSeverity(str, Enum):
@@ -74,6 +75,8 @@ class AlertConfig:
     gm_reaction: AlertReaction = AlertReaction.PAUSE
     private_message_reaction: AlertReaction = AlertReaction.NOTIFY_ONLY
     local_mention_reaction: AlertReaction = AlertReaction.NOTIFY_ONLY
+    # Route already stopped itself; default only notifies the operator.
+    route_failed_reaction: AlertReaction = AlertReaction.NOTIFY_ONLY
     # GM detection is name-based and fully configurable; no server data
     # is assumed. A name matches when it equals a configured GM name or
     # starts with a configured prefix followed by a separator/space
@@ -380,6 +383,36 @@ class AlertEngine:
             timestamp=timestamp,
             details=details,
         )
+
+    # -- Route failure ---------------------------------------------------
+    def emit_route_failure(
+        self,
+        subject: str,
+        message: str,
+        *,
+        now: Optional[float] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> List[AlertEvent]:
+        """Alert that cave-route stuck recovery was exhausted.
+
+        The route controller has already stopped the route; this only
+        surfaces the failure through the same alert channel/telemetry
+        as player/GM/chat alerts, deduplicated by subject.
+        """
+        if not self.config.enabled:
+            return []
+        timestamp = time.time() if now is None else now
+        event = self._make_event(
+            AlertType.ROUTE_FAILED,
+            AlertSeverity.CRITICAL,
+            self.config.route_failed_reaction,
+            subject=subject,
+            message=message,
+            timestamp=timestamp,
+            dedup_key=f"route_failed:{_normalize_name(subject)}",
+            details=details or {},
+        )
+        return self._emit([event] if event is not None else [])
 
     def _emit(self, events: List[AlertEvent]) -> List[AlertEvent]:
         for event in events:

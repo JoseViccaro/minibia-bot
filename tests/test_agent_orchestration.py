@@ -122,15 +122,19 @@ class TestAgentOrchestration(unittest.TestCase):
         self.mock_game_interface.attack.assert_called_once_with("m1")
         self.mock_game_interface.heal.assert_not_called()
 
-    def test_stuck_detection_preempts_combat_when_immobilized(self) -> None:
-        """Verify stuck detection takes priority over default behavior when immobilized."""
+    def test_idle_standstill_is_not_a_route_stall(self) -> None:
+        """Standstill with no route/step ordered is not stuck.
+
+        Stuck recovery is evidence-based inside the route controller:
+        it only engages when route steps are dispatched and the
+        reliable position does not move (see test_cave_route.py).
+        """
         agent = self._create_agent(self.default_player, [])
 
-        # Feed standstill ticks to trigger STUCK
         for i in range(1, 4):
             agent._step(i)
 
-        self.assertEqual(agent.state_machine.current_state, BotState.STUCK)
+        self.assertNotEqual(agent.state_machine.current_state, BotState.STUCK)
 
     def test_navigation_resumption_after_combat_clear(self) -> None:
         """Verify defeating monster resumes route navigation in TRAVELLING state."""
