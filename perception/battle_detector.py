@@ -176,6 +176,9 @@ class BattleDetector:
         vocations: Sequence[str] = DEFAULT_VOCATIONS,
         min_ocr_confidence: float = 0.55,
         min_classification_confidence: float = 0.60,
+        reference_width: Optional[int] = None,
+        scale_row_height: bool = True,
+        scale_header_height: bool = True,
     ) -> None:
         if row_height <= 0 or max_rows <= 0 or header_height < 0:
             raise ValueError("row_height/max_rows must be > 0, header_height >= 0")
@@ -189,7 +192,26 @@ class BattleDetector:
         self.vocations = {v.strip().upper() for v in vocations if v.strip()}
         self.min_ocr_confidence = float(min_ocr_confidence)
         self.min_classification_confidence = float(min_classification_confidence)
+        # Preset geometry (row/header px) is measured at a reference ROI
+        # width (desktop: 375px at a 2460px frame).  Retina logical
+        # captures are ~0.6x that, so scale preset-derived geometry to
+        # the actual crop width; explicit env geometry opts out via the
+        # scale_* flags and is used verbatim.
+        self.reference_width = reference_width
+        self.scale_row_height = scale_row_height
+        self.scale_header_height = scale_header_height
         self.health_detector = HealthDetector()
+
+    def effective_geometry(self, crop_width: int) -> Tuple[int, int]:
+        """(row_height, header_height) scaled to the actual crop width."""
+        if not self.reference_width or crop_width <= 0:
+            return self.row_height, self.header_height
+        factor = min(2.0, max(0.35, crop_width / self.reference_width))
+        row = (max(12, round(self.row_height * factor))
+               if self.scale_row_height else self.row_height)
+        header = (round(self.header_height * factor)
+                  if self.scale_header_height else self.header_height)
+        return int(row), int(header)
 
     # -- public API ----------------------------------------------------
     def detect_entities(self, battle_crop: Any) -> List[BattleEntityResult]:
@@ -205,10 +227,11 @@ class BattleDetector:
                 panel_confirmed=False,
             )
         height, width = len(pixels), len(pixels[0])
-        header_h = min(self.header_height, height)
+        row_h, header_px = self.effective_geometry(width)
+        header_h = min(header_px, height)
         panel_confirmed = self._confirm_panel(battle_crop, pixels, header_h)
 
-        rows = self._segment_rows(pixels, header_h)
+        rows = self._segment_rows(pixels, header_h, row_h)
         entities: List[BattleEntityResult] = []
         reasons: List[str] = []
         confidences: List[float] = []
@@ -390,27 +413,28 @@ class BattleDetector:
         return any(word in text.split() for word in _PANEL_WORDS)
 
     # -- segmentation ----------------------------------------------------
-    def _segment_rows(self, pixels, header_h: int) -> List[Tuple[int, int]]:
+    def _segment_rows(self, pixels, header_h: int, row_height: Optional[int] = None) -> List[Tuple[int, int]]:
         height = len(pixels)
+        row_height = row_height or self.row_height
         body = pixels[header_h:]
-        separators = self._separator_rows(body)
+        separators = self._separator_rows(body, row_height)
         spans: List[Tuple[int, int]] = []
         if separators:
             starts = [0] + [s + 1 for s in separators]
             ends = separators + [len(body)]
             for start, end in zip(starts, ends):
-                if end - start >= max(12, self.row_height // 3):
+                if end - start >= max(8, row_height // 3):
                     spans.append((header_h + start, header_h + end))
             if spans:
                 return spans[: self.max_rows]
         y = header_h
-        while y + self.row_height <= height and len(spans) < self.max_rows:
-            spans.append((y, y + self.row_height))
-            y += self.row_height
+        while y + row_height <= height and len(spans) < self.max_rows:
+            spans.append((y, y + row_height))
+            y += row_height
         return spans
 
     @staticmethod
-    def _separator_rows(body) -> List[int]:
+    def _separator_rows(body, row_height: int = 112) -> List[int]:
         """Horizontal rule lines spanning most of the panel width."""
         if not body or not body[0]:
             return []
@@ -428,7 +452,7 @@ class BattleDetector:
         if len(separators) < 1:
             return []
         gaps = [b - a for a, b in zip([0] + separators, separators + [len(body)])]
-        if max(gaps) > 220:
+        if max(gaps) > max(120, row_height * 2):
             return []
         return separators
 

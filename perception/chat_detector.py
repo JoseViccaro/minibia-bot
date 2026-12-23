@@ -60,6 +60,8 @@ class ChatDetector:
         tab_position: str = "bottom",
         tab_strip_width_ratio: float = 1.0,
         require_panel_confirmation: bool = True,
+        reference_width: Optional[int] = None,
+        reference_height: Optional[int] = None,
     ) -> None:
         if dedup_seconds < 0 or tab_strip_height < 0:
             raise ValueError("dedup_seconds/tab_strip_height must be >= 0")
@@ -80,6 +82,11 @@ class ChatDetector:
         self.tab_position = tab_position
         self.tab_strip_width_ratio = float(tab_strip_width_ratio)
         self.require_panel_confirmation = require_panel_confirmation
+        # Tab-strip px measured at a reference ROI size (desktop:
+        # 1650x260 at a 2460x1696 frame); scale to the actual crop so
+        # Retina logical captures (~0.6x) still isolate the tab strip.
+        self.reference_width = reference_width
+        self.reference_height = reference_height
         self._seen: Dict[str, float] = {}
 
     def detect(
@@ -211,7 +218,11 @@ class ChatDetector:
         when no cell stands out, active stays None.
         """
         height, width = len(pixels), len(pixels[0])
-        strip_h = min(self.tab_strip_height, height)
+        scale_h = (min(2.0, max(0.35, height / self.reference_height))
+                   if self.reference_height else 1.0)
+        scale_w = (min(2.0, max(0.35, width / self.reference_width))
+                   if self.reference_width else 1.0)
+        strip_h = min(max(8, round(self.tab_strip_height * scale_h)), height)
         if strip_h <= 0 or width <= 0 or not self.channels:
             return None, ()
         strip = pixels[:strip_h] if self.tab_position == "top" else pixels[height - strip_h:]
@@ -234,11 +245,11 @@ class ChatDetector:
                     if r > 170 and g < 80 and b < 80:
                         red += 1
             highlight_scores.append(highlight)
-            if red >= 12:
+            if red >= max(5, round(12 * scale_h * scale_w)):
                 unread.append(channel)
         best = max(highlight_scores) if highlight_scores else 0
         active = None
-        if best >= 20:
+        if best >= max(8, round(20 * scale_h * scale_w)):
             ranked = sorted(highlight_scores, reverse=True)
             # Require a clear winner, not a tie across tabs.
             if len(ranked) == 1 or best >= ranked[1] * 1.5:

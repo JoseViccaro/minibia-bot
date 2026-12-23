@@ -38,7 +38,22 @@ class HealthDetector:
         mana_pct = self.parse_mana(mana_crop)
 
         is_critical = self.is_critical_hp(hp_pct)
-        confidence = 0.95 if (hp_pct > 0 or mana_pct > 0) else 0.50
+        # Confidence from bar evidence, not from the values: a bar is
+        # "seen" when a meaningful share of its columns carries the bar
+        # colour.  Both seen => high; one seen => still readable (the
+        # other may legitimately be empty); none seen => fail closed
+        # instead of inventing vitals from a non-bar crop.
+        seen = sum(
+            1 for pct in (hp_pct, mana_pct) if pct >= 2.0
+        )
+        if seen == 2:
+            confidence = 0.95
+        elif seen == 1:
+            confidence = 0.90
+        elif hp_pct > 0 or mana_pct > 0:
+            confidence = 0.60
+        else:
+            confidence = 0.0
 
         return VitalsResult(
             hp_percent=hp_pct,
@@ -131,22 +146,28 @@ class HealthDetector:
 
     @staticmethod
     def _is_hp_pixel(r: int, g: int, b: int) -> bool:
-        """Check if pixel matches green, yellow, or red HP bar color masks."""
-        # Green (Healthy): G > 140, R < 100, B < 100
-        if g > 140 and r < 100 and b < 100:
+        """HP bar colours by channel dominance.
+
+        Absolute thresholds missed the bars at Retina logical
+        resolution, where downscaling/antialiasing darkens and blends
+        the fill.  Dominance tests accept those blends while still
+        rejecting grey panel/text pixels (channels near-equal).
+        """
+        # Green (healthy), incl. darkened/antialiased blends.
+        if g >= 80 and g > r + 30 and g > b + 30:
             return True
-        # Yellow (Medium): R > 180, G > 160, B < 80
-        if r > 180 and g > 160 and b < 80:
+        # Yellow (medium): red+green high, blue clearly lower.
+        if r >= 140 and g >= 120 and b < r - 60 and b < g - 40:
             return True
-        # Red (Low / Critical): R > 150, G < 70, B < 70
-        if r > 150 and g < 70 and b < 70:
+        # Red (low/critical), incl. darker blends.
+        if r >= 110 and r > g + 50 and r > b + 50:
             return True
         return False
 
     @staticmethod
     def _is_mana_pixel(r: int, g: int, b: int) -> bool:
-        """Check if pixel matches blue Mana bar color mask: B > 140, R < 80, G < 120."""
-        return b > 140 and r < 80 and g < 120
+        """Mana blue by dominance (tolerates downscaled blends)."""
+        return b >= 90 and b > r + 40 and b > g + 20
 
 
 # Alias VitalsDetector to HealthDetector for consistency with spec
