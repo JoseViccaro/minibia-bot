@@ -538,14 +538,25 @@ class BotConfig:
         # Desktop cards measured ~112px under a ~60px header; only
         # replace the generic defaults, explicit env values win.
         row_height, header_height = self.battle_row_height, self.battle_header_height
+        reference_width = None
+        scale_row = scale_header = True
         if self.perception_layout == "web_desktop":
-            if row_height == 72:
+            # 112/56 measured on a 375px-wide battle ROI (2460px frame);
+            # scale preset-derived geometry to the real crop width
+            # (Retina logical captures are ~0.6x).  Explicit env values
+            # are used verbatim.
+            reference_width = 375
+            scale_row = row_height == 72
+            scale_header = header_height == 56
+            if scale_row:
                 row_height = 112
-            # header default 56 already matches the desktop panel.
         return BattleDetector(
             row_height=row_height,
             max_rows=self.battle_max_rows,
             header_height=header_height,
+            reference_width=reference_width,
+            scale_row_height=scale_row,
+            scale_header_height=scale_header,
             ocr_reader=default_ocr_reader(
                 enabled=self.ocr_enabled, language=self.ocr_language
             ),
@@ -571,6 +582,10 @@ class BotConfig:
             tab_position="top" if self.perception_layout == "web_desktop" else "bottom",
             tab_strip_height=48 if self.perception_layout == "web_desktop" else 56,
             tab_strip_width_ratio=0.62 if self.perception_layout == "web_desktop" else 1.0,
+            # 48px strip measured on a 1650x260 chat ROI; scale down
+            # for Retina logical captures.
+            reference_width=1650 if self.perception_layout == "web_desktop" else None,
+            reference_height=260 if self.perception_layout == "web_desktop" else None,
         )
 
     @property
