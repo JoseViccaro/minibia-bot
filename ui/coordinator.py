@@ -451,6 +451,11 @@ class AgentCoordinator:
             "vitals": self._agent_telemetry(
                 "vitals_telemetry", {"action": "none", "executable": False}
             ),
+            "targeting": self._agent_telemetry(
+                "targeting_telemetry",
+                {"engagement_status": "IDLE", "active_target": None,
+                 "queue": [], "unreachable": []},
+            ),
             "fps": round(self._fps, 1),
             "metrics": {
                 "tick_rate_fps": round(self._fps, 1),

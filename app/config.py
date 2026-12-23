@@ -141,7 +141,16 @@ class BotConfig:
     combat_attack_cooldown_ms: int = 1000
     combat_target_strategy: str = "CLOSEST"
     combat_max_range: float = 7.0
+    # Deprecated: persistent targeting never switches for an HP gap.
     switch_target_hp_diff: float = 30.0
+    # Attacker queue order: FIRST_SEEN (default), LOWEST_HP or CLOSEST.
+    target_queue_priority: str = "FIRST_SEEN"
+    # Unreachable evidence + temporary ignore window (seconds).
+    unreachable_no_hp_progress_seconds: float = 15.0
+    unreachable_min_attacks: int = 3
+    unreachable_approach_timeout_seconds: float = 10.0
+    unreachable_blocked_steps: int = 3
+    unreachable_ignore_seconds: float = 60.0
 
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8000
@@ -198,6 +207,22 @@ class BotConfig:
         check("combat_attack_cooldown_ms", self.combat_attack_cooldown_ms, 0, 60000)
         check("combat_max_range", self.combat_max_range, 0.0, 100.0, lo_exclusive=True)
         check("switch_target_hp_diff", self.switch_target_hp_diff, 0.0, 100.0)
+        check("unreachable_no_hp_progress_seconds",
+              self.unreachable_no_hp_progress_seconds, 0.0, 3600.0,
+              lo_exclusive=True)
+        check("unreachable_approach_timeout_seconds",
+              self.unreachable_approach_timeout_seconds, 0.0, 3600.0,
+              lo_exclusive=True)
+        check("unreachable_ignore_seconds",
+              self.unreachable_ignore_seconds, 0.0, 86400.0,
+              lo_exclusive=True)
+        check("unreachable_min_attacks", self.unreachable_min_attacks, 1, 1000)
+        check("unreachable_blocked_steps", self.unreachable_blocked_steps, 1, 1000)
+        if self.target_queue_priority not in ("FIRST_SEEN", "LOWEST_HP", "CLOSEST"):
+            raise ConfigError(
+                f"target_queue_priority={self.target_queue_priority!r} invalid; "
+                "expected FIRST_SEEN, LOWEST_HP or CLOSEST"
+            )
         check("dashboard_port", self.dashboard_port, 1, 65535)
         check("telemetry_broadcast_hz", self.telemetry_broadcast_hz, 0, 1000,
               lo_exclusive=True)
@@ -247,7 +272,9 @@ class BotConfig:
     @property
     def combat_config(self) -> CombatConfig:
         """Construct a CombatConfig instance from BotConfig parameters."""
-        from decision.combat_manager import CombatConfig, TargetStrategy
+        from decision.combat_manager import (
+            CombatConfig, TargetQueuePriority, TargetStrategy,
+        )
 
         try:
             strategy = TargetStrategy(self.combat_target_strategy)
@@ -258,6 +285,16 @@ class BotConfig:
             target_strategy=strategy,
             max_combat_range=self.combat_max_range,
             switch_target_hp_diff=self.switch_target_hp_diff,
+            target_queue_priority=TargetQueuePriority(self.target_queue_priority),
+            unreachable_no_hp_progress_seconds=(
+                self.unreachable_no_hp_progress_seconds
+            ),
+            unreachable_min_attacks=self.unreachable_min_attacks,
+            unreachable_approach_timeout_seconds=(
+                self.unreachable_approach_timeout_seconds
+            ),
+            unreachable_blocked_steps=self.unreachable_blocked_steps,
+            unreachable_ignore_seconds=self.unreachable_ignore_seconds,
         )
 
     @property
@@ -363,6 +400,16 @@ class BotConfig:
             combat_target_strategy=os.getenv("COMBAT_TARGET_STRATEGY", "CLOSEST").upper(),
             combat_max_range=_env_float("COMBAT_MAX_RANGE", "7.0"),
             switch_target_hp_diff=_env_float("SWITCH_TARGET_HP_DIFF", "30.0"),
+            target_queue_priority=os.getenv(
+                "TARGET_QUEUE_PRIORITY", "FIRST_SEEN").upper(),
+            unreachable_no_hp_progress_seconds=_env_float(
+                "UNREACHABLE_NO_HP_PROGRESS_SECONDS", "15.0"),
+            unreachable_min_attacks=_env_int("UNREACHABLE_MIN_ATTACKS", "3"),
+            unreachable_approach_timeout_seconds=_env_float(
+                "UNREACHABLE_APPROACH_TIMEOUT_SECONDS", "10.0"),
+            unreachable_blocked_steps=_env_int("UNREACHABLE_BLOCKED_STEPS", "3"),
+            unreachable_ignore_seconds=_env_float(
+                "UNREACHABLE_IGNORE_SECONDS", "60.0"),
             dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=_env_int("DASHBOARD_PORT", "8000"),
             dashboard_token=os.getenv("DASHBOARD_TOKEN") or None,

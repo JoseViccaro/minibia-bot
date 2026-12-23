@@ -216,6 +216,46 @@ read names/level/vocation, and there is no visual chat OCR yet
 format once lines are extracted). Until then alerts/vitals logic is
 fully tested but live player/chat alerts cannot fire.
 
+## Persistent targeting and unreachable creatures
+
+Combat (`decision/combat_manager.py`) keeps a queue of every attacker
+with a per-target state machine (`ACQUIRED` → `ATTACKING`/`APPROACHING`
+→ `CONFIRMED_DEAD_OR_GONE` / `LOST` / `UNREACHABLE`):
+
+- **Persistence**: the locked target is never abandoned for a closer
+  or weaker hostile. It leaves the active slot only when confirmed
+  dead/gone (disappears from a *reliable* battle reading, or HP
+  reaches 0), lost (known coordinates out of range or on another
+  floor), or marked unreachable. An unreliable battle reading
+  confirms nothing and drops nobody. Healing still owns its tick and
+  pauses targeting without dropping the lock; mana burn never fires
+  in combat.
+- **Queue**: attackers are engaged one at a time in
+  `TARGET_QUEUE_PRIORITY` order (`FIRST_SEEN` by default, or
+  `LOWEST_HP` / `CLOSEST`). The route only resumes when no reachable
+  attacker remains queued.
+- **Unreachable**: evidence-based and temporary — no HP progress for
+  `UNREACHABLE_NO_HP_PROGRESS_SECONDS` after at least
+  `UNREACHABLE_MIN_ATTACKS` dispatched attacks, approach distance not
+  closing for `UNREACHABLE_APPROACH_TIMEOUT_SECONDS`, or
+  `UNREACHABLE_BLOCKED_STEPS` blocked approach steps. The creature is
+  ignored for `UNREACHABLE_IGNORE_SECONDS`, then retried; it is also
+  retried early if it closes in or is the sole hostile while you take
+  damage. A damaging unreachable creature is always flagged in
+  telemetry (`damaging_unreachable`), never silently ignored forever.
+- **Modes**: `OBSERVE_ONLY` only recommends the target in telemetry;
+  `TARGETING_ONLY` attacks in place and never moves to approach;
+  `CAVEBOT`/`AUTONOMOUS` may approach only with real entity
+  coordinates and reliable player position. Battle-list entries
+  (unknown coordinates) are attacked through the list.
+- **Telemetry**: dashboard packets carry `targeting` (active target
+  and state, queue, unreachable with reason/expiry, recent events).
+
+Known perception gap: battle-list entity ids are currently row
+indices (`battle_<n>`), which are not stable identities across
+ticks; persistent targeting is only as reliable as entity identity
+until the detector reads names or tracks rows across frames.
+
 ## Dashboard security
 
 The dashboard API and WebSockets require an auth token; CORS is limited to
