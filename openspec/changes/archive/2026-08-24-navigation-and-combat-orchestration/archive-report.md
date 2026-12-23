@@ -17,7 +17,8 @@ avigation-and-combat-orchestration change implemented the autonomous behavioral 
 ### Core Deliverables:
 1. **Combat Manager (decision/combat_manager.py)**:
    - TargetStrategy supporting CLOSEST, LOWEST_HP, and sticky LOCKED strategies.
-   - Attack cooldown throttling (can_attack, ecord_attack) preventing skill/attack spamming.
+   - Attack cooldown throttling (can_attack, 
+ecord_attack) preventing skill/attack spamming.
    - Range evaluation (Chebyshev distance) driving engagement states: IDLE, APPROACHING, ATTACKING.
    - Automatic target death / out-of-range clearing and state reset.
 2. **MiniBiaAgent Prioritized Orchestration (pp/main.py)**:
@@ -36,9 +37,9 @@ avigation-and-combat-orchestration change implemented the autonomous behavioral 
 
 ## 2. Specs Synced
 
-- [openspec/specs/control/spec.md](file:///c:/Users/LAB-JOSE/Desktop/minibia-bot/openspec/specs/control/spec.md) - Added Requirement for Priority-Based Orchestration Loop (Emergency/Healing > Combat > Stuck Recovery > Route Navigation).
-- [openspec/specs/decision/spec.md](file:///c:/Users/LAB-JOSE/Desktop/minibia-bot/openspec/specs/decision/spec.md) - Created capability specification for target selection strategies, attack throttling, and target clearance.
-- [openspec/specs/navigation/spec.md](file:///c:/Users/LAB-JOSE/Desktop/minibia-bot/openspec/specs/navigation/spec.md) - Created capability specification for waypoint route following and stuck detection/recovery transitions.
+- [openspec/specs/control/spec.md](openspec/specs/control/spec.md) - Added Requirement for Priority-Based Orchestration Loop (Emergency/Healing > Combat > Stuck Recovery > Route Navigation).
+- [openspec/specs/decision/spec.md](openspec/specs/decision/spec.md) - Created capability specification for target selection strategies, attack throttling, and target clearance.
+- [openspec/specs/navigation/spec.md](openspec/specs/navigation/spec.md) - Created capability specification for waypoint route following and stuck detection/recovery transitions.
 
 ---
 

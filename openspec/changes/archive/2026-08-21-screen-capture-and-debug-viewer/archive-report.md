@@ -29,8 +29,8 @@ The `screen-capture-and-debug-viewer` change introduced high-performance screen 
 
 ## 2. Specs Synced
 
-- [`openspec/specs/screen-capture/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/screen-capture/spec.md) - Active capability specification for screen capture, backend fallbacks, coordinate clamping, and frame validation.
-- [`openspec/specs/debug-viewer/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/debug-viewer/spec.md) - Active capability specification for snapshot export, terminal ASCII visualization, and ROI overlays.
+- [`openspec/specs/screen-capture/spec.md`](openspec/specs/screen-capture/spec.md) - Active capability specification for screen capture, backend fallbacks, coordinate clamping, and frame validation.
+- [`openspec/specs/debug-viewer/spec.md`](openspec/specs/debug-viewer/spec.md) - Active capability specification for snapshot export, terminal ASCII visualization, and ROI overlays.
 
 ---
 

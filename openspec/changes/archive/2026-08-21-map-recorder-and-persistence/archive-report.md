@@ -18,19 +18,19 @@ All capability requirements have been validated through extensive automated test
 ## 2. Updated / Created Specs
 
 The following specs in `openspec/specs/` were created and validated:
-- [`openspec/specs/map-recorder/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/map-recorder/spec.md): Buffered observation, periodic/threshold flushing, session telemetry.
-- [`openspec/specs/map-persistence/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/map-persistence/spec.md): SQLite WAL mode, batch upserts, chunked/bounded loading, automated schema migrations.
-- [`openspec/specs/map-export-import/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/map-export-import/spec.md): JSON serialization/validation, multi-floor metadata, merge policies (`LATEST_TIMESTAMP`, `CONSERVATIVE_HAZARD`).
+- [`openspec/specs/map-recorder/spec.md`](openspec/specs/map-recorder/spec.md): Buffered observation, periodic/threshold flushing, session telemetry.
+- [`openspec/specs/map-persistence/spec.md`](openspec/specs/map-persistence/spec.md): SQLite WAL mode, batch upserts, chunked/bounded loading, automated schema migrations.
+- [`openspec/specs/map-export-import/spec.md`](openspec/specs/map-export-import/spec.md): JSON serialization/validation, multi-floor metadata, merge policies (`LATEST_TIMESTAMP`, `CONSERVATIVE_HAZARD`).
 
 ---
 
 ## 3. Implementation Artifacts
 
-- **Core Module:** [`src/core/map_storage.py`](file:///Users/joseviccaro/Desktop/bot-tibia/src/core/map_storage.py)
+- **Core Module:** [`src/core/map_storage.py`](src/core/map_storage.py)
   - `MapStorageManager`: SQLite database manager with WAL journal mode, automatic migration system, batch upserts, bounded spatial queries, and thread safety.
   - `MapRecorder`: Thread-safe asynchronous queue listener attached to `WorldModel` tile updates, flushing upon count thresholds or periodic timeouts.
   - `MapExporterImporter`: JSON and binary file serializer/deserializer with schema verification and configurable conflict resolution merge policies.
-- **Unit & Integration Tests:** [`tests/test_map_storage.py`](file:///Users/joseviccaro/Desktop/bot-tibia/tests/test_map_storage.py)
+- **Unit & Integration Tests:** [`tests/test_map_storage.py`](tests/test_map_storage.py)
   - 34 comprehensive tests covering SQLite operations, migration handling, recorder queues, timeout flushes, JSON exports/imports, merge policies, and error handling.
 
 ---

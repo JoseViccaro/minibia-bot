@@ -1,12 +1,25 @@
 # MiniBia Autonomous Agent
 
-An observable, modular, and fault-tolerant autonomous agent architecture designed for the 2D grid MMO **MiniBia**.
+[![CI](https://github.com/JoseViccaro/minibia-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/JoseViccaro/minibia-bot/actions/workflows/ci.yml)
+
+An observable, modular, safety-first agent prototype for the 2D grid MMO
+**MiniBia**. It perceives the game client from the screen, builds a
+structured `GameState`, and decides through a deterministic state machine.
+It is designed to fail closed: when perception is unreliable, it does not
+act on invented state.
+
+> **Current status:** working prototype, not yet a reliable autonomous bot.
+> The dashboard, mode system, fail-closed perception, navigation/combat
+> logic and test suite (CI on Windows and Linux, Python 3.9 and 3.12) are
+> implemented. Absolute player position is **not tracked yet**, so live
+> movement stays blocked until position tracking lands; healing/attacking
+> can use their own reliable inputs. Calibration against the real client
+> is still pending. See [Limitations](#limitations) and
+> [Roadmap](#roadmap).
 
 ---
 
-## 🏛 Architecture Overview
-
-The system strictly adheres to **Clean / Hexagonal Architecture** principles, enforcing separation of concerns, strict type safety, zero magic numbers, and unidirectional data flow.
+## Architecture overview
 
 ```text
 [ Screen / Perception ]
@@ -21,113 +34,100 @@ The system strictly adheres to **Clean / Hexagonal Architecture** principles, en
 [ Navigation & A* ]
          │
          ▼
-[ Game Interface (Control) ]  <-- No-Op in OBSERVE_ONLY mode
+[ Game Interface (Control) ]  <-- No-op in OBSERVE_ONLY mode
 ```
 
-### Decoupled Subsystems
+| Package | Responsibility |
+|---|---|
+| `core/` | Domain models (`Tile`, `Position`, `Entity`, `PlayerState`, `GameState`), mode permissions, exceptions, `Protocol` contracts |
+| `perception/` | Screen capture and detectors (vitals, battle list, tiles, inventory) producing `GameState` with per-subsystem quality |
+| `mapping/` | `WorldModel` grid, danger matrix, map/route recording |
+| `decision/` | Deterministic state machine, combat and healing logic |
+| `navigation/` | A* pathfinding, route following, stuck detection/recovery |
+| `control/` | Actuation layer; strict no-op in `OBSERVE_ONLY`, Windows input for active modes |
+| `storage/` | SQLite persistence for maps, routes and telemetry |
+| `ui/` | Local web dashboard (FastAPI + WebSockets) with token auth |
+| `app/` | Configuration, logging, CLI entry point and agent lifecycle |
 
-1. **`core/`**: Domain primitives, immutable models (`Tile`, `Position`, `Entity`, `PlayerState`, `GameState`), domain exceptions, and system-wide `Protocol` contracts.
-2. **`perception/`**: Transforms visual game client regions into structured `GameState` domain snapshots.
-3. **`mapping/`**: Spatial reasoning, coordinate arithmetic, in-memory `WorldModel` grid, visit frequency tracking, and dynamic danger matrix.
-4. **`decision/`**: Deterministic finite state machine (`StateMachine`), priority evaluations, risk assessment, and combat/healing behaviors.
-5. **`navigation/`**: Cost-based $A^*$ pathfinding, route recording, checkpoint navigation, and stuck detection.
-6. **`control/`**: Actuation layer sending validated game commands. Enforces safety locks and strict no-op behavior in `OBSERVE_ONLY` mode.
-7. **`storage/`**: Persistence layer for recorded routes, world map databases, and historical hunting telemetry.
-8. **`app/`**: Application configuration (`config.py`), structured JSON logging (`logger.py`), and main runtime lifecycle loop.
+Design notes and historical specs live in [`openspec/`](openspec/).
 
 ---
 
-## 🚀 Getting Started
+## Getting started
 
 ### Requirements
+
 - Python 3.9 or higher
-- Standard library or virtual environment
+- Windows for active-mode actuation and live capture of the game client
+  (other platforms run tests, simulation, and `OBSERVE_ONLY` degradation)
 
 ### Installation
 
 ```bash
-# Clone and enter directory
-cd bot-tibia
+git clone https://github.com/JoseViccaro/minibia-bot.git
+cd minibia-bot
 
-# (Optional) Create and activate virtual environment
-python3 -m venv .venv
+python -m venv .venv
+# Linux/macOS:
 source .venv/bin/activate
+# Windows (PowerShell):
+# .venv\Scripts\Activate.ps1
 
-# Copy example environment configuration
-cp .env.example .env
+pip install -e ".[dev,dashboard,perception]"
+
+cp .env.example .env   # Windows: copy .env.example .env
 ```
 
-### Running Unit Tests
+Extras: `dev` (pytest, httpx for dashboard tests), `dashboard`
+(FastAPI/Uvicorn + Pillow/NumPy for stream frames), `perception`
+(NumPy/OpenCV/Pillow/MSS). Install only what you need, e.g.
+`pip install -e ".[dashboard]"` for the dashboard alone.
 
-Run the test suite using Python's built-in `unittest` runner or `pytest`:
+### Running the tests
 
 ```bash
-# Using Python standard library runner
-python3 -m unittest discover -s tests -p "test_*.py" -v
-
-# Or using pytest (if installed)
-pytest tests/ -v
+python -m pytest -q -p no:cacheprovider
 ```
 
----
+CI runs the full suite on Ubuntu and Windows with Python 3.9 and 3.12.
 
-## 🧭 Roadmap & Sprint Plan
+### Running the dashboard
 
-- [x] **Sprint 0: Architecture & Foundation** (Current)
-  - Core domain models, typed exceptions, interfaces (`Protocol`).
-  - Thread-safe `WorldModel` with visit counters and danger matrix.
-  - Deterministic `StateMachine` with transition guards and history.
-  - Structured logging system and environment-aware `Config`.
-  - Comprehensive unit test suite.
-- [ ] **Sprint 1: Screen Capture & Debug Viewer**
-  - High-performance capture module (MSS / OpenCV).
-  - Visual overlay debug viewer.
-- [ ] **Sprint 2: Player & UI Detection**
-  - Player position, HP, Mana, and battle list parsing.
-- [ ] **Sprint 3: Tile Detection & WorldModel Integration**
-  - Real-time tile identification and incremental map builder.
-- [ ] **Sprint 4: Map Recorder**
-  - Persistent map recording to SQLite.
-- [ ] **Sprint 5: Route Recorder**
-  - Waypoint and checkpoint recording.
-- [ ] **Sprint 6: A\* & Navigation Engine**
-  - Multi-strategy pathfinding (SAFE, FAST, EXPLORE).
-- [ ] **Sprint 7: Decision Engine & State Integration**
-  - Behavior trees and priority evaluation.
-- [ ] **Sprint 8: Combat, Healing & Retreat Logic**
-  - Dynamic risk manager and combat execution.
-- [ ] **Sprint 9: Persistent Database & Telemetry**
-  - Session statistics, XP/h, and kill counters.
-- [ ] **Sprint 10: Local Web Dashboard**
-  - FastAPI backend and interactive frontend.
-- [ ] **Sprint 11: Simulator Environment**
-  - Mock game engine for deterministic testing.
-- [ ] **Sprint 12: Performance & Route Optimization**
-  - Heatmap analysis and hunting zone efficiency scoring.
+```bash
+python -m app.main --dashboard
+```
 
----
+This opens `http://127.0.0.1:8000` in your browser (override with
+`--host`/`--port` or `DASHBOARD_HOST`/`DASHBOARD_PORT` in `.env`).
+The dashboard requires an auth token: if `DASHBOARD_TOKEN` is unset, an
+ephemeral token is printed in the server console at startup — paste it
+into the dashboard when prompted. See
+[Dashboard security](#dashboard-security).
 
-## 🛡 Safety & Anti-Cheat Compliance
+### Running the bot (observe only)
 
-- The bot operates exclusively via standard UI observation and development environment inputs.
-- No anti-cheat circumvention, memory injection, or binary tampering is implemented.
-- `OBSERVE_ONLY` mode guarantees zero keyboard/mouse actuation until explicitly verified.
+The default mode is `OBSERVE_ONLY`: it perceives and logs but never sends
+keyboard/mouse input.
+
+```bash
+python -m app.main
+```
+
+For a simulation run without the game client, use explicit mock
+perception (never used as a silent fallback):
+
+```bash
+python -m app.main --mock
+# or set PERCEPTION_SOURCE=mock in .env
+```
+
+Configuration is read from `.env`; see [`.env.example`](.env.example) for
+all variables. Invalid values fail at startup with an error naming the
+variable and the expected range.
 
 ---
 
-## 🔐 Dashboard security
-
-The dashboard API and WebSockets require an auth token; CORS is limited to
-loopback origins and foreign-`Origin` control requests are rejected.
-
-- By default it binds to `127.0.0.1` and, if `DASHBOARD_TOKEN` is unset,
-  prints an ephemeral token in the server console at startup. Paste it into
-  the dashboard when prompted (it is kept in `sessionStorage`, never in a URL).
-- Set `DASHBOARD_TOKEN` in `.env` for a fixed token (letters, digits and
-  `. _ ~ -` only). It is **required** if `DASHBOARD_HOST` is not loopback;
-  the server refuses to start otherwise. Prefer keeping it on loopback.
-
-## 🎛️ Operating modes
+## Operating modes
 
 Each mode grants an explicit actuation ceiling (`MODE_PERMISSIONS` in
 `core/models.py`); the fail-closed perception policy can still block an
@@ -150,7 +150,10 @@ an active mode cannot be honoured (e.g. not running on Windows), the
 bot degrades to `OBSERVE_ONLY` and the dashboard shows the effective
 mode plus the degradation reason instead of pretending to be active.
 
-## 👁️ Perception reliability (fail closed)
+Set the starting mode with `BOT_MODE` in `.env`, or switch it from the
+dashboard.
+
+## Perception reliability (fail closed)
 
 Every `GameState` carries per-subsystem quality (`capture`, `vitals`,
 `battle`, `tiles`, `inventory`, `position`). Detector failures report
@@ -171,3 +174,73 @@ Mock perception is simulation only: enable it explicitly with
 `PERCEPTION_SOURCE=mock` or `--mock`. If live perception fails to start,
 the agent stays non-operational and logs the error instead of silently
 using synthetic data.
+
+## Dashboard security
+
+The dashboard API and WebSockets require an auth token; CORS is limited to
+loopback origins and foreign-`Origin` control requests are rejected.
+
+- By default it binds to `127.0.0.1` and, if `DASHBOARD_TOKEN` is unset,
+  prints an ephemeral token in the server console at startup. Paste it into
+  the dashboard when prompted (it is kept in `sessionStorage`, never in a URL).
+- Set `DASHBOARD_TOKEN` in `.env` for a fixed token (letters, digits and
+  `. _ ~ -` only). It is **required** if `DASHBOARD_HOST` is not loopback;
+  the server refuses to start otherwise. Prefer keeping it on loopback:
+  over plain HTTP on a LAN the token travels in clear text.
+
+---
+
+## Limitations
+
+- **No real player position yet.** Live perception does not track absolute
+  coordinates, so navigation/movement in live mode is blocked by the
+  fail-closed policy. Route following and combat positioning are tested
+  against synthetic state, not the real client.
+- **Real-client calibration pending.** Detector ROIs/thresholds (including
+  inventory) still need calibration with real captures at the target
+  resolution/DPI.
+- **Windows-only actuation.** Active modes need Windows input; elsewhere
+  they degrade to `OBSERVE_ONLY`.
+- **One capture per tick not yet unified.** Telemetry, decision and stream
+  may capture separately within a tick.
+- **Automation risk.** This is a personal prototype. Automating gameplay
+  may violate the game's rules and put an account at risk; there is no
+  memory injection, binary tampering or anti-cheat circumvention, but
+  that does not make automated play allowed. Use `OBSERVE_ONLY` unless
+  you accept that risk.
+
+## Roadmap
+
+### Implemented
+
+- Core domain models, state machine, WorldModel, structured logging,
+  validated configuration.
+- Screen capture, debug viewer, vitals/battle/tile/inventory detectors
+  with per-subsystem reliability (fail closed).
+- Map recorder and SQLite persistence; route recorder and storage.
+- A* navigation with strategies, route following, stuck recovery.
+- Combat/healing decision logic with per-mode permissions and coherent
+  runtime mode switching.
+- Local web dashboard with token auth, telemetry and live stream.
+- Mock perception for simulation; full test suite with CI on
+  Windows/Linux, Python 3.9/3.12.
+
+### Experimental / needs real-client validation
+
+- Detector accuracy and ROI calibration against the real client.
+- Inventory detection calibration with real captures.
+- Windows actuation timing and window location in real sessions.
+
+### Pending
+
+- Real player position tracking (with confidence) to unblock live
+  navigation.
+- One shared capture per tick for decision, telemetry and stream.
+- Simulator environment for deterministic end-to-end testing.
+- Performance and route optimization (heatmaps, hunting-zone scoring).
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
