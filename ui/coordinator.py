@@ -15,6 +15,7 @@ from app.main import MiniBiaAgent
 from core.models import BotMode, GameState, Position
 from decision.states import BotState
 from mapping.route_models import Route
+from perception.base import PerceptionTick, capture_tick_from
 from storage.route_storage import RouteStorageManager
 
 try:
@@ -293,22 +294,25 @@ class AgentCoordinator:
             # 1. Process queued commands
             self._process_commands()
 
-            # 2. Execute tick step
+            # 2. Execute tick step: ONE capture shared by decision,
+            # telemetry and the JPEG stream (same frame/timestamp).
             tick_count += 1
-            game_state: Optional[GameState] = None
+            perception_tick: Optional[PerceptionTick] = None
             try:
-                # Capture frame for telemetry & visual inspection
                 if hasattr(self.agent, "perception"):
-                    game_state = self.agent.perception.capture_frame()
-
-                # Step the agent
+                    perception_tick = capture_tick_from(self.agent.perception)
                 if hasattr(self.agent, "_step"):
-                    self.agent._step(tick_count)
+                    try:
+                        self.agent._step(tick_count, perception_tick)
+                    except TypeError:
+                        # Foreign/test agents with the old _step(tick)
+                        # signature: they capture themselves.
+                        self.agent._step(tick_count)
             except Exception as e:
                 logger.exception(f"Error in coordinator loop tick {tick_count}: {e}")
 
-            # 3. Publish Telemetry & Frames
-            self._publish_telemetry_and_frames(game_state)
+            # 3. Publish Telemetry & Frames from the same tick
+            self._publish_telemetry_and_frames(perception_tick)
 
             # 4. Rate-limit tick loop
             elapsed = time.time() - loop_start
@@ -318,9 +322,25 @@ class AgentCoordinator:
         with self._state_lock:
             self._status = CoordinatorStatus.STOPPED
 
-    def _publish_telemetry_and_frames(self, game_state: Optional[GameState]) -> None:
-        """Extract telemetry data and convert visual frame to JPEG for subscribers."""
-        now = time.time()
+    def _publish_telemetry_and_frames(
+        self, tick_or_state: Any = None
+    ) -> None:
+        """Publish telemetry/JPEG from the tick's single capture.
+
+        Accepts a PerceptionTick (normal path) or a bare GameState
+        (legacy callers/tests, wrapped without a frame).
+        """
+        if isinstance(tick_or_state, PerceptionTick):
+            perception_tick = tick_or_state
+        elif tick_or_state is None:
+            perception_tick = PerceptionTick(game_state=None, timestamp=time.time())
+        else:
+            perception_tick = PerceptionTick(
+                game_state=tick_or_state,
+                timestamp=getattr(tick_or_state, "timestamp", 0.0) or time.time(),
+            )
+        game_state = perception_tick.game_state
+        now = perception_tick.timestamp or time.time()
 
         # Telemetry extraction
         fsm_state = (
@@ -410,13 +430,13 @@ class AgentCoordinator:
             "fps": round(self._fps, 1),
             "metrics": {
                 "tick_rate_fps": round(self._fps, 1),
-                "capture_latency_ms": 0.0,
+                "capture_latency_ms": round(perception_tick.capture_latency_ms, 2),
                 "actuation_latency_ms": 0.0,
             }
         }
 
         # Frame generation (downsampled JPEG preview)
-        frame_bytes = self._generate_debug_frame_jpeg()
+        frame_bytes = self._generate_debug_frame_jpeg(perception_tick.frame)
 
         with self._state_lock:
             self._latest_telemetry = telemetry
@@ -438,13 +458,9 @@ class AgentCoordinator:
                 except Exception as e:
                     logger.debug(f"Frame listener callback failed: {e}")
 
-    def _generate_debug_frame_jpeg(self) -> Optional[bytes]:
-        """Generate a JPEG byte buffer of the latest visual frame with ROI overlays."""
+    def _generate_debug_frame_jpeg(self, raw_frame: Any = None) -> Optional[bytes]:
+        """JPEG from the tick's already-captured frame (never recapture)."""
         try:
-            raw_frame = None
-            if hasattr(self.agent.perception, "capture"):
-                raw_frame = self.agent.perception.capture.capture_frame()
-            
             if raw_frame is None:
                 # Generate synthetic RGB frame if mock or capture is missing
                 raw_frame = np.zeros((300, 400, 3), dtype=np.uint8) if np is not None else None

@@ -1,7 +1,7 @@
 """Visual perception and state extraction layer."""
 from __future__ import annotations
 
-from perception.base import PerceptionSource
+from perception.base import PerceptionSource, PerceptionTick, capture_tick_from
 from perception.battle_detector import BattleDetector, BattleEntityResult
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsDetector, VitalsResult
@@ -30,6 +30,8 @@ from perception.world_synchronizer import WorldModelSynchronizer
 
 __all__ = [
     "PerceptionSource",
+    "PerceptionTick",
+    "capture_tick_from",
     "MockPerceptionSource",
     "UnavailablePerceptionSource",
     "CaptureBackend",

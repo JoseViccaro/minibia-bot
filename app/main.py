@@ -19,7 +19,7 @@ from mapping.world_model import WorldModel
 from navigation.pathfinder import AStarPathfinder
 from navigation.recovery import RecoveryController, RecoveryState, StuckDetector, StuckReason
 from navigation.route_follower import FollowerStatus, RouteFollower
-from perception.base import PerceptionSource
+from perception.base import PerceptionSource, PerceptionTick, capture_tick_from
 from perception.debug_viewer import DebugViewer
 from perception.live_source import LivePerceptionSource
 from perception.mock_source import MockPerceptionSource
@@ -252,20 +252,27 @@ class MiniBiaAgent:
         finally:
             self.stop()
 
-    def _step(self, tick: int) -> None:
-        """Execute a single perception-mapping-decision cycle."""
-        # 1. Perception. A perception exception (e.g. the inventory
-        # raise-through contract) is a no-actuation tick, not a crash and
-        # never a reason to act on stale/invented state.
-        try:
-            game_state: GameState = self.perception.capture_frame()
-        except Exception as exc:
+    def _step(
+        self, tick: int, perception_tick: Optional[PerceptionTick] = None
+    ) -> PerceptionTick:
+        """Execute a single perception-mapping-decision cycle.
+
+        ``perception_tick`` is the one capture for this iteration,
+        shared with telemetry/stream by the coordinator. Without it
+        (console mode) the agent captures exactly once itself.
+        A perception failure is a no-actuation tick, not a crash and
+        never a reason to act on stale/invented state.
+        """
+        if perception_tick is None:
+            perception_tick = capture_tick_from(self.perception)
+        if not perception_tick.ok:
             logger.error(
-                "Perception failed on tick %s (%s: %s); skipping actuation",
-                tick, type(exc).__name__, exc,
+                "Perception failed on tick %s (%s); skipping actuation",
+                tick, perception_tick.error,
             )
             self.control.stop_actions()
-            return
+            return perception_tick
+        game_state: GameState = perception_tick.game_state  # type: ignore[assignment]
 
         quality = game_state.perception_quality
         self._log_perception_quality(tick, game_state)
@@ -290,7 +297,7 @@ class MiniBiaAgent:
         if not quality.is_reliable_for_actuation:
             self.control.stop_actions()
             self._log_tick(tick, game_state)
-            return
+            return perception_tick
 
         # 3. Step 2: Safety & Emergency Healing Check (HEALING)
         if game_state.player.hp_percentage <= self.config.emergency_hp_threshold_percent:
@@ -302,7 +309,7 @@ class MiniBiaAgent:
             if self.permissions.can_heal and self.state_machine.current_state == BotState.HEALING:
                 self.control.heal()
             self._log_tick(tick, game_state)
-            return
+            return perception_tick
 
         # If we were HEALING and HP recovered, transition to IDLE / allow next state
         if self.state_machine.current_state == BotState.HEALING and game_state.player.hp_percentage > self.config.emergency_hp_threshold_percent:
@@ -336,7 +343,7 @@ class MiniBiaAgent:
 
             if self.state_machine.current_state == BotState.STUCK:
                 self._log_tick(tick, game_state)
-                return
+                return perception_tick
 
         # 5. Step 4: Combat Evaluation, Target Pursuit, and Attack Dispatch (COMBAT)
         hostiles = game_state.hostile_entities
@@ -360,7 +367,7 @@ class MiniBiaAgent:
                             self.control.move(_DELTA_TO_DIRECTION[(dx, dy)])
 
             self._log_tick(tick, game_state)
-            return
+            return perception_tick
 
         # If leaving combat
         if self.state_machine.current_state == BotState.COMBAT and engagement_status == EngagementStatus.IDLE:
@@ -380,7 +387,7 @@ class MiniBiaAgent:
                     self.control.move(steering.direction)
 
                 self._log_tick(tick, game_state)
-                return
+                return perception_tick
 
         # 7. Step 6: Fallback Idle / Observation (IDLE / OBSERVING)
         fallback_state = BotState.OBSERVING if self._effective_mode == BotMode.OBSERVE_ONLY else BotState.IDLE
@@ -389,6 +396,7 @@ class MiniBiaAgent:
                 self.state_machine.transition_to(fallback_state, reason="No active tasks, idling")
 
         self._log_tick(tick, game_state)
+        return perception_tick
 
     def _log_perception_quality(self, tick: int, game_state: GameState) -> None:
         """Log perception degradation/recovery transitions (not every tick)."""
