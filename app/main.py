@@ -154,6 +154,9 @@ class MiniBiaAgent:
 
         self._running = False
         self._last_perception_signature: str = ""
+        # (target_id, player position) of a dispatched approach move,
+        # checked next tick for blocked-step evidence.
+        self._pending_approach: Optional[tuple] = None
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
@@ -170,6 +173,28 @@ class MiniBiaAgent:
 
     def vitals_telemetry(self) -> Dict[str, Any]:
         return self.vitals_policy.telemetry()
+
+    def targeting_telemetry(self) -> Dict[str, Any]:
+        data = self.combat_manager.telemetry()
+        # In OBSERVE_ONLY (or heal-only MANUAL_ASSIST) the active
+        # target is a recommendation, never an actuation.
+        data["recommended_only"] = not self.permissions.can_attack
+        data["can_move"] = self.permissions.can_move
+        return data
+
+    def _update_targeting(
+        self, game_state: GameState, *, evaluate_evidence: bool = True
+    ) -> EngagementStatus:
+        quality = game_state.perception_quality
+        return self.combat_manager.update(
+            game_state.player,
+            game_state.hostile_entities,
+            timestamp=game_state.timestamp or time.time(),
+            battle_reliable=quality.battle.is_reliable,
+            position_reliable=quality.position.is_reliable,
+            can_move=self.permissions.can_move and quality.can_move,
+            evaluate_evidence=evaluate_evidence,
+        )
 
     def resume_from_alert_pause(self) -> None:
         """Operator resume: clear an alert-driven pause."""
@@ -367,9 +392,30 @@ class MiniBiaAgent:
         # recovery or route following on this tick. Actuation resumes
         # automatically on the first reliable tick.
         if not quality.is_reliable_for_actuation:
+            # Freeze targeting: an unreliable battle reading confirms
+            # no deaths and drops no queued attackers.
+            if not quality.battle.is_reliable or not quality.vitals.is_reliable:
+                self.combat_manager.update(
+                    game_state.player, [],
+                    timestamp=game_state.timestamp or time.time(),
+                    battle_reliable=False,
+                )
+            else:
+                self._update_targeting(game_state, evaluate_evidence=False)
             self.control.stop_actions()
             self._log_tick(tick, game_state)
             return perception_tick
+
+        # Blocked approach-step evidence: a dispatched move toward the
+        # target that left the (reliable) position unchanged.
+        if self._pending_approach is not None:
+            pending_target, pending_pos = self._pending_approach
+            self._pending_approach = None
+            if quality.position.is_reliable and player_pos == pending_pos:
+                self.combat_manager.record_blocked_step(
+                    pending_target,
+                    timestamp=game_state.timestamp or time.time(),
+                )
 
         # 3. Step 2: Vitals policy (healing outranks combat/mana burn).
         vitals = self.vitals_policy.evaluate(
@@ -390,7 +436,10 @@ class MiniBiaAgent:
                     self.vitals_policy.record_action(vitals)
             # Healing need owns the tick (even on cooldown / observe
             # recommendation): no combat, recovery or route movement
-            # while HP is at/below the heal threshold.
+            # while HP is at/below the heal threshold. Targeting only
+            # observes (queue/death), its evidence timers pause and
+            # the lock is kept for when healing ends.
+            self._update_targeting(game_state, evaluate_evidence=False)
             self._log_tick(tick, game_state)
             return perception_tick
 
@@ -429,8 +478,7 @@ class MiniBiaAgent:
                 return perception_tick
 
         # 5. Step 4: Combat Evaluation, Target Pursuit, and Attack Dispatch (COMBAT)
-        hostiles = game_state.hostile_entities
-        engagement_status = self.combat_manager.update(game_state.player, hostiles)
+        engagement_status = self._update_targeting(game_state)
 
         if engagement_status != EngagementStatus.IDLE:
             if self.state_machine.current_state != BotState.COMBAT and self.state_machine.can_transition_to(BotState.COMBAT):
@@ -439,15 +487,21 @@ class MiniBiaAgent:
             if self.state_machine.current_state == BotState.COMBAT:
                 active_target = self.combat_manager.active_target
                 if active_target is not None:
+                    now = game_state.timestamp or time.time()
                     if engagement_status == EngagementStatus.ATTACKING:
-                        if self.permissions.can_attack and self.combat_manager.can_attack():
-                            self.control.attack(active_target.id)
-                            self.combat_manager.record_attack()
+                        if self.permissions.can_attack and self.combat_manager.can_attack(now):
+                            if self.control.attack(active_target.id):
+                                self.combat_manager.record_attack(
+                                    now, target_id=active_target.id
+                                )
                     elif engagement_status == EngagementStatus.APPROACHING and quality.can_move and self.permissions.can_move and active_target.position is not None:
                         dx = _sign(active_target.position.x - player_pos.x)
                         dy = _sign(active_target.position.y - player_pos.y)
                         if (dx, dy) in _DELTA_TO_DIRECTION:
-                            self.control.move(_DELTA_TO_DIRECTION[(dx, dy)])
+                            if self.control.move(_DELTA_TO_DIRECTION[(dx, dy)]):
+                                self._pending_approach = (
+                                    active_target.id, player_pos,
+                                )
 
             self._log_tick(tick, game_state)
             return perception_tick

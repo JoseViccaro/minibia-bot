@@ -1,19 +1,61 @@
-"""Combat manager for target selection, cooldown throttling, and engagement lifecycle."""
+"""Combat manager: persistent targeting, attacker queue, unreachable marks.
+
+Targeting contract (cavebot requirement: kill every attacker, ignore
+the unreachable one instead of getting stuck on it):
+
+- Every hostile seen in a *reliable* battle reading enters a queue and
+  gets a per-target state machine: ``ACQUIRED`` -> ``ATTACKING`` (or
+  ``APPROACHING``) -> ``CONFIRMED_DEAD_OR_GONE`` / ``LOST`` /
+  ``UNREACHABLE``.
+- The active target is *persistent*: it is never abandoned for another
+  hostile just because that one is closer or weaker. It only leaves
+  the active slot when it is confirmed dead/gone, lost (known
+  coordinates out of range or on another floor), or marked
+  unreachable. Healing pre-empts the whole tick in the agent, which
+  pauses targeting without dropping the lock.
+- Death/gone is confirmed only from reliable battle perception: the
+  entity disappears from a reliable reading, or its HP reaches 0.
+  An unreliable reading changes nothing (no confirmation, no queue
+  cleanup) -- fail closed, same as the rest of perception.
+- Unreachable is evidence-based and *temporary*: no HP progress after
+  dispatched attacks, approach distance not closing, or repeated
+  blocked approach steps. The mark expires after a configurable
+  ignore window, and clears early if the creature closes in or is
+  the sole hostile while the player takes damage. A damaging
+  unreachable creature is always surfaced in telemetry/events, never
+  silently ignored forever.
+- Queue order is configurable (``TargetQueuePriority``); default is
+  first-attacker-first, which is deterministic and matches the
+  persistence rule. Route following only resumes when no reachable
+  attacker remains queued (the agent owns that ladder).
+
+Battle-list entities may have ``position=None``: they are attacked
+through the list and no approach steering is attempted. Approaching
+requires real entity coordinates (and, in the agent, reliable player
+position plus a mode that may move).
+"""
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from core.models import Entity, PlayerState, Position
 
 
 class TargetStrategy(str, Enum):
-    """Strategies for prioritizing attack targets."""
+    """Strategies for prioritizing attack targets (initial pick)."""
     CLOSEST = "CLOSEST"
     LOWEST_HP = "LOWEST_HP"
     LOCKED = "LOCKED"
+
+
+class TargetQueuePriority(str, Enum):
+    """Order in which queued attackers are engaged, one at a time."""
+    FIRST_SEEN = "FIRST_SEEN"    # first attacker first (default)
+    LOWEST_HP = "LOWEST_HP"      # finish the weakest first
+    CLOSEST = "CLOSEST"          # nearest first (unknown coords last)
 
 
 class EngagementStatus(str, Enum):
@@ -23,17 +65,100 @@ class EngagementStatus(str, Enum):
     ATTACKING = "ATTACKING"
 
 
+class TargetState(str, Enum):
+    """Per-target lifecycle state."""
+    ACQUIRED = "ACQUIRED"        # queued, not yet engaged
+    APPROACHING = "APPROACHING"  # active, closing distance
+    ATTACKING = "ATTACKING"      # active, in attack range / via list
+    CONFIRMED_DEAD_OR_GONE = "CONFIRMED_DEAD_OR_GONE"
+    LOST = "LOST"                # known coords out of range / other floor
+    UNREACHABLE = "UNREACHABLE"  # temporarily ignored, with expiry
+
+
+class UnreachableReason(str, Enum):
+    NO_HP_PROGRESS = "no_hp_progress"
+    DISTANCE_NOT_CLOSING = "distance_not_closing"
+    BLOCKED_STEPS = "blocked_steps"
+    NO_ROUTE_OR_COORDS = "no_route_or_coords"
+
+
 @dataclass(frozen=True)
 class CombatConfig:
     """Configuration parameters for combat logic."""
     attack_cooldown_ms: int = 1000
     target_strategy: TargetStrategy = TargetStrategy.CLOSEST
     max_combat_range: float = 7.0
+    # Deprecated: persistent targeting never switches for an HP gap.
+    # Kept so existing configs/env keep loading; ignored by design.
     switch_target_hp_diff: float = 30.0
+    target_queue_priority: TargetQueuePriority = TargetQueuePriority.FIRST_SEEN
+    # Unreachable evidence thresholds (seconds / counts) and ignore window.
+    unreachable_no_hp_progress_seconds: float = 15.0
+    unreachable_min_attacks: int = 3
+    unreachable_approach_timeout_seconds: float = 10.0
+    unreachable_blocked_steps: int = 3
+    unreachable_ignore_seconds: float = 60.0
+
+    def __post_init__(self) -> None:
+        if self.attack_cooldown_ms < 0:
+            raise ValueError("attack_cooldown_ms must be >= 0")
+        if self.max_combat_range <= 0:
+            raise ValueError("max_combat_range must be > 0")
+        for name in (
+            "unreachable_no_hp_progress_seconds",
+            "unreachable_approach_timeout_seconds",
+            "unreachable_ignore_seconds",
+        ):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be > 0")
+        if self.unreachable_min_attacks < 1:
+            raise ValueError("unreachable_min_attacks must be >= 1")
+        if self.unreachable_blocked_steps < 1:
+            raise ValueError("unreachable_blocked_steps must be >= 1")
+
+
+@dataclass
+class TargetRecord:
+    """Mutable per-target tracking state (one per hostile id)."""
+
+    entity: Entity
+    state: TargetState = TargetState.ACQUIRED
+    first_seen_at: float = 0.0
+    last_seen_at: float = 0.0
+    sequence: int = 0  # appearance order, for FIRST_SEEN ties
+    best_hp_percent: float = 100.0
+    last_hp_progress_at: float = 0.0
+    attacks_dispatched: int = 0
+    approach_best_distance: Optional[float] = None
+    approach_last_progress_at: Optional[float] = None
+    blocked_steps: int = 0
+    unreachable_reason: Optional[UnreachableReason] = None
+    unreachable_since: Optional[float] = None
+    unreachable_until: Optional[float] = None
+    distance_at_mark: Optional[float] = None
+    damaging_while_unreachable: bool = False
+    resolved_at: Optional[float] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.entity.id,
+            "name": self.entity.name,
+            "state": self.state.value,
+            "hp_percent": self.entity.hp_percentage,
+            "first_seen_at": self.first_seen_at,
+            "last_seen_at": self.last_seen_at,
+            "attacks_dispatched": self.attacks_dispatched,
+            "blocked_steps": self.blocked_steps,
+            "unreachable_reason": (
+                self.unreachable_reason.value if self.unreachable_reason else None
+            ),
+            "unreachable_until": self.unreachable_until,
+            "damaging_while_unreachable": self.damaging_while_unreachable,
+        }
 
 
 class CombatManager:
-    """Manages target acquisition, combat engagement state, and attack rate throttling."""
+    """Persistent targeting over a queue of attackers."""
 
     def __init__(self, config: Optional[CombatConfig] = None) -> None:
         self.config = config or CombatConfig()
@@ -41,7 +166,14 @@ class CombatManager:
         self._active_target: Optional[Entity] = None
         self._status: EngagementStatus = EngagementStatus.IDLE
         self._last_attack_time: float = 0.0
+        self._records: Dict[str, TargetRecord] = {}
+        self._history: List[TargetRecord] = []  # resolved, newest last
+        self._events: List[Dict[str, Any]] = []
+        self._sequence = 0
+        self._prev_player_hp_percent: Optional[float] = None
+        self._battle_reliable = True
 
+    # -- basic accessors (pre-existing API) ---------------------------
     @property
     def active_target(self) -> Optional[Entity]:
         """Return the currently locked/engaged target entity, if any."""
@@ -49,11 +181,14 @@ class CombatManager:
 
     @property
     def status(self) -> EngagementStatus:
-        """Return the current engagement status."""
         return self._status
 
     def is_in_combat(self) -> bool:
-        """Check whether the agent is currently engaged in combat."""
+        """True while a reachable attacker is active or queued.
+
+        Unreachable-only hostiles do not count: the route may resume
+        while they are ignored (they stay in telemetry until expiry).
+        """
         return self._status in (EngagementStatus.APPROACHING, EngagementStatus.ATTACKING)
 
     @property
@@ -61,120 +196,448 @@ class CombatManager:
         """Current engagement status (read by dashboard telemetry)."""
         return self._status
 
+    @property
+    def active_record(self) -> Optional[TargetRecord]:
+        if self._active_target_id is None:
+            return None
+        return self._records.get(self._active_target_id)
+
     def can_attack(self, timestamp: Optional[float] = None) -> bool:
-        """Evaluate if attack cooldown has elapsed."""
-        now = time.monotonic() if timestamp is None else timestamp
+        now = time.time() if timestamp is None else timestamp
         cooldown_sec = self.config.attack_cooldown_ms / 1000.0
         return (now - self._last_attack_time) >= cooldown_sec
 
-    def record_attack(self, timestamp: Optional[float] = None) -> None:
-        """Record the timestamp of a dispatched attack to enforce cooldowns."""
-        self._last_attack_time = time.monotonic() if timestamp is None else timestamp
+    def record_attack(
+        self,
+        timestamp: Optional[float] = None,
+        target_id: Optional[str] = None,
+    ) -> None:
+        """Record a *dispatched* attack (cooldown + progress evidence)."""
+        now = time.time() if timestamp is None else timestamp
+        self._last_attack_time = now
+        record = self._records.get(target_id or self._active_target_id or "")
+        if record is not None:
+            if record.attacks_dispatched == 0:
+                # HP-progress clock starts at the first real attack,
+                # not at acquisition (healing/cooldown ticks don't count).
+                record.last_hp_progress_at = now
+            record.attacks_dispatched += 1
+
+    def record_blocked_step(
+        self,
+        target_id: Optional[str] = None,
+        timestamp: Optional[float] = None,
+    ) -> None:
+        """Record an approach step that did not move the player.
+
+        Called by the agent when it dispatched a move toward the
+        target and the next reliable position is unchanged. Repeated
+        blocked steps are unreachable evidence.
+        """
+        record = self._records.get(target_id or self._active_target_id or "")
+        if record is not None and record.state is not TargetState.UNREACHABLE:
+            record.blocked_steps += 1
 
     def clear_target(self) -> None:
-        """Clear active target and reset status to IDLE."""
+        """Clear the active slot (queue/records are kept)."""
+        record = self.active_record
+        if record is not None and record.state in (
+            TargetState.ATTACKING, TargetState.APPROACHING,
+        ):
+            record.state = TargetState.ACQUIRED
         self._active_target_id = None
         self._active_target = None
         self._status = EngagementStatus.IDLE
 
+    # -- selection -----------------------------------------------------
     def select_target(self, player_pos: Position, hostiles: List[Entity]) -> Optional[Entity]:
-        """Select a target from hostiles based on configured TargetStrategy."""
-        if not hostiles:
-            return None
+        """Pick a target from hostiles by strategy (stateless helper).
 
-        # Filter out hostiles known to be beyond max combat range or on a
-        # different z-level. Battle-list entries have unknown coordinates;
-        # being listed implies visible range, so they stay selectable and
-        # are attacked through the list (no approach steering possible).
-        valid_hostiles = [
-            h for h in hostiles
-            if h.position is None
-            or (h.position.z == player_pos.z
-                and player_pos.euclidean_distance(h.position) <= self.config.max_combat_range)
-        ]
-        if not valid_hostiles:
+        Kept for compatibility; the persistent queue in :meth:`update`
+        is what the agent uses. Unreachable-marked hostiles are skipped.
+        """
+        valid = [h for h in hostiles if self._in_scope(player_pos, h)
+                 and not self._is_unreachable(h.id)]
+        if not valid:
             return None
-
         strategy = self.config.target_strategy
-
-        if strategy == TargetStrategy.LOCKED:
-            if self._active_target_id is not None:
-                for h in valid_hostiles:
-                    if h.id == self._active_target_id:
-                        return h
-            # Fallback to closest if no active lock or locked target gone
+        if strategy == TargetStrategy.LOCKED and self._active_target_id is not None:
+            for h in valid:
+                if h.id == self._active_target_id:
+                    return h
             strategy = TargetStrategy.CLOSEST
-
         if strategy == TargetStrategy.LOWEST_HP:
-            # Sort primarily by lowest hp_percentage, secondarily by closest distance
-            return min(
-                valid_hostiles,
-                key=lambda h: (h.hp_percentage, self._distance(player_pos, h)),
-            )
+            return min(valid, key=lambda h: (h.hp_percentage, self._distance(player_pos, h)))
+        return min(valid, key=lambda h: self._distance(player_pos, h))
 
-        # Default: CLOSEST
-        return min(
-            valid_hostiles,
-            key=lambda h: self._distance(player_pos, h),
+    def _in_scope(self, player_pos: Position, hostile: Entity) -> bool:
+        """Known coords must be same floor and within combat range.
+
+        Battle-list entries (position None) are in scope: being listed
+        implies visible range and they are attacked through the list.
+        """
+        if hostile.position is None:
+            return True
+        return (
+            hostile.position.z == player_pos.z
+            and player_pos.euclidean_distance(hostile.position)
+            <= self.config.max_combat_range
         )
+
+    def _is_unreachable(self, target_id: str) -> bool:
+        record = self._records.get(target_id)
+        return record is not None and record.state is TargetState.UNREACHABLE
 
     @staticmethod
     def _distance(player_pos: Position, hostile: Entity) -> float:
-        """Distance to a hostile; unknown coordinates sort last, not zero."""
         if hostile.position is None:
             return float("inf")
         return player_pos.euclidean_distance(hostile.position)
 
+    # -- main update ---------------------------------------------------
     def update(
         self,
         player: PlayerState,
         hostiles: List[Entity],
         timestamp: Optional[float] = None,
+        *,
+        battle_reliable: bool = True,
+        position_reliable: bool = True,
+        can_move: bool = True,
+        evaluate_evidence: bool = True,
     ) -> EngagementStatus:
-        """Update active target and engagement status based on current perception."""
-        # 1. Target retention check if locked / existing
-        target: Optional[Entity] = None
+        """Advance targeting from one perception tick.
 
-        if self._active_target_id is not None:
-            # Find if target still exists in hostiles and is within range
-            existing = next((h for h in hostiles if h.id == self._active_target_id), None)
-            if existing is not None:
-                dist = self._distance(player.position, existing)
-                if dist <= self.config.max_combat_range and (
-                    existing.position is None
-                    or existing.position.z == player.position.z
-                ):
-                    if self.config.target_strategy == TargetStrategy.LOWEST_HP:
-                        # Check if another hostile has significantly lower HP
-                        best = self.select_target(player.position, hostiles)
-                        if best is not None and (existing.hp_percentage - best.hp_percentage) >= self.config.switch_target_hp_diff:
-                            target = best
-                        else:
-                            target = existing
-                    else:
-                        target = existing
-
-        # 2. Select fresh target if none
-        if target is None:
-            target = self.select_target(player.position, hostiles)
-
-        # 3. Update state based on target
-        if target is None:
-            self.clear_target()
+        ``battle_reliable=False`` freezes everything: disappearance in
+        an unreliable reading confirms nothing. ``can_move`` is the
+        mode+perception movement ceiling (TARGETING_ONLY / OBSERVE_ONLY
+        pass False); it only affects unreachable evidence, never the
+        lock itself.
+        """
+        now = time.time() if timestamp is None else timestamp
+        self._battle_reliable = battle_reliable
+        if not battle_reliable:
             return self._status
 
-        self._active_target = target
-        self._active_target_id = target.id
-
-        # Unknown coordinates (battle list): attack through the list and
-        # let the client resolve range; approaching needs real coords.
-        cheb_dist = (
-            player.position.chebyshev_distance(target.position)
-            if target.position is not None else 0
+        present = {h.id: h for h in hostiles}
+        player_damaged = (
+            self._prev_player_hp_percent is not None
+            and player.hp_percentage < self._prev_player_hp_percent
         )
-        if cheb_dist <= 1:
+        self._prev_player_hp_percent = player.hp_percentage
+
+        self._ingest(player, present, now)
+        self._resolve_absent(present, now)
+        self._handle_unreachable(player, present, now, player_damaged)
+        if evaluate_evidence:
+            self._evaluate_unreachable_evidence(
+                player, now, can_move, position_reliable
+            )
+        self._pick_active(player, now, position_reliable)
+        return self._status
+
+    def _ingest(
+        self, player: PlayerState, present: Dict[str, Entity], now: float
+    ) -> None:
+        for hostile in present.values():
+            record = self._records.get(hostile.id)
+            if record is None:
+                self._sequence += 1
+                record = TargetRecord(
+                    entity=hostile,
+                    first_seen_at=now,
+                    last_seen_at=now,
+                    sequence=self._sequence,
+                    best_hp_percent=hostile.hp_percentage,
+                    last_hp_progress_at=now,
+                )
+                self._records[hostile.id] = record
+            record.entity = hostile
+            record.last_seen_at = now
+            if hostile.hp_percentage < record.best_hp_percent:
+                record.best_hp_percent = hostile.hp_percentage
+                record.last_hp_progress_at = now
+            # HP at 0 in a reliable reading: confirmed dead.
+            if hostile.hp_percentage <= 0 and record.state is not TargetState.CONFIRMED_DEAD_OR_GONE:
+                self._resolve(record, TargetState.CONFIRMED_DEAD_OR_GONE, now)
+                continue
+            if record.state is TargetState.LOST and self._in_scope(player.position, hostile):
+                # Back in range/floor: re-queue with fresh evidence.
+                record.state = TargetState.ACQUIRED
+                record.blocked_steps = 0
+                record.approach_best_distance = None
+                record.approach_last_progress_at = None
+                record.last_hp_progress_at = now
+                record.attacks_dispatched = 0
+                record.best_hp_percent = hostile.hp_percentage
+            elif record.state not in (
+                TargetState.UNREACHABLE,
+                TargetState.CONFIRMED_DEAD_OR_GONE,
+            ) and not self._in_scope(player.position, hostile):
+                # Present but known coords out of range / other floor:
+                # lost, not dead; it must not block the route forever.
+                self._resolve(record, TargetState.LOST, now, keep=True)
+
+    def _resolve_absent(self, present: Dict[str, Entity], now: float) -> None:
+        for target_id, record in list(self._records.items()):
+            if target_id in present:
+                continue
+            if record.state is TargetState.CONFIRMED_DEAD_OR_GONE:
+                continue
+            # Reliable reading without it: confirmed dead or gone.
+            # (Unreliable readings never reach here.)
+            self._resolve(record, TargetState.CONFIRMED_DEAD_OR_GONE, now)
+
+    def _resolve(
+        self,
+        record: TargetRecord,
+        state: TargetState,
+        now: float,
+        *,
+        keep: bool = False,
+    ) -> None:
+        record.state = state
+        record.resolved_at = now
+        if self._active_target_id == record.entity.id:
+            self._active_target_id = None
+            self._active_target = None
+            self._status = EngagementStatus.IDLE
+        self._event(
+            "target_lost" if state is TargetState.LOST else "target_confirmed_dead_or_gone",
+            record, now,
+        )
+        if not keep:
+            self._records.pop(record.entity.id, None)
+            self._history.append(record)
+            self._history = self._history[-20:]
+
+    def _handle_unreachable(
+        self,
+        player: PlayerState,
+        present: Dict[str, Entity],
+        now: float,
+        player_damaged: bool,
+    ) -> None:
+        for record in list(self._records.values()):
+            if record.state is not TargetState.UNREACHABLE:
+                continue
+            hostile = present.get(record.entity.id)
+            if hostile is None:
+                continue  # absence already resolved it as gone
+            distance = self._distance(player.position, hostile)
+            closed_in = (
+                record.distance_at_mark is not None
+                and distance != float("inf")
+                and distance < record.distance_at_mark
+            ) or (
+                hostile.position is not None
+                and player.position.chebyshev_distance(hostile.position) <= 1
+            )
+            expired = (
+                record.unreachable_until is not None
+                and now >= record.unreachable_until
+            )
+            if player_damaged:
+                # Never silently ignore something that is hurting the
+                # player: flag + event always; if it is the only
+                # hostile left, retry it immediately.
+                record.damaging_while_unreachable = True
+                self._event("damaging_unreachable", record, now)
+                if len(present) == 1:
+                    self._clear_unreachable(record, now, "damaging_retry")
+                    continue
+            if closed_in:
+                self._clear_unreachable(record, now, "closed_in")
+            elif expired:
+                self._clear_unreachable(record, now, "expired")
+
+    def _clear_unreachable(self, record: TargetRecord, now: float, why: str) -> None:
+        record.state = TargetState.ACQUIRED
+        record.unreachable_reason = None
+        record.unreachable_since = None
+        record.unreachable_until = None
+        record.distance_at_mark = None
+        record.damaging_while_unreachable = False
+        record.blocked_steps = 0
+        record.attacks_dispatched = 0
+        record.best_hp_percent = record.entity.hp_percentage
+        record.last_hp_progress_at = now
+        record.approach_best_distance = None
+        record.approach_last_progress_at = None
+        self._event(f"unreachable_cleared_{why}", record, now)
+
+    def _mark_unreachable(
+        self, record: TargetRecord, reason: UnreachableReason,
+        player: PlayerState, now: float,
+    ) -> None:
+        record.state = TargetState.UNREACHABLE
+        record.unreachable_reason = reason
+        record.unreachable_since = now
+        record.unreachable_until = now + self.config.unreachable_ignore_seconds
+        distance = self._distance(player.position, record.entity)
+        record.distance_at_mark = None if distance == float("inf") else distance
+        if self._active_target_id == record.entity.id:
+            self._active_target_id = None
+            self._active_target = None
+            self._status = EngagementStatus.IDLE
+        self._event("unreachable_marked", record, now, reason=reason.value)
+
+    def _evaluate_unreachable_evidence(
+        self, player: PlayerState, now: float,
+        can_move: bool, position_reliable: bool,
+    ) -> None:
+        record = self.active_record
+        if record is None:
+            return
+        cfg = self.config
+        if record.state is TargetState.ATTACKING:
+            if (
+                record.attacks_dispatched >= cfg.unreachable_min_attacks
+                and now - record.last_hp_progress_at
+                >= cfg.unreachable_no_hp_progress_seconds
+            ):
+                self._mark_unreachable(
+                    record, UnreachableReason.NO_HP_PROGRESS, player, now
+                )
+            return
+        if record.state is not TargetState.APPROACHING:
+            return
+        # Approach evidence needs real coordinates on both sides.
+        if record.entity.position is None or not position_reliable:
+            return
+        distance = self._distance(player.position, record.entity)
+        if (
+            record.approach_best_distance is None
+            or distance < record.approach_best_distance
+        ):
+            record.approach_best_distance = distance
+            record.approach_last_progress_at = now
+            record.blocked_steps = 0
+        if record.blocked_steps >= cfg.unreachable_blocked_steps:
+            self._mark_unreachable(
+                record, UnreachableReason.BLOCKED_STEPS, player, now
+            )
+            return
+        last_progress = record.approach_last_progress_at
+        if (
+            last_progress is not None
+            and now - last_progress >= cfg.unreachable_approach_timeout_seconds
+        ):
+            reason = (
+                UnreachableReason.DISTANCE_NOT_CLOSING if can_move
+                else UnreachableReason.NO_ROUTE_OR_COORDS
+            )
+            self._mark_unreachable(record, reason, player, now)
+
+    def _queue(self, player: PlayerState) -> List[TargetRecord]:
+        queued = [
+            r for r in self._records.values()
+            if r.state in (
+                TargetState.ACQUIRED,
+                TargetState.APPROACHING,
+                TargetState.ATTACKING,
+            )
+        ]
+        priority = self.config.target_queue_priority
+        if priority is TargetQueuePriority.LOWEST_HP:
+            queued.sort(key=lambda r: (
+                r.entity.hp_percentage, r.sequence,
+            ))
+        elif priority is TargetQueuePriority.CLOSEST:
+            queued.sort(key=lambda r: (
+                self._distance(player.position, r.entity), r.sequence,
+            ))
+        else:  # FIRST_SEEN
+            queued.sort(key=lambda r: r.sequence)
+        return queued
+
+    def _pick_active(
+        self, player: PlayerState, now: float, position_reliable: bool
+    ) -> None:
+        # Persistence: keep the active target while it is still queued
+        # (alive, in scope, not unreachable). No HP/closer switching.
+        record = self.active_record
+        if record is None or record.state not in (
+            TargetState.ACQUIRED,
+            TargetState.APPROACHING,
+            TargetState.ATTACKING,
+        ):
+            queue = self._queue(player)
+            record = queue[0] if queue else None
+        if record is None:
+            self._active_target_id = None
+            self._active_target = None
+            self._status = EngagementStatus.IDLE
+            return
+
+        target = record.entity
+        self._active_target_id = target.id
+        self._active_target = target
+        if target.position is None:
+            # Battle-list entry: attack through the list; the client
+            # resolves range. No approach steering is possible.
+            record.state = TargetState.ATTACKING
+            self._status = EngagementStatus.ATTACKING
+        elif not position_reliable:
+            # Known entity coords but unknown player position:
+            # adjacency cannot be verified, so do not claim ATTACKING.
+            record.state = TargetState.APPROACHING
+            self._status = EngagementStatus.APPROACHING
+        elif player.position.chebyshev_distance(target.position) <= 1:
+            record.state = TargetState.ATTACKING
             self._status = EngagementStatus.ATTACKING
         else:
+            if record.state is not TargetState.APPROACHING:
+                record.approach_best_distance = self._distance(
+                    player.position, target
+                )
+                record.approach_last_progress_at = now
+            record.state = TargetState.APPROACHING
             self._status = EngagementStatus.APPROACHING
 
-        return self._status
+    # -- telemetry -----------------------------------------------------
+    def _event(
+        self, event_type: str, record: TargetRecord, now: float,
+        reason: Optional[str] = None,
+    ) -> None:
+        self._events.append({
+            "type": event_type,
+            "target_id": record.entity.id,
+            "target_name": record.entity.name,
+            "reason": reason,
+            "timestamp": now,
+        })
+        self._events = self._events[-20:]
+
+    def telemetry(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """Targeting snapshot for dashboard/log telemetry."""
+        queue = [
+            r.to_dict() for r in sorted(
+                self._records.values(), key=lambda r: r.sequence
+            )
+            if r.state in (
+                TargetState.ACQUIRED,
+                TargetState.APPROACHING,
+                TargetState.ATTACKING,
+            )
+        ]
+        unreachable = [
+            r.to_dict() for r in self._records.values()
+            if r.state is TargetState.UNREACHABLE
+        ]
+        active = self.active_record
+        return {
+            "engagement_status": self._status.value,
+            "battle_reliable": self._battle_reliable,
+            "queue_priority": self.config.target_queue_priority.value,
+            "active_target": active.to_dict() if active else None,
+            "queue": queue,
+            "unreachable": unreachable,
+            "damaging_unreachable": [
+                r.entity.id for r in self._records.values()
+                if r.state is TargetState.UNREACHABLE
+                and r.damaging_while_unreachable
+            ],
+            "recent_resolved": [r.to_dict() for r in self._history[-5:]],
+            "recent_events": list(self._events[-5:]),
+        }

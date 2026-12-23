@@ -7,7 +7,10 @@ from decision.combat_manager import (
     CombatConfig,
     CombatManager,
     EngagementStatus,
+    TargetQueuePriority,
+    TargetState,
     TargetStrategy,
+    UnreachableReason,
 )
 from decision.alerts import (
     AlertConfig,
@@ -33,7 +36,10 @@ __all__ = [
     "CombatConfig",
     "CombatManager",
     "EngagementStatus",
+    "TargetQueuePriority",
+    "TargetState",
     "TargetStrategy",
+    "UnreachableReason",
     "AlertConfig",
     "AlertEngine",
     "AlertEvent",
