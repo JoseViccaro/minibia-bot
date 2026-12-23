@@ -39,6 +39,7 @@ class TestLivePerceptionSource(unittest.TestCase):
             segmenter=self.segmenter,
             debug_viewer=self.debug_viewer,
             world_model=self.world_model,
+            initial_position=Position(100, 100, 7),
         )
 
     def test_initialization(self):
@@ -132,12 +133,15 @@ class TestLivePerceptionSource(unittest.TestCase):
             self.assertGreater(self.world_model.total_tiles, 0)
             player_tile = self.world_model.get_tile(self.source._last_known_player_pos)
             self.assertIsNotNone(player_tile)
-            # Phase 2: absolute position is not tracked yet, so no player
-            # visit is recorded against the placeholder coordinate.
+            # Phase 5: position is calibrated in setUp, so it is reliable;
+            # tile sync itself still records no player visit.
             self.assertEqual(player_tile.visit_count, 0)
             self.assertTrue(state.perception_quality.tiles.is_reliable)
-            self.assertFalse(state.perception_quality.position.is_reliable)
-            self.assertFalse(state.perception_quality.can_move)
+            self.assertTrue(state.perception_quality.position.is_reliable)
+            # Battle-list entities carry unknown coordinates explicitly.
+            self.assertIsNone(state.battle_list[0].position)
+            self.assertIsNone(state.battle_list[0].distance_to_player)
+            self.assertTrue(state.perception_quality.can_move)
 
     def test_capture_failure_fallback(self):
         # Capture failure yields unknown state, never invented full HP.

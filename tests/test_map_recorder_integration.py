@@ -107,6 +107,7 @@ class TestMapRecorderIntegration(unittest.TestCase):
             mode=BotMode.OBSERVE_ONLY,
             world_model=wm,
             map_recorder=recorder,
+            initial_position=Position(100, 100, 7),
         )
 
         source.start()

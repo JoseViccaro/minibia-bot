@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from core.models import BotMode
+from core.models import BotMode, Position
 
 if TYPE_CHECKING:
     from decision.combat_manager import CombatConfig
@@ -52,6 +52,16 @@ def _env_int(name: str, default: str) -> int:
         raise ConfigError(f"{name}={raw!r} is not a valid integer") from None
 
 
+def _env_optional_int(name: str) -> Optional[int]:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise ConfigError(f"{name}={raw!r} is not a valid integer") from None
+
+
 @dataclass(frozen=True)
 class BotConfig:
     """Strongly typed application configuration."""
@@ -69,6 +79,11 @@ class BotConfig:
     # "live" (default) or "mock". Mock/simulation is only used when asked
     # for explicitly; a live startup failure never falls back to mock.
     perception_source: str = "live"
+    # Manual position calibration (phase 5): all three or none. Without it
+    # live position is unknown and movement stays blocked (fail closed).
+    initial_position_x: Optional[int] = None
+    initial_position_y: Optional[int] = None
+    initial_position_z: Optional[int] = None
 
     heal_hp_threshold_percent: float = 60.0
     emergency_hp_threshold_percent: float = 30.0
@@ -145,8 +160,27 @@ class BotConfig:
                 f"combat_target_strategy={self.combat_target_strategy!r} invalid; "
                 "expected CLOSEST, LOWEST_HP or LOCKED"
             )
+        initial = (self.initial_position_x, self.initial_position_y,
+                   self.initial_position_z)
+        if any(v is not None for v in initial) and not all(
+            v is not None for v in initial
+        ):
+            raise ConfigError(
+                "initial_position_x/y/z must be set together or not at all"
+            )
         if not self.dashboard_host.strip():
             raise ConfigError("dashboard_host must not be empty")
+
+    @property
+    def initial_position(self) -> Optional[Position]:
+        """Calibrated starting position, or None when not configured."""
+        if self.initial_position_x is None:
+            return None
+        return Position(
+            self.initial_position_x,
+            self.initial_position_y,  # type: ignore[arg-type]
+            self.initial_position_z,  # type: ignore[arg-type]
+        )
 
     @property
     def combat_config(self) -> CombatConfig:
@@ -192,6 +226,9 @@ class BotConfig:
             screen_capture_fps=_env_int("SCREEN_CAPTURE_FPS", "15"),
             perception_confidence_threshold=_env_float("PERCEPTION_CONFIDENCE_THRESHOLD", "0.85"),
             perception_source=os.getenv("PERCEPTION_SOURCE", "live").strip().lower(),
+            initial_position_x=_env_optional_int("INITIAL_POSITION_X"),
+            initial_position_y=_env_optional_int("INITIAL_POSITION_Y"),
+            initial_position_z=_env_optional_int("INITIAL_POSITION_Z"),
             heal_hp_threshold_percent=_env_float("HEAL_HP_THRESHOLD_PERCENT", "60.0"),
             emergency_hp_threshold_percent=_env_float("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0"),
             retreat_danger_threshold=_env_float("RETREAT_DANGER_THRESHOLD", "50.0"),

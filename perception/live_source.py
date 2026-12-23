@@ -29,6 +29,7 @@ from perception.inventory_detector import (
     InventoryRoiMissingError,
 )
 from perception.player_detector import PlayerDetectionResult, PlayerDetector
+from perception.position_tracker import PositionTracker
 from perception.roi_segmenter import ROISegmenter
 from perception.screen_capture import ScreenCapture
 from perception.terrain_classifier import TerrainClassificationResult, TerrainClassifier
@@ -57,6 +58,8 @@ class LivePerceptionSource(PerceptionSource):
         world_synchronizer: Optional[WorldModelSynchronizer] = None,
         map_recorder: Optional[Any] = None,
         min_vitals_confidence: float = 0.85,
+        position_tracker: Optional[PositionTracker] = None,
+        initial_position: Optional[Position] = None,
     ) -> None:
         self.capture = capture
         self.segmenter = segmenter
@@ -73,11 +76,26 @@ class LivePerceptionSource(PerceptionSource):
         self.map_recorder = map_recorder
         self.min_vitals_confidence = min_vitals_confidence
 
-        self._last_known_player_pos = Position(100, 100, 7)
+        # Position comes from calibration + visual odometry (phase 5).
+        # Uncalibrated => unknown position, movement blocked fail-closed;
+        # the placeholder below is only a display/legacy coordinate and is
+        # never reported as reliable.
+        self.position_tracker = position_tracker or PositionTracker(
+            initial_position=initial_position
+        )
+        self._placeholder_pos = Position(100, 100, 7)
         self._last_direction = Direction.SOUTH
 
         if self.world_model and self.map_recorder:
             self.world_model.register_tile_listener(self.map_recorder.record_tiles)
+
+    @property
+    def _last_known_player_pos(self) -> Position:
+        return self.position_tracker.position or self._placeholder_pos
+
+    def calibrate_position(self, position: Position, source: str = "manual") -> None:
+        """Fix the absolute position (dashboard/user calibration)."""
+        self.position_tracker.calibrate(position, source=source)
 
     def start(self) -> None:
         """Start underlying recording and perception workers."""
@@ -159,6 +177,19 @@ class LivePerceptionSource(PerceptionSource):
                 capture_latency_ms=(time.perf_counter() - start) * 1000.0,
             )
 
+        # Visual odometry: measured viewport shift updates the calibrated
+        # position estimate; no shift evidence => no invented movement.
+        viewport_roi = rois.get("viewport")
+        if viewport_roi is not None:
+            shape = getattr(viewport_roi, "shape", None)
+            if shape is not None and len(shape) >= 2:
+                self.position_tracker.observe_frame(
+                    viewport_roi,
+                    tile_width=shape[1] / max(1, self.tile_detector.cols),
+                    tile_height=shape[0] / max(1, self.tile_detector.rows),
+                    timestamp=timestamp,
+                )
+
         # Decode state using detectors; each reports its own quality.
         player_res = self._detect_player(rois.get("viewport"))
         vitals_res, vitals_quality = self._detect_vitals(rois.get("vitals"))
@@ -218,10 +249,10 @@ class LivePerceptionSource(PerceptionSource):
             battle=battle_quality,
             tiles=tiles_quality,
             inventory=SubsystemQuality.ok(confidence=None),
-            # Absolute position is not tracked yet (phase 5): the stored
-            # coordinate is a placeholder, so movement stays blocked while
-            # heal/attack may still use their own reliable inputs.
-            position=SubsystemQuality.unknown("absolute_position_not_tracked"),
+            # Calibrated + odometry estimate; unreliable/uncalibrated
+            # position blocks movement while heal/attack may still use
+            # their own reliable inputs.
+            position=self.position_tracker.quality(),
         )
         if quality.critical_failures:
             logger.warning(
@@ -324,11 +355,13 @@ class LivePerceptionSource(PerceptionSource):
                 Entity(
                     id=f"battle_{res.index}",
                     name=res.name,
-                    position=self._last_known_player_pos,  # UI entry doesn't provide absolute world coords
+                    # Battle-list entries carry no coordinates: unknown
+                    # stays explicit instead of faking the player's tile.
+                    position=None,
                     entity_type=EntityType.MONSTER,
                     hp_percentage=res.hp_percent,
                     is_hostile=True,
-                    distance_to_player=1.0,
+                    distance_to_player=None,
                 )
             )
         return entities
@@ -367,12 +400,20 @@ class LivePerceptionSource(PerceptionSource):
                     "all_tiles_low_confidence", confidence=0.0
                 )
 
-            tiles = self.world_synchronizer.synchronize(
-                reliable,
-                self._last_known_player_pos,
-                record_visit=False,
-                decay_danger=False,
-            )
+            if self.position_tracker.is_reliable:
+                tiles = self.world_synchronizer.synchronize(
+                    reliable,
+                    self._last_known_player_pos,
+                    record_visit=False,
+                    decay_danger=False,
+                )
+            else:
+                # Tile types are real, their absolute coordinates are not:
+                # convert for display/decision shape but never write them
+                # into the WorldModel at placeholder coordinates.
+                tiles = self.world_synchronizer.to_domain_tiles(
+                    reliable, self._last_known_player_pos
+                )
             fraction = len(reliable) / len(classified_results)
             if dropped:
                 return tiles, SubsystemQuality.degraded(
@@ -416,6 +457,6 @@ class LivePerceptionSource(PerceptionSource):
                 battle=failed,
                 tiles=failed,
                 inventory=failed,
-                position=SubsystemQuality.unknown("absolute_position_not_tracked"),
+                position=self.position_tracker.quality(),
             ),
         )

@@ -82,10 +82,15 @@ class CombatManager:
         if not hostiles:
             return None
 
-        # Filter out hostiles beyond max combat range or on different z-level
+        # Filter out hostiles known to be beyond max combat range or on a
+        # different z-level. Battle-list entries have unknown coordinates;
+        # being listed implies visible range, so they stay selectable and
+        # are attacked through the list (no approach steering possible).
         valid_hostiles = [
             h for h in hostiles
-            if h.position.z == player_pos.z and player_pos.euclidean_distance(h.position) <= self.config.max_combat_range
+            if h.position is None
+            or (h.position.z == player_pos.z
+                and player_pos.euclidean_distance(h.position) <= self.config.max_combat_range)
         ]
         if not valid_hostiles:
             return None
@@ -104,14 +109,21 @@ class CombatManager:
             # Sort primarily by lowest hp_percentage, secondarily by closest distance
             return min(
                 valid_hostiles,
-                key=lambda h: (h.hp_percentage, player_pos.euclidean_distance(h.position)),
+                key=lambda h: (h.hp_percentage, self._distance(player_pos, h)),
             )
 
         # Default: CLOSEST
         return min(
             valid_hostiles,
-            key=lambda h: player_pos.euclidean_distance(h.position),
+            key=lambda h: self._distance(player_pos, h),
         )
+
+    @staticmethod
+    def _distance(player_pos: Position, hostile: Entity) -> float:
+        """Distance to a hostile; unknown coordinates sort last, not zero."""
+        if hostile.position is None:
+            return float("inf")
+        return player_pos.euclidean_distance(hostile.position)
 
     def update(
         self,
@@ -127,8 +139,11 @@ class CombatManager:
             # Find if target still exists in hostiles and is within range
             existing = next((h for h in hostiles if h.id == self._active_target_id), None)
             if existing is not None:
-                dist = player.position.euclidean_distance(existing.position)
-                if dist <= self.config.max_combat_range and existing.position.z == player.position.z:
+                dist = self._distance(player.position, existing)
+                if dist <= self.config.max_combat_range and (
+                    existing.position is None
+                    or existing.position.z == player.position.z
+                ):
                     if self.config.target_strategy == TargetStrategy.LOWEST_HP:
                         # Check if another hostile has significantly lower HP
                         best = self.select_target(player.position, hostiles)
@@ -151,7 +166,12 @@ class CombatManager:
         self._active_target = target
         self._active_target_id = target.id
 
-        cheb_dist = player.position.chebyshev_distance(target.position)
+        # Unknown coordinates (battle list): attack through the list and
+        # let the client resolve range; approaching needs real coords.
+        cheb_dist = (
+            player.position.chebyshev_distance(target.position)
+            if target.position is not None else 0
+        )
         if cheb_dist <= 1:
             self._status = EngagementStatus.ATTACKING
         else:

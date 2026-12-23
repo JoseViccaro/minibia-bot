@@ -84,6 +84,7 @@ class LiveSourceHarness(unittest.TestCase):
             capture=self.capture,
             segmenter=self.segmenter,
             world_model=self.world_model,
+            initial_position=Position(100, 100, 7),
         )
         self.rois = {
             "viewport": [[[34, 139, 34] for _ in range(480)] for _ in range(352)],
