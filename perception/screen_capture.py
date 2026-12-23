@@ -70,7 +70,7 @@ class ScreenCapture:
         self.bounds = bounds or CaptureBounds(left=0, top=0, width=800, height=600)
         self.dpi_scale = dpi_scale
         self.fallback_to_mock = fallback_to_mock
-        self._last_capture_time: float = 0.0
+        self._last_capture_time: Optional[float] = None
         self._min_interval: float = 1.0 / max(1, fps) if fps > 0 else 0.0
 
     def get_scaled_bounds(self) -> CaptureBounds:
@@ -142,11 +142,19 @@ class ScreenCapture:
         return FrameValidationResult(is_valid=True)
 
     def _throttle(self) -> None:
-        """Throttle frame rate to target FPS."""
-        now = time.monotonic()
-        elapsed = now - self._last_capture_time
-        if elapsed < self._min_interval:
-            time.sleep(self._min_interval - elapsed)
+        """Throttle frame rate to target FPS.
+
+        Sleep in a loop until the deadline is reached: a single
+        ``time.sleep`` may return early (notably on Windows, where the
+        timer resolution can cut a 25 ms sleep to ~15 ms), which would
+        let captures run faster than the configured FPS.
+        """
+        if self._last_capture_time is not None and self._min_interval > 0:
+            deadline = self._last_capture_time + self._min_interval
+            remaining = deadline - time.monotonic()
+            while remaining > 0:
+                time.sleep(remaining)
+                remaining = deadline - time.monotonic()
         self._last_capture_time = time.monotonic()
 
     def capture_frame(self) -> Any:

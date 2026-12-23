@@ -1,5 +1,4 @@
 """Unit and integration tests for screen capture and window location."""
-import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -125,14 +124,64 @@ class TestScreenCapture(unittest.TestCase):
             self.assertEqual(len(frame[0]), 640)
 
     def test_fps_throttling(self):
+        # Deterministic fake clock: sleep() undershoots like the Windows
+        # timer (a 25 ms sleep only advances ~15.6 ms), which made the old
+        # real-clock version of this test flaky on Windows CI. The throttle
+        # must compensate by sleeping again until the interval has elapsed.
+        class FakeClock:
+            TICK = 0.015625  # Windows default timer resolution (~15.6 ms)
+
+            def __init__(self):
+                self.now = 1000.0
+                self.sleeps = []
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.sleeps.append(seconds)
+                self.now += min(seconds, self.TICK)
+
+        clock = FakeClock()
         target_fps = 40
+        interval = 1.0 / target_fps
         capture = ScreenCapture(backend=CaptureBackend.MOCK, fps=target_fps)
-        t0 = time.monotonic()
-        for _ in range(4):
+        timestamps = []
+        with patch("perception.screen_capture.time", clock):
+            for _ in range(4):
+                capture.capture_frame()
+                timestamps.append(clock.now)
+
+        # First frame is immediate; each later frame waits a full interval
+        # despite sleep() returning early.
+        for earlier, later in zip(timestamps, timestamps[1:]):
+            self.assertGreaterEqual(later - earlier, interval - 1e-9)
+        self.assertGreaterEqual(timestamps[-1] - timestamps[0], 3 * interval - 1e-9)
+        # More sleeps than intervals proves the undershoot was compensated,
+        # and no single sleep ever exceeds one interval.
+        self.assertGreater(len(clock.sleeps), 3)
+        self.assertTrue(all(0 < s <= interval + 1e-9 for s in clock.sleeps))
+
+    def test_fps_throttling_no_sleep_when_interval_elapsed(self):
+        class FakeClock:
+            def __init__(self):
+                self.now = 1000.0
+                self.sleeps = []
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.sleeps.append(seconds)
+                self.now += seconds
+
+        clock = FakeClock()
+        capture = ScreenCapture(backend=CaptureBackend.MOCK, fps=40)
+        with patch("perception.screen_capture.time", clock):
             capture.capture_frame()
-        elapsed = time.monotonic() - t0
-        expected_min = (4 - 1) * (1.0 / target_fps) * 0.7  # Allow tolerance
-        self.assertGreaterEqual(elapsed, expected_min)
+            clock.now += 1.0  # well past the 25 ms interval
+            capture.capture_frame()
+        self.assertEqual(clock.sleeps, [])
 
     @patch("perception.screen_capture.mss")
     def test_mss_backend_capture(self, mock_mss):
