@@ -39,6 +39,7 @@ from perception.roi_segmenter import (
     ROIDefinition,
     ROISegmenter,
     ROIType,
+    web_client_desktop_rois,
     web_client_vertical_rois,
 )
 from perception.screen_capture import (
@@ -94,6 +95,7 @@ __all__ = [
     "TesseractOCRReader",
     "UnavailableOCRReader",
     "default_ocr_reader",
+    "web_client_desktop_rois",
     "web_client_vertical_rois",
     "TileDetector",
     "TileCrop",

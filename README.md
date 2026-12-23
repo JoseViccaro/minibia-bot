@@ -329,12 +329,20 @@ reader cover panels, parsers and degradation.
 
 Regions are configurable ratios. `PERCEPTION_LAYOUT=web_vertical`
 selects the preset observed on the web client at 786x1704 (battle
-panel top-right, expanded chat in the lower half); per-panel
+panel top-right, expanded chat in the lower half);
+`PERCEPTION_LAYOUT=web_desktop` selects the preset measured from
+2460x1696 Mac captures (left panels, central viewport, right column
+with minimap, HP/mana bars and Battle panel, bottom chat with tabs
+on top, `LVL 32 [MS]` battle cards and `says:` chat lines). Per-panel
 `BATTLE_ROI_*` / `CHAT_ROI_*` overrides win over the preset.
-**Calibrate at your real window size/DPI**, with the battle panel
-open and chat expanded as the bot will run, and validate row height,
-header height, tab order and OCR confidence against real captures
-before trusting live alerts or targeting.
+**Calibrate at your real window size/DPI**, keep the window
+layout/proportions and the Battle panel open as the bot will run,
+and validate row height, header height, tab order and OCR
+confidence against real captures before trusting live alerts or
+targeting. On macOS: `brew install tesseract`, and grant Screen
+Recording permission to the terminal/app capturing the screen if
+macOS asks (System Settings > Privacy & Security > Screen
+Recording); without it captures may come back blank.
 
 ## Dashboard security
 

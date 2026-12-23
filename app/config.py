@@ -119,9 +119,10 @@ class BotConfig:
     initial_position_x: Optional[int] = None
     initial_position_y: Optional[int] = None
     initial_position_z: Optional[int] = None
-    # Battle-list/chat perception. Layout preset: "default" desktop
-    # placeholders or "web_vertical" (observed 786x1704 web client;
-    # recalibrate at the real window size/DPI). OCR is optional:
+    # Battle-list/chat perception. Layout presets: "default"
+    # placeholders, "web_vertical" (observed 786x1704 web client) or
+    # "web_desktop" (measured from 2460x1696 Mac captures; keep the
+    # window layout/proportions and Battle panel open). OCR optional:
     # without pytesseract + the tesseract binary, battle/chat degrade
     # honestly instead of inventing names/messages.
     perception_layout: str = "default"
@@ -298,10 +299,10 @@ class BotConfig:
                 f"target_queue_priority={self.target_queue_priority!r} invalid; "
                 "expected FIRST_SEEN, LOWEST_HP or CLOSEST"
             )
-        if self.perception_layout not in ("default", "web_vertical"):
+        if self.perception_layout not in ("default", "web_vertical", "web_desktop"):
             raise ConfigError(
                 f"perception_layout={self.perception_layout!r} invalid; "
-                "expected 'default' or 'web_vertical'"
+                "expected 'default', 'web_vertical' or 'web_desktop'"
             )
         check("ocr_min_confidence", self.ocr_min_confidence, 0.0, 1.0)
         check("battle_row_height", self.battle_row_height, 12, 400)
@@ -478,14 +479,16 @@ class BotConfig:
         from perception.roi_segmenter import (
             DEFAULT_ROIS,
             ROIDefinition,
+            web_client_desktop_rois,
             web_client_vertical_rois,
         )
 
-        rois = (
-            web_client_vertical_rois()
-            if self.perception_layout == "web_vertical"
-            else dict(DEFAULT_ROIS)
-        )
+        if self.perception_layout == "web_vertical":
+            rois = web_client_vertical_rois()
+        elif self.perception_layout == "web_desktop":
+            rois = web_client_desktop_rois()
+        else:
+            rois = dict(DEFAULT_ROIS)
         for panel, roi_name in (("battle", "battle_list"), ("chat", "chat")):
             left = getattr(self, f"{panel}_roi_left")
             if left is not None:
@@ -502,10 +505,17 @@ class BotConfig:
         from perception.battle_detector import BattleDetector
         from perception.ocr import default_ocr_reader
 
+        # Desktop cards measured ~112px under a ~60px header; only
+        # replace the generic defaults, explicit env values win.
+        row_height, header_height = self.battle_row_height, self.battle_header_height
+        if self.perception_layout == "web_desktop":
+            if row_height == 72:
+                row_height = 112
+            # header default 56 already matches the desktop panel.
         return BattleDetector(
-            row_height=self.battle_row_height,
+            row_height=row_height,
             max_rows=self.battle_max_rows,
-            header_height=self.battle_header_height,
+            header_height=header_height,
             ocr_reader=default_ocr_reader(
                 enabled=self.ocr_enabled, language=self.ocr_language
             ),
@@ -527,6 +537,10 @@ class BotConfig:
             assume_default_channel=self.chat_assume_default_channel,
             min_ocr_confidence=self.ocr_min_confidence,
             dedup_seconds=self.chat_dedup_seconds,
+            # Desktop chat tabs sit at the top, spanning ~62% width.
+            tab_position="top" if self.perception_layout == "web_desktop" else "bottom",
+            tab_strip_height=48 if self.perception_layout == "web_desktop" else 56,
+            tab_strip_width_ratio=0.62 if self.perception_layout == "web_desktop" else 1.0,
         )
 
     @property

@@ -120,14 +120,15 @@ class AlertEvent:
         }
 
 
-# Observed web-client local chat: "10:14 Anil [8]: hi". The clock and
+# Observed web-client local chat: "10:14 Anil [8]: hi" (vertical) and
+# "21:21 Scrow Noix [28] says: adori gran" (desktop). The clock and
 # the [level] part are optional so partial OCR still parses; anything
 # else is treated as a system line (white text, e.g. "MOTD: ...").
 _CHAT_LINE_RE = re.compile(
     r"^(?:(?P<clock>\d{1,2}:\d{2})\s+)?"
     r"(?P<sender>[A-Za-z][A-Za-z0-9' -]*?)"
     r"(?:\s*\[(?P<level>\d+)\])?"
-    r"\s*:\s+(?P<text>.+)$"
+    r"(?:\s+says)?\s*:\s+(?P<text>.+)$"
 )
 
 PRIVATE_CHANNELS = {"private", "pm", "private message"}
@@ -141,7 +142,8 @@ def parse_chat_line(
 ) -> ChatMessage:
     """Parse one chat line into a :class:`ChatMessage`.
 
-    Player lines look like ``"10:14 Anil [8]: hi"``. Lines that do not
+    Player lines look like ``"10:14 Anil [8]: hi"`` or desktop
+    ``"21:21 Scrow Noix [28] says: adori gran"``. Lines that do not
     match (system notices such as ``"MOTD: Welcome to Minibia!"`` or
     protection-zone messages) become system messages with no sender.
     A private conversation is signalled by the caller (the client
