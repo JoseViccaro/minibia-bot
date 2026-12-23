@@ -32,9 +32,9 @@ The `player-and-ui-detection` change introduced modular visual perception compon
 
 ## 2. Specs Synced
 
-- [`openspec/specs/player-detection/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/player-detection/spec.md) - Active capability specification for viewport center anchoring, facing direction, and coordinate synchronization.
-- [`openspec/specs/vitals-detection/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/vitals-detection/spec.md) - Active capability specification for HP/Mana fill ratio parsing, gradient color mapping, and critical threshold detection.
-- [`openspec/specs/battle-list-detection/spec.md`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/battle-list-detection/spec.md) - Active capability specification for battle list entity row segmentation, entry HP extraction, and target lock state detection.
+- [`openspec/specs/player-detection/spec.md`](openspec/specs/player-detection/spec.md) - Active capability specification for viewport center anchoring, facing direction, and coordinate synchronization.
+- [`openspec/specs/vitals-detection/spec.md`](openspec/specs/vitals-detection/spec.md) - Active capability specification for HP/Mana fill ratio parsing, gradient color mapping, and critical threshold detection.
+- [`openspec/specs/battle-list-detection/spec.md`](openspec/specs/battle-list-detection/spec.md) - Active capability specification for battle list entity row segmentation, entry HP extraction, and target lock state detection.
 
 ---
 

@@ -29,14 +29,14 @@ The system integrates:
 | Task ID | Description | Status | Evidence |
 |---|---|---|---|
 | **Phase 1: Combat Manager Implementation** | | | |
-| 1.1 | Create `decision/combat_manager.py` with `TargetStrategy`, `EngagementStatus`, `CombatConfig`, `CombatManager` | ✅ Complete | [decision/combat_manager.py](file:///c:/Users/LAB-JOSE/Desktop/minibia-bot/decision/combat_manager.py) |
+| 1.1 | Create `decision/combat_manager.py` with `TargetStrategy`, `EngagementStatus`, `CombatConfig`, `CombatManager` | ✅ Complete | [decision/combat_manager.py](decision/combat_manager.py) |
 | 1.2 | Implement target selection strategies (`CLOSEST`, `LOWEST_HP`, `LOCKED`) in `select_target()` | ✅ Complete | `CombatManager.select_target()` verified in `test_target_selection_*` |
 | 1.3 | Implement attack throttling cooldown logic in `can_attack()` and `record_attack()` | ✅ Complete | `CombatManager.can_attack()` verified in `test_attack_cooldown_throttling` |
 | 1.4 | Implement target tracking, range evaluation, and death/lost target clearance in `update()` | ✅ Complete | `CombatManager.update()` verified in `test_target_death_or_out_of_range_reset_to_idle` |
-| 1.5 | Export `CombatManager`, `TargetStrategy`, `EngagementStatus`, `CombatConfig` in `decision/__init__.py` | ✅ Complete | [decision/__init__.py](file:///c:/Users/LAB-JOSE/Desktop/minibia-bot/decision/__init__.py) |
+| 1.5 | Export `CombatManager`, `TargetStrategy`, `EngagementStatus`, `CombatConfig` in `decision/__init__.py` | ✅ Complete | [decision/__init__.py](decision/__init__.py) |
 | **Phase 2: MiniBiaAgent Pipeline Integration** | | | |
-| 2.1 | Update `app/config.py` with `CombatConfig` options | ✅ Complete | [app/config.py](file:///c:/Users/LAB-JOSE/Desktop/minibia-bot/app/config.py) |
-| 2.2 | Wire `RouteFollower`, `StuckDetector`, `RecoveryController`, `CombatManager` into `MiniBiaAgent` | ✅ Complete | [app/main.py](file:///c:/Users/LAB-JOSE/Desktop/minibia-bot/app/main.py) |
+| 2.1 | Update `app/config.py` with `CombatConfig` options | ✅ Complete | [app/config.py](app/config.py) |
+| 2.2 | Wire `RouteFollower`, `StuckDetector`, `RecoveryController`, `CombatManager` into `MiniBiaAgent` | ✅ Complete | [app/main.py](app/main.py) |
 | 2.3 | Implement prioritized deterministic ladder in `MiniBiaAgent._step()` | ✅ Complete | Verified in `test_agent_orchestration.py` |
 | 2.4 | Expose `MiniBiaAgent.load_route(route: Route)` | ✅ Complete | `agent.load_route()` implemented and tested |
 | **Phase 3: Unit Testing & Simulation Verification** | | | |

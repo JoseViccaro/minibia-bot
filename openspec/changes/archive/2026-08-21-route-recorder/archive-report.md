@@ -12,9 +12,9 @@ The `route-recorder` capability has been fully specified, implemented, verified,
 
 ## 2. Capabilities & Specs Maintained
 The following capability specifications are published and active in `openspec/specs/`:
-- [`route-data-model`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/route-data-model/spec.md): Waypoint/Segment/Route domain models, bounding box computations, and JSON schema serialization.
-- [`route-recorder`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/route-recorder/spec.md): Real-time position stream ingestion, directional inflection detection, floor transition handling, Ramer-Douglas-Peucker simplification, loop detection, and checkpoint generation.
-- [`route-persistence`](file:///Users/joseviccaro/Desktop/bot-tibia/openspec/specs/route-persistence/spec.md): Normalized SQLite relational storage (`routes`, `route_segments`, `route_waypoints`), transactional atomic writes, spatial bounding-box indexing, and file export/import.
+- [`route-data-model`](openspec/specs/route-data-model/spec.md): Waypoint/Segment/Route domain models, bounding box computations, and JSON schema serialization.
+- [`route-recorder`](openspec/specs/route-recorder/spec.md): Real-time position stream ingestion, directional inflection detection, floor transition handling, Ramer-Douglas-Peucker simplification, loop detection, and checkpoint generation.
+- [`route-persistence`](openspec/specs/route-persistence/spec.md): Normalized SQLite relational storage (`routes`, `route_segments`, `route_waypoints`), transactional atomic writes, spatial bounding-box indexing, and file export/import.
 
 ## 3. Implementation Artifacts
 - **Domain & Models:** `src/route/model.py`
