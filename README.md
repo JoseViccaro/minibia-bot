@@ -342,7 +342,13 @@ confidence against real captures before trusting live alerts or
 targeting. On macOS: `brew install tesseract`, and grant Screen
 Recording permission to the terminal/app capturing the screen if
 macOS asks (System Settings > Privacy & Security > Screen
-Recording); without it captures may come back blank.
+Recording); without it captures may come back blank. The preset
+assumes the captured frame is the game window filling the frame at
+the calibrated proportions: a full-screen capture with other windows
+visible shifts every ROI. The bot logs the captured frame size when
+it changes (`Captured frame size WxH`) so mismatches are visible.
+An unreadable backpack/inventory panel degrades only the inventory
+subsystem; it never blocks vitals, battle, chat or position.
 
 ## Dashboard security
 

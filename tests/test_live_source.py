@@ -184,8 +184,8 @@ class TestInventoryPipelineContract(unittest.TestCase):
             patch.object(self.segmenter, "segment", return_value=rois),
         )
 
-    def test_missing_inventory_roi_key_raises_explicit_error(self):
-        """R5 scenario 2: ROI mapping lacking 'inventory' raises; never silent None."""
+    def test_missing_inventory_roi_degrades_only_inventory(self):
+        """Missing inventory ROI degrades inventory; the tick survives."""
         rois = {
             "viewport": [[[10, 10, 10]]],
             "vitals": [[[10, 10, 10]]],
@@ -193,11 +193,18 @@ class TestInventoryPipelineContract(unittest.TestCase):
         }
         patches = self._patched_capture(rois)
         with patches[0], patches[1], patches[2]:
-            with self.assertRaises(InventoryRoiMissingError):
-                self.source.capture_frame()
+            state = self.source.capture_frame()
+        self.assertFalse(state.perception_quality.inventory.is_reliable)
+        self.assertEqual(
+            state.perception_quality.inventory.reason, "missing_inventory_roi"
+        )
 
-    def test_random_inventory_region_propagates_panel_error_unwrapped(self):
-        """R8 pipeline scenario: wrong-region crop fails loudly with the detector's own error."""
+    def test_random_inventory_region_degrades_only_inventory(self):
+        """Wrong-region backpack crop degrades inventory, not the tick.
+
+        Regression: on Jose's Mac (web_desktop) every tick died with
+        InventoryPanelNotFoundError, so vitals/battle/chat never flowed.
+        """
         rois = {
             "viewport": [[[10, 10, 10]]],
             "vitals": [[[10, 10, 10]]],
@@ -206,14 +213,16 @@ class TestInventoryPipelineContract(unittest.TestCase):
         }
         patches = self._patched_capture(rois)
         with patches[0], patches[1], patches[2]:
-            with self.assertRaises(InventoryPanelNotFoundError) as ctx:
-                self.source.capture_frame()
-        # Unwrapped propagation: the exact detector error surfaces to the caller.
-        self.assertIsInstance(ctx.exception, InventoryPanelNotFoundError)
-        self.assertNotIsInstance(ctx.exception, InventoryRoiMissingError)
+            tick = self.source.capture_tick()
+        self.assertIsNone(tick.error)
+        self.assertIsNotNone(tick.game_state)
+        quality = tick.game_state.perception_quality
+        self.assertFalse(quality.inventory.is_reliable)
+        self.assertIn("InventoryPanelNotFoundError", quality.inventory.reason)
+        self.assertNotIn("inventory", quality.critical_failures)
 
-    def test_vitals_missing_degrades_gracefully_while_inventory_missing_raises(self):
-        """Divergence regression guard: vitals degrade, inventory errors raise."""
+    def test_vitals_missing_degrades_gracefully(self):
+        """Vitals degrade closed instead of raising or inventing full HP."""
         # Readable panel (explicit zero) so only the VITALS path is under test here.
         panel = make_inventory_panel(slots=0, gold=0)
         rois_no_vitals = {
@@ -230,7 +239,7 @@ class TestInventoryPipelineContract(unittest.TestCase):
         self.assertFalse(state.perception_quality.vitals.is_reliable)
         self.assertIn("vitals", state.perception_quality.critical_failures)
 
-        # ...while an absent inventory key still raises.
+        # An absent inventory key degrades only inventory (non-critical).
         rois_no_inventory = {
             "viewport": [[[10, 10, 10]]],
             "vitals": [[[10, 10, 10]]],
@@ -238,8 +247,8 @@ class TestInventoryPipelineContract(unittest.TestCase):
         }
         patches = self._patched_capture(rois_no_inventory)
         with patches[0], patches[1], patches[2]:
-            with self.assertRaises(InventoryRoiMissingError):
-                self.source.capture_frame()
+            state = self.source.capture_frame()
+        self.assertFalse(state.perception_quality.inventory.is_reliable)
 
     def test_happy_path_populates_inventory_fields_on_player_state(self):
         """R4 happy path through capture_frame: synthetic panel feeds PlayerState."""

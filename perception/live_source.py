@@ -28,11 +28,7 @@ from perception.battle_detector import (
 from perception.chat_detector import ChatDetectionResult, ChatDetector
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsResult
-from perception.inventory_detector import (
-    InventoryDetector,
-    InventoryResult,
-    InventoryRoiMissingError,
-)
+from perception.inventory_detector import InventoryDetector, InventoryResult
 from perception.player_detector import PlayerDetectionResult, PlayerDetector
 from perception.position_tracker import PositionTracker
 from perception.roi_segmenter import ROISegmenter
@@ -118,7 +114,6 @@ class LivePerceptionSource(PerceptionSource):
     def capture_frame(self) -> GameState:
         tick = self._capture_once()
         if tick.error is not None:
-            # Preserve the inventory raise-through contract.
             if tick.exception is not None:
                 raise tick.exception
             raise RuntimeError(tick.error)
@@ -136,10 +131,11 @@ class LivePerceptionSource(PerceptionSource):
 
         Fail-closed contract: detector failures are reported through
         ``GameState.perception_quality`` with unknown values (0/0 vitals,
-        empty battle/tiles) instead of invented healthy defaults. The one
-        deliberate exception is inventory, whose detector errors still
-        propagate unwrapped (existing spec contract); the agent treats a
-        perception exception as a no-actuation tick.
+        empty battle/tiles) instead of invented healthy defaults.
+        Inventory is non-critical: an unreadable backpack panel degrades
+        only the inventory subsystem and never sinks the tick, so vitals,
+        battle, chat and position keep flowing in OBSERVE_ONLY. Critical
+        subsystems still block actuation via their quality.
         """
         start = time.perf_counter()
         timestamp = time.time()
@@ -170,6 +166,8 @@ class LivePerceptionSource(PerceptionSource):
                 frame=raw_frame, timestamp=timestamp,
                 capture_latency_ms=(time.perf_counter() - start) * 1000.0,
             )
+
+        self._log_frame_size_once(raw_frame)
 
         # Slice frame into ROIs
         try:
@@ -205,16 +203,8 @@ class LivePerceptionSource(PerceptionSource):
             rois.get("chat"), timestamp=timestamp
         )
 
-        # Inventory is an explicit error contract: failures propagate unwrapped
-        # BEFORE PlayerState exists, so no defaulted/stale inventory is emitted.
-        try:
-            inv_res = self._detect_inventory(rois.get("inventory"))
-        except Exception as exc:
-            return PerceptionTick(
-                game_state=None, frame=raw_frame, timestamp=timestamp,
-                capture_latency_ms=(time.perf_counter() - start) * 1000.0,
-                error=f"{type(exc).__name__}: {exc}", exception=exc,
-            )
+        # Inventory is non-critical: failure degrades only inventory.
+        inv_res, inventory_quality = self._detect_inventory(rois.get("inventory"))
 
         # Determine combat state only from a reliable battle reading.
         is_in_combat = battle_quality.is_reliable and any(
@@ -242,8 +232,8 @@ class LivePerceptionSource(PerceptionSource):
             level=50,
             is_in_combat=is_in_combat,
             is_stuck=False,
-            food_count=inv_res.occupied_food_slots,
-            gold_count=inv_res.gold_count,
+            food_count=inv_res.occupied_food_slots if inv_res else 0,
+            gold_count=inv_res.gold_count if inv_res else 0,
         )
 
         visible_tiles, tiles_quality = self._decode_tiles(rois.get("viewport"))
@@ -261,7 +251,7 @@ class LivePerceptionSource(PerceptionSource):
             vitals=vitals_quality,
             battle=battle_quality,
             tiles=tiles_quality,
-            inventory=SubsystemQuality.ok(confidence=None),
+            inventory=inventory_quality,
             # Calibrated + odometry estimate; unreliable/uncalibrated
             # position blocks movement while heal/attack may still use
             # their own reliable inputs.
@@ -320,18 +310,48 @@ class LivePerceptionSource(PerceptionSource):
             )
         return result, SubsystemQuality.ok(confidence=result.confidence)
 
-    def _detect_inventory(self, inventory_roi: Any) -> InventoryResult:
-        """Read the inventory panel; missing ROI key or unreadable panel raises.
+    def _detect_inventory(
+        self, inventory_roi: Any
+    ) -> Tuple[Optional[InventoryResult], SubsystemQuality]:
+        """Read the inventory panel; failure degrades only inventory.
 
-        Deliberate divergence from _detect_vitals: no try/except swallow — the
-        inventory error contract propagates unwrapped to the caller (spec R8).
+        Inventory is non-critical (no actuation consumes it yet), so a
+        missing ROI or an unrecognised backpack panel must not sink the
+        whole tick: vitals/battle/chat/position still report, and the
+        inventory quality carries the reason. Food/gold counts are only
+        meaningful when this quality is OK.
         """
         if inventory_roi is None:
-            raise InventoryRoiMissingError(
-                "No 'inventory' ROI in segmented regions: inventory panel "
-                "configuration is missing and detection cannot proceed silently"
+            return None, SubsystemQuality.failed("missing_inventory_roi")
+        try:
+            return self.inventory_detector.detect(inventory_roi), SubsystemQuality.ok(
+                confidence=None
             )
-        return self.inventory_detector.detect(inventory_roi)
+        except Exception as exc:
+            logger.warning("Inventory detection failed: %s", exc)
+            return None, SubsystemQuality.failed(
+                f"inventory_detector_error:{type(exc).__name__}"
+            )
+
+    def _log_frame_size_once(self, frame: Any) -> None:
+        """Log captured frame size when it changes (layout diagnostics).
+
+        Layout presets assume the frame is the game window at the
+        calibrated proportions; a full-screen capture on another display
+        shifts every ROI. Surfacing the size makes that mismatch visible
+        in logs instead of silently misreading panels.
+        """
+        shape = getattr(frame, "shape", None)
+        if shape is None or len(shape) < 2:
+            return
+        size = (int(shape[1]), int(shape[0]))
+        if size != getattr(self, "_last_frame_size", None):
+            self._last_frame_size = size
+            logger.info(
+                "Captured frame size %dx%d; layout preset ROIs assume the "
+                "game window fills the frame at calibrated proportions",
+                size[0], size[1],
+            )
 
     def _detect_battle(
         self, battle_roi: Any
