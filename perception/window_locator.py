@@ -45,33 +45,13 @@ class WindowLocator:
         return None
 
     def _find_window_macos(self) -> Optional[WindowInfo]:
-        """macOS window search via AppleScript / Quartz fallback."""
-        try:
-            script = f'''
-            tell application "System Events"
-                set procs to (every process whose name contains "{self.target_title}")
-                if (count of procs) > 0 then
-                    set procName to name of item 1 of procs
-                    return procName
-                end if
-            end tell
-            '''
-            result = subprocess.run(
-                ["osascript", "-e", script],
-                capture_output=True,
-                text=True,
-                timeout=1.0,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                # Process found
-                return WindowInfo(
-                    title=result.stdout.strip(),
-                    bounds=CaptureBounds(left=0, top=0, width=1024, height=768),
-                    is_active=True,
-                    dpi_scale=2.0,  # Default Retina on macOS
-                )
-        except Exception:
-            pass
+        """macOS: no reliable window bounds without extra permissions.
+
+        Returning invented bounds (the old 1024x768) silently pointed
+        capture at the wrong screen area, so report "not located" and
+        let capture fall back to the CAPTURE_* region or the full
+        primary monitor instead.
+        """
         return None
 
     def _find_window_windows(self) -> Optional[WindowInfo]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     import numpy as np
@@ -227,3 +227,72 @@ class ScreenCapture:
             return frame
         # Fallback pure python 2D/3D list if numpy missing
         return [[[80, 120, 80] for _ in range(w)] for _ in range(h)]
+
+
+class CaptureRegionError(RuntimeError):
+    """No honest capture region could be resolved (never mock)."""
+
+
+def primary_monitor_bounds(mss_module: Any = None) -> CaptureBounds:
+    """Full primary-monitor bounds via mss (monitors[1]).
+
+    Raises CaptureRegionError when mss is missing/fails or reports no
+    usable monitor, so live perception stays honestly non-operational
+    instead of capturing a made-up fallback rectangle.
+    """
+    module = mss if mss_module is None else mss_module
+    if module is None:
+        raise CaptureRegionError(
+            "mss package is not installed; cannot resolve the primary "
+            "monitor capture region (install the perception extra)"
+        )
+    try:
+        factory = getattr(module, "MSS", None) or module.mss
+        with factory() as sct:
+            monitors = sct.monitors
+            monitor = monitors[1] if len(monitors) > 1 else monitors[0]
+        bounds = CaptureBounds(
+            left=int(monitor["left"]), top=int(monitor["top"]),
+            width=int(monitor["width"]), height=int(monitor["height"]),
+        )
+    except CaptureRegionError:
+        raise
+    except Exception as exc:
+        raise CaptureRegionError(
+            f"mss could not report the primary monitor: {exc}"
+        ) from exc
+    if bounds.width <= 0 or bounds.height <= 0:
+        raise CaptureRegionError(
+            f"primary monitor has unusable size "
+            f"{bounds.width}x{bounds.height}"
+        )
+    return bounds
+
+
+def resolve_capture_bounds(
+    configured_region: Optional[Tuple[int, int, int, int]] = None,
+    locator: Any = None,
+    mss_module: Any = None,
+) -> Tuple[CaptureBounds, str]:
+    """Resolve (bounds, source) for live capture.
+
+    Priority: explicit CAPTURE_* region ("env") > located game window
+    ("window") > full primary monitor via mss ("monitor"). There is
+    deliberately no invented 1024x768 fallback: on Mac/Linux, where
+    the window cannot be located, capturing the whole monitor (game
+    full-screen) keeps layout-preset ROIs aligned; if even that is
+    impossible, CaptureRegionError propagates and the agent stays
+    non-operational rather than reading the wrong screen area.
+    """
+    if configured_region is not None:
+        left, top, width, height = configured_region
+        return CaptureBounds(left, top, width, height), "env"
+    if locator is not None:
+        try:
+            info = locator.find_window()
+        except Exception:
+            info = None
+        bounds = getattr(info, "bounds", None)
+        if bounds is not None and bounds.width > 0 and bounds.height > 0:
+            return bounds, "window"
+    return primary_monitor_bounds(mss_module), "monitor"

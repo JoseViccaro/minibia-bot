@@ -28,7 +28,11 @@ from perception.live_source import LivePerceptionSource
 from perception.mock_source import MockPerceptionSource
 from perception.unavailable_source import UnavailablePerceptionSource
 from perception.roi_segmenter import ROISegmenter
-from perception.screen_capture import CaptureBackend, ScreenCapture
+from perception.screen_capture import (
+    CaptureBackend,
+    ScreenCapture,
+    resolve_capture_bounds,
+)
 from perception.window_locator import WindowLocator
 
 logger = get_logger("minibia.agent")
@@ -78,9 +82,23 @@ class MiniBiaAgent:
         else:
             try:
                 locator = WindowLocator(target_title=getattr(self.config, "target_window_title", "MiniBia"))
-                win_info = locator.find_window() or locator.get_fallback_bounds()
+                # CAPTURE_* env region > located window > full primary
+                # monitor. No invented fallback rectangle: a wrong
+                # region makes every preset ROI read the wrong pixels.
+                capture_bounds, capture_source = resolve_capture_bounds(
+                    configured_region=self.config.capture_region,
+                    locator=locator,
+                )
+                logger.info(
+                    "Capture region left=%d top=%d %dx%d (source=%s); "
+                    "layout preset ROIs assume the game window fills "
+                    "this region",
+                    capture_bounds.left, capture_bounds.top,
+                    capture_bounds.width, capture_bounds.height,
+                    capture_source,
+                )
                 capture = ScreenCapture(
-                    bounds=win_info.bounds,
+                    bounds=capture_bounds,
                     backend=CaptureBackend.MSS,
                     # A failed live capture must surface as FAILED quality,
                     # not as a synthetic mock frame.
@@ -88,7 +106,7 @@ class MiniBiaAgent:
                 )
                 segmenter = ROISegmenter(
                     custom_rois=self.config.roi_definitions,
-                    bounds=win_info.bounds,
+                    bounds=capture_bounds,
                 )
                 debug_viewer = DebugViewer()
                 self.perception = LivePerceptionSource(

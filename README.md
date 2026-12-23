@@ -347,6 +347,18 @@ assumes the captured frame is the game window filling the frame at
 the calibrated proportions: a full-screen capture with other windows
 visible shifts every ROI. The bot logs the captured frame size when
 it changes (`Captured frame size WxH`) so mismatches are visible.
+Capture region resolution: an explicit `CAPTURE_LEFT/TOP/WIDTH/HEIGHT`
+rectangle (all four, physical pixels) wins; otherwise a located game
+window is captured; where the window cannot be located (Mac/Linux)
+the full primary monitor is captured via mss -- there is no invented
+fallback rectangle. On a Mac, either run the game window full-screen
+or set `CAPTURE_*` to the window rectangle. Retina: mss returns
+physical (2x) pixels and the ROI ratios scale with the frame, but
+`CAPTURE_*` must also be physical pixels; a macOS screenshot
+(Cmd+Shift+4) reports physical dimensions to measure from. At startup
+the bot logs `Capture region left=.. top=.. WxH (source=env|window|monitor)`;
+if mss is missing/failing, live perception stays non-operational
+instead of falling back to mock data.
 An unreadable backpack/inventory panel degrades only the inventory
 subsystem; it never blocks vitals, battle, chat or position.
 
