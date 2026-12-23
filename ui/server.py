@@ -393,7 +393,9 @@ async def get_status() -> Dict[str, Any]:
     coord = get_coordinator()
     return {
         "status": coord.status.value,
-        "mode": coord.config.bot_mode.value,
+        "mode": coord.effective_mode.value,
+        "requested_mode": coord.requested_mode.value,
+        "control_degraded_reason": coord.control_degraded_reason,
         "loaded_route": coord.current_route_name,
         "telemetry": coord.latest_telemetry,
         "fps": round(coord._fps, 1),
@@ -462,7 +464,15 @@ async def control_mode(req: ModeSwitchRequest) -> Dict[str, Any]:
             detail=f"Invalid bot mode: '{req.mode}'. Valid modes: {[m.value for m in BotMode]}",
         )
     coord.set_mode(mode_enum)
-    return {"status": coord.status.value, "mode": mode_enum.value, "message": f"Switched mode to {mode_enum.value}"}
+    # Applied on the next coordinator tick; report requested vs the
+    # currently effective mode so degradation is never hidden.
+    return {
+        "status": coord.status.value,
+        "mode": coord.effective_mode.value,
+        "requested_mode": mode_enum.value,
+        "control_degraded_reason": coord.control_degraded_reason,
+        "message": f"Mode switch to {mode_enum.value} queued",
+    }
 
 
 # REST Endpoints: Routes Management

@@ -127,6 +127,29 @@ loopback origins and foreign-`Origin` control requests are rejected.
   `. _ ~ -` only). It is **required** if `DASHBOARD_HOST` is not loopback;
   the server refuses to start otherwise. Prefer keeping it on loopback.
 
+## 🎛️ Operating modes
+
+Each mode grants an explicit actuation ceiling (`MODE_PERMISSIONS` in
+`core/models.py`); the fail-closed perception policy can still block an
+allowed action when perception is unreliable.
+
+| Mode | Move/navigate | Attack | Heal | Stuck recovery |
+|---|---:|---:|---:|---:|
+| `OBSERVE_ONLY` | – | – | – | – |
+| `MANUAL_ASSIST` | – | – | ✓ | – |
+| `TARGETING_ONLY` | – | ✓ | ✓ | – |
+| `CAVEBOT` | ✓ | ✓ | ✓ | ✓ |
+| `AUTONOMOUS` | ✓ | ✓ | ✓ | ✓ |
+
+Stopping is always allowed. `MANUAL_ASSIST` is heal-only for now: there
+is no notion of a user-selected target yet, so it never attacks or
+moves. `TARGETING_ONLY` fights in place without autonomous navigation
+or target pursuit. Switching modes at runtime swaps the real control
+interface; switching to `OBSERVE_ONLY` stops actions immediately. If
+an active mode cannot be honoured (e.g. not running on Windows), the
+bot degrades to `OBSERVE_ONLY` and the dashboard shows the effective
+mode plus the degradation reason instead of pretending to be active.
+
 ## 👁️ Perception reliability (fail closed)
 
 Every `GameState` carries per-subsystem quality (`capture`, `vitals`,

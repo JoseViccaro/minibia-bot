@@ -106,7 +106,12 @@ class TestUiServer(unittest.TestCase):
         """POST /api/control/mode switches runtime mode."""
         res = self.client.post("/api/control/mode", json={"mode": "CAVEBOT"})
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json()["mode"], "CAVEBOT")
+        # Switch is queued for the next tick: response reports the
+        # requested mode plus the currently effective one (never fakes
+        # an active mode before control is actually swapped).
+        self.assertEqual(res.json()["requested_mode"], "CAVEBOT")
+        self.assertIn("mode", res.json())
+        self.assertIn("control_degraded_reason", res.json())
 
         # Invalid mode
         res = self.client.post("/api/control/mode", json={"mode": "INVALID_MODE_99"})
