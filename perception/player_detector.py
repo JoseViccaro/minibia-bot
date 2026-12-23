@@ -119,7 +119,7 @@ class PlayerDetector:
                     row_vals = []
                     for c in range(w):
                         px = tile_crop[r, c]
-                        val = sum(px[:3]) / 3.0 if hasattr(px, "__len__") else float(px)
+                        val = sum(int(v) for v in px[:3]) / 3.0 if hasattr(px, "__len__") else float(px)
                         row_vals.append(val)
                     intensities.append(row_vals)
             elif isinstance(tile_crop, (list, tuple)):
@@ -129,7 +129,7 @@ class PlayerDetector:
                     row_vals = []
                     for c in range(w):
                         px = tile_crop[r][c]
-                        val = sum(px[:3]) / 3.0 if isinstance(px, (list, tuple)) else float(px)
+                        val = sum(int(v) for v in px[:3]) / 3.0 if isinstance(px, (list, tuple)) else float(px)
                         row_vals.append(val)
                     intensities.append(row_vals)
             else:
