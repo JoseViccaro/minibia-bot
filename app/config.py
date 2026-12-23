@@ -119,6 +119,14 @@ class BotConfig:
     initial_position_x: Optional[int] = None
     initial_position_y: Optional[int] = None
     initial_position_z: Optional[int] = None
+    # Explicit capture region in physical pixels (all four or none).
+    # Wins over window location / primary-monitor capture. On Retina
+    # Macs mss works in physical (2x) pixels, so measure accordingly
+    # (a macOS screenshot's pixel size is physical).
+    capture_left: Optional[int] = None
+    capture_top: Optional[int] = None
+    capture_width: Optional[int] = None
+    capture_height: Optional[int] = None
     # Battle-list/chat perception. Layout presets: "default"
     # placeholders, "web_vertical" (observed 786x1704 web client) or
     # "web_desktop" (measured from 2460x1696 Mac captures; keep the
@@ -369,6 +377,20 @@ class BotConfig:
             raise ConfigError(
                 "initial_position_x/y/z must be set together or not at all"
             )
+        capture = (self.capture_left, self.capture_top,
+                   self.capture_width, self.capture_height)
+        if any(v is not None for v in capture) and not all(
+            v is not None for v in capture
+        ):
+            raise ConfigError(
+                "capture_left/top/width/height must be set together "
+                "or not at all (CAPTURE_LEFT/TOP/WIDTH/HEIGHT)"
+            )
+        if all(v is not None for v in capture):
+            check("capture_left", self.capture_left, -20000, 20000)
+            check("capture_top", self.capture_top, -20000, 20000)
+            check("capture_width", self.capture_width, 1, 20000)
+            check("capture_height", self.capture_height, 1, 20000)
         if not self.dashboard_host.strip():
             raise ConfigError("dashboard_host must not be empty")
 
@@ -382,6 +404,14 @@ class BotConfig:
             self.initial_position_y,  # type: ignore[arg-type]
             self.initial_position_z,  # type: ignore[arg-type]
         )
+
+    @property
+    def capture_region(self) -> Optional[Tuple[int, int, int, int]]:
+        """(left, top, width, height) capture region, or None."""
+        if self.capture_left is None:
+            return None
+        return (self.capture_left, self.capture_top,  # type: ignore[return-value]
+                self.capture_width, self.capture_height)
 
     @property
     def combat_config(self) -> CombatConfig:
@@ -574,6 +604,10 @@ class BotConfig:
             initial_position_x=_env_optional_int("INITIAL_POSITION_X"),
             initial_position_y=_env_optional_int("INITIAL_POSITION_Y"),
             initial_position_z=_env_optional_int("INITIAL_POSITION_Z"),
+            capture_left=_env_optional_int("CAPTURE_LEFT"),
+            capture_top=_env_optional_int("CAPTURE_TOP"),
+            capture_width=_env_optional_int("CAPTURE_WIDTH"),
+            capture_height=_env_optional_int("CAPTURE_HEIGHT"),
             perception_layout=os.getenv(
                 "PERCEPTION_LAYOUT", "default").strip().lower(),
             ocr_enabled=_env_bool("OCR_ENABLED", True),
