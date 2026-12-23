@@ -19,7 +19,7 @@ from core.models import (
     TileType,
 )
 from mapping.world_model import WorldModel
-from perception.base import PerceptionSource
+from perception.base import PerceptionSource, PerceptionTick
 from perception.battle_detector import BattleDetector, BattleEntityResult
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsResult
@@ -91,7 +91,23 @@ class LivePerceptionSource(PerceptionSource):
 
 
     def capture_frame(self) -> GameState:
-        """Execute capture-validate-segment pipeline and return GameState snapshot.
+        tick = self._capture_once()
+        if tick.error is not None:
+            # Preserve the inventory raise-through contract.
+            if tick.exception is not None:
+                raise tick.exception
+            raise RuntimeError(tick.error)
+        assert tick.game_state is not None
+        return tick.game_state
+
+    def capture_tick(self) -> PerceptionTick:
+        """Capture once; decision/telemetry/stream share this tick."""
+        return self._capture_once()
+
+    def _capture_once(self) -> PerceptionTick:
+        """Execute capture-validate-segment pipeline once.
+
+        Returns the GameState plus the raw frame it was decoded from.
 
         Fail-closed contract: detector failures are reported through
         ``GameState.perception_quality`` with unknown values (0/0 vitals,
@@ -100,6 +116,7 @@ class LivePerceptionSource(PerceptionSource):
         propagate unwrapped (existing spec contract); the agent treats a
         perception exception as a no-actuation tick.
         """
+        start = time.perf_counter()
         timestamp = time.time()
         raw_frame = None
         capture_error: Optional[str] = None
@@ -123,15 +140,23 @@ class LivePerceptionSource(PerceptionSource):
                     )
                 except Exception as save_exc:
                     logger.debug("Failed saving invalid frame snapshot: %s", save_exc)
-            return self._build_unavailable_gamestate(timestamp, reason)
+            return PerceptionTick(
+                game_state=self._build_unavailable_gamestate(timestamp, reason),
+                frame=raw_frame, timestamp=timestamp,
+                capture_latency_ms=(time.perf_counter() - start) * 1000.0,
+            )
 
         # Slice frame into ROIs
         try:
             rois = self.segmenter.segment(raw_frame)
         except Exception as exc:
             logger.error("ROI segmentation failed: %s", exc)
-            return self._build_unavailable_gamestate(
-                timestamp, f"segmentation_error:{type(exc).__name__}"
+            return PerceptionTick(
+                game_state=self._build_unavailable_gamestate(
+                    timestamp, f"segmentation_error:{type(exc).__name__}"
+                ),
+                frame=raw_frame, timestamp=timestamp,
+                capture_latency_ms=(time.perf_counter() - start) * 1000.0,
             )
 
         # Decode state using detectors; each reports its own quality.
@@ -141,7 +166,14 @@ class LivePerceptionSource(PerceptionSource):
 
         # Inventory is an explicit error contract: failures propagate unwrapped
         # BEFORE PlayerState exists, so no defaulted/stale inventory is emitted.
-        inv_res = self._detect_inventory(rois.get("inventory"))
+        try:
+            inv_res = self._detect_inventory(rois.get("inventory"))
+        except Exception as exc:
+            return PerceptionTick(
+                game_state=None, frame=raw_frame, timestamp=timestamp,
+                capture_latency_ms=(time.perf_counter() - start) * 1000.0,
+                error=f"{type(exc).__name__}: {exc}", exception=exc,
+            )
 
         # Determine combat state only from a reliable battle reading.
         is_in_combat = battle_quality.is_reliable and any(
@@ -197,14 +229,18 @@ class LivePerceptionSource(PerceptionSource):
                 quality.describe_failures(),
             )
 
-        return GameState(
-            timestamp=timestamp,
-            player=player,
-            visible_tiles=visible_tiles,
-            visible_entities=battle_list,
-            battle_list=battle_list,
-            mode=self.mode,
-            perception_quality=quality,
+        return PerceptionTick(
+            game_state=GameState(
+                timestamp=timestamp,
+                player=player,
+                visible_tiles=visible_tiles,
+                visible_entities=battle_list,
+                battle_list=battle_list,
+                mode=self.mode,
+                perception_quality=quality,
+            ),
+            frame=raw_frame, timestamp=timestamp,
+            capture_latency_ms=(time.perf_counter() - start) * 1000.0,
         )
 
     def _detect_player(self, viewport_roi: Any) -> Optional[PlayerDetectionResult]:

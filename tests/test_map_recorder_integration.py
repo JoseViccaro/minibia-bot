@@ -28,6 +28,22 @@ class TestMapRecorderIntegration(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
+    def _wait_for_tiles(self, minimum: int, timeout: float = 5.0) -> list:
+        """Poll SQLite until at least ``minimum`` tiles are persisted.
+
+        The recorder commits from a background thread that polls its queue
+        every 50 ms, so a fixed ``sleep(0.1)`` races thread scheduling on
+        loaded CI runners. Waiting on the condition (with a generous
+        timeout) is deterministic: it returns as soon as the batch lands
+        and only fails if persistence is genuinely broken.
+        """
+        deadline = time.monotonic() + timeout
+        loaded = self.storage.load_tiles(7)
+        while len(loaded) < minimum and time.monotonic() < deadline:
+            time.sleep(0.01)
+            loaded = self.storage.load_tiles(7)
+        return loaded
+
     def test_world_model_tile_listeners(self) -> None:
         """Verify registered listeners receive tile discovery and update notifications."""
         wm = WorldModel()
@@ -69,9 +85,7 @@ class TestMapRecorderIntegration(unittest.TestCase):
                 Tile(Position(101, 100, 7), tile_type=TileType.WALKABLE, is_walkable=True),
             ])
 
-            time.sleep(0.1)  # wait for batch flush
-
-            loaded = self.storage.load_tiles(7)
+            loaded = self._wait_for_tiles(2)
             self.assertEqual(len(loaded), 2)
         finally:
             recorder.stop()
@@ -107,11 +121,8 @@ class TestMapRecorderIntegration(unittest.TestCase):
             self.assertIsNotNone(state)
             self.assertGreater(len(state.visible_tiles), 0)
 
-            # Give a brief moment for recorder queue to drain batch of 1
-            time.sleep(0.1)
-
-            # Check tiles stored in SQLite
-            loaded = self.storage.load_tiles(7)
+            # Wait until the recorder's background thread commits the batch
+            loaded = self._wait_for_tiles(1)
             self.assertGreater(len(loaded), 0)
         finally:
             source.stop()
