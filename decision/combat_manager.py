@@ -56,6 +56,11 @@ class CombatManager:
         """Check whether the agent is currently engaged in combat."""
         return self._status in (EngagementStatus.APPROACHING, EngagementStatus.ATTACKING)
 
+    @property
+    def engagement_status(self) -> EngagementStatus:
+        """Current engagement status (read by dashboard telemetry)."""
+        return self._status
+
     def can_attack(self, timestamp: Optional[float] = None) -> bool:
         """Evaluate if attack cooldown has elapsed."""
         now = time.monotonic() if timestamp is None else timestamp

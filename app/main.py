@@ -4,12 +4,13 @@ from __future__ import annotations
 import signal
 import sys
 import time
-from typing import Optional
+from dataclasses import replace
+from typing import Any, Callable, Dict, Optional
 
 from app.config import BotConfig, get_config
 from app.logger import get_logger, setup_logging
-from control.game_interface import GameInterface, ObserveOnlyGameInterface, WindowsGameInterface
-from core.models import BotMode, Direction, GameState, Position
+from control.game_interface import ControlSelection, GameInterface, create_game_interface
+from core.models import BotMode, Direction, GameState, ModePermissions, Position
 from decision.combat_manager import CombatConfig, CombatManager, EngagementStatus
 from decision.state_machine import StateMachine
 from decision.states import BotState
@@ -50,6 +51,7 @@ class MiniBiaAgent:
         stuck_detector: Optional[StuckDetector] = None,
         recovery_controller: Optional[RecoveryController] = None,
         combat_manager: Optional[CombatManager] = None,
+        control_factory: Optional[Callable[[BotMode], ControlSelection]] = None,
     ) -> None:
         self.config = config or get_config()
         self.world_model = WorldModel(
@@ -97,18 +99,36 @@ class MiniBiaAgent:
                     reason=f"live_perception_startup_failed:{type(exc).__name__}",
                     mode=self.config.bot_mode,
                 )
+        # Control creation is centralized in create_game_interface: an
+        # active mode that cannot be honoured (non-Windows, missing or
+        # failing interface) degrades to OBSERVE_ONLY with a reason,
+        # never silently pretending to be active. An explicitly injected
+        # interface (tests/simulation) is trusted as-is.
+        self._control_factory = control_factory or (
+            lambda mode: create_game_interface(
+                mode,
+                cooldown_ms=self.config.action_cooldown_ms,
+                window_locator_factory=WindowLocator,
+            )
+        )
         if game_interface is not None:
-            self.control = game_interface
-        elif self.config.bot_mode == BotMode.OBSERVE_ONLY:
-            self.control = ObserveOnlyGameInterface()
+            selection = ControlSelection(
+                interface=game_interface,
+                requested_mode=self.config.bot_mode,
+                effective_mode=self.config.bot_mode,
+            )
         else:
-            if WindowsGameInterface is not None:
-                self.control = WindowsGameInterface(
-                    window_locator=WindowLocator(),
-                    cooldown_ms=self.config.action_cooldown_ms,
-                )
-            else:
-                self.control = ObserveOnlyGameInterface()
+            selection = self._control_factory(self.config.bot_mode)
+        self._apply_control_selection(selection)
+        if (
+            self._effective_mode == BotMode.OBSERVE_ONLY
+            and self.state_machine.current_state == BotState.IDLE
+            and self.state_machine.can_transition_to(BotState.OBSERVING)
+        ):
+            self.state_machine.transition_to(
+                BotState.OBSERVING,
+                reason=f"Effective mode OBSERVE_ONLY ({self._control_degraded_reason})",
+            )
 
         self.pathfinder = AStarPathfinder(self.world_model)
         self.route_follower = route_follower or RouteFollower(self.world_model, self.pathfinder)
@@ -129,12 +149,89 @@ class MiniBiaAgent:
         self.route_follower.load_route(route)
         logger.info(f"Loaded route: {route.name if route else 'None'}")
 
+    # -- Mode / control coherence -------------------------------------
+    @property
+    def requested_mode(self) -> BotMode:
+        """Mode the user asked for (config/dashboard)."""
+        return self._requested_mode
+
+    @property
+    def effective_mode(self) -> BotMode:
+        """Mode the installed control can actually perform."""
+        return self._effective_mode
+
+    @property
+    def control_degraded_reason(self) -> Optional[str]:
+        """Why effective != requested, or None when fully honoured."""
+        return self._control_degraded_reason
+
+    @property
+    def permissions(self) -> ModePermissions:
+        """Actuation ceiling of the effective mode."""
+        return self._effective_mode.permissions
+
+    def mode_status(self) -> Dict[str, Any]:
+        """Serializable requested/effective mode + permissions."""
+        return {
+            "requested_mode": self._requested_mode.value,
+            "effective_mode": self._effective_mode.value,
+            "control_degraded_reason": self._control_degraded_reason,
+            "permissions": self.permissions.to_dict(),
+        }
+
+    def _apply_control_selection(self, selection: ControlSelection) -> None:
+        self.control = selection.interface
+        self._requested_mode = selection.requested_mode
+        self._effective_mode = selection.effective_mode
+        self._control_degraded_reason = selection.degraded_reason
+
+    def set_mode(self, mode: BotMode) -> ControlSelection:
+        """Switch mode at runtime, swapping the real control interface.
+
+        Stops current actions first, then installs the interface for the
+        new mode. Switching to OBSERVE_ONLY (or degrading to it) thus
+        guarantees zero actuation from this moment on, however often
+        modes are switched. Returns the resulting selection so callers
+        can surface degradation instead of faking an active mode.
+        """
+        try:
+            self.control.stop_actions()
+        except Exception:
+            logger.exception("stop_actions failed during mode switch")
+        selection = self._control_factory(mode)
+        self._apply_control_selection(selection)
+        self.config = replace(self.config, bot_mode=mode)
+        if hasattr(self.perception, "mode"):
+            self.perception.mode = mode
+        # Keep the FSM honest about observing vs acting.
+        target = (
+            BotState.OBSERVING
+            if selection.effective_mode == BotMode.OBSERVE_ONLY
+            else BotState.IDLE
+        )
+        if self.state_machine.current_state != target:
+            if self.state_machine.can_transition_to(target):
+                self.state_machine.transition_to(target, reason=f"Mode switch to {mode.value}")
+            elif self.state_machine.can_transition_to(BotState.IDLE):
+                self.state_machine.transition_to(BotState.IDLE, reason=f"Mode switch to {mode.value}")
+                if target == BotState.OBSERVING and self.state_machine.can_transition_to(target):
+                    self.state_machine.transition_to(target, reason=f"Mode switch to {mode.value}")
+        if selection.degraded:
+            logger.warning(
+                "Mode %s requested but effective mode is OBSERVE_ONLY (%s)",
+                mode.value, selection.degraded_reason,
+            )
+        else:
+            logger.info("Mode switched to %s (control: %s)", mode.value, type(self.control).__name__)
+        return selection
+
     def start(self) -> None:
         """Start agent main execution loop."""
         self._running = True
         logger.info(
-            f"Starting MiniBia Agent in mode: {self.config.bot_mode.value}",
-            extra={"extra_data": {"mode": self.config.bot_mode.value, "tick_hz": self.config.tick_rate_hz}},
+            f"Starting MiniBia Agent in mode: {self._effective_mode.value}"
+            + (f" (requested {self._requested_mode.value}, degraded: {self._control_degraded_reason})" if self._control_degraded_reason else ""),
+            extra={"extra_data": {"mode": self._effective_mode.value, "requested_mode": self._requested_mode.value, "tick_hz": self.config.tick_rate_hz}},
         )
 
         tick_count = 0
@@ -202,7 +299,7 @@ class MiniBiaAgent:
                     BotState.HEALING,
                     reason=f"Emergency HP threshold reached: {game_state.player.hp_percentage:.1f}%",
                 )
-            if self.config.bot_mode != BotMode.OBSERVE_ONLY and self.state_machine.current_state == BotState.HEALING:
+            if self.permissions.can_heal and self.state_machine.current_state == BotState.HEALING:
                 self.control.heal()
             self._log_tick(tick, game_state)
             return
@@ -216,7 +313,7 @@ class MiniBiaAgent:
         stuck_reason = self.stuck_detector.record(player_pos)
         is_recovering = self.recovery_controller.state in (RecoveryState.LOCAL_REROUTE, RecoveryState.BACKTRACKING)
 
-        if stuck_reason != StuckReason.NONE or is_recovering:
+        if self.permissions.can_recover and (stuck_reason != StuckReason.NONE or is_recovering):
             if self.state_machine.current_state != BotState.STUCK and self.state_machine.can_transition_to(BotState.STUCK):
                 self.state_machine.transition_to(BotState.STUCK, reason=f"Stuck detected ({stuck_reason.value}) or recovery active")
 
@@ -226,7 +323,7 @@ class MiniBiaAgent:
             if self.recovery_controller.state in (RecoveryState.LOCAL_REROUTE, RecoveryState.BACKTRACKING):
                 self.recovery_controller.report_progress(player_pos)
                 next_step = self.recovery_controller.get_recovery_step()
-                if next_step is not None and quality.can_move and self.config.bot_mode != BotMode.OBSERVE_ONLY:
+                if next_step is not None and quality.can_move and self.permissions.can_move:
                     dx = _sign(next_step.x - player_pos.x)
                     dy = _sign(next_step.y - player_pos.y)
                     if (dx, dy) in _DELTA_TO_DIRECTION:
@@ -249,14 +346,14 @@ class MiniBiaAgent:
             if self.state_machine.current_state != BotState.COMBAT and self.state_machine.can_transition_to(BotState.COMBAT):
                 self.state_machine.transition_to(BotState.COMBAT, reason=f"Engaging target {self.combat_manager.active_target.id if self.combat_manager.active_target else 'unknown'}")
 
-            if self.config.bot_mode != BotMode.OBSERVE_ONLY and self.state_machine.current_state == BotState.COMBAT:
+            if self.state_machine.current_state == BotState.COMBAT:
                 active_target = self.combat_manager.active_target
                 if active_target is not None:
                     if engagement_status == EngagementStatus.ATTACKING:
-                        if self.combat_manager.can_attack():
+                        if self.permissions.can_attack and self.combat_manager.can_attack():
                             self.control.attack(active_target.id)
                             self.combat_manager.record_attack()
-                    elif engagement_status == EngagementStatus.APPROACHING and quality.can_move:
+                    elif engagement_status == EngagementStatus.APPROACHING and quality.can_move and self.permissions.can_move:
                         dx = _sign(active_target.position.x - player_pos.x)
                         dy = _sign(active_target.position.y - player_pos.y)
                         if (dx, dy) in _DELTA_TO_DIRECTION:
@@ -279,14 +376,14 @@ class MiniBiaAgent:
                     self.state_machine.transition_to(BotState.TRAVELLING, reason="Navigating active route")
 
                 steering = self.route_follower.get_steering(player_pos)
-                if steering is not None and steering.direction is not None and quality.can_move and self.config.bot_mode != BotMode.OBSERVE_ONLY:
+                if steering is not None and steering.direction is not None and quality.can_move and self.permissions.can_move:
                     self.control.move(steering.direction)
 
                 self._log_tick(tick, game_state)
                 return
 
         # 7. Step 6: Fallback Idle / Observation (IDLE / OBSERVING)
-        fallback_state = BotState.OBSERVING if self.config.bot_mode == BotMode.OBSERVE_ONLY else BotState.IDLE
+        fallback_state = BotState.OBSERVING if self._effective_mode == BotMode.OBSERVE_ONLY else BotState.IDLE
         if self.state_machine.current_state not in (BotState.IDLE, BotState.OBSERVING):
             if self.state_machine.can_transition_to(fallback_state):
                 self.state_machine.transition_to(fallback_state, reason="No active tasks, idling")

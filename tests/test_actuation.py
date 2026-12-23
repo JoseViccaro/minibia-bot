@@ -1,6 +1,7 @@
 """Unit tests for WindowsGameInterface actuation and integration."""
 from __future__ import annotations
 
+import sys
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -163,10 +164,19 @@ class TestAgentModeActuationIntegration(unittest.TestCase):
         self.assertIsInstance(agent.control, ObserveOnlyGameInterface)
 
     def test_autonomous_mode_instantiates_windows_interface(self) -> None:
-        """Verify AUTONOMOUS mode initializes WindowsGameInterface."""
+        """AUTONOMOUS uses Windows control on Windows; elsewhere it
+        degrades honestly to OBSERVE_ONLY instead of faking active mode."""
         config = BotConfig(bot_mode=BotMode.AUTONOMOUS)
         agent = MiniBiaAgent(config=config)
-        self.assertIsInstance(agent.control, WindowsGameInterface)
+        if sys.platform == "win32":
+            self.assertIsInstance(agent.control, WindowsGameInterface)
+            self.assertEqual(agent.effective_mode, BotMode.AUTONOMOUS)
+            self.assertIsNone(agent.control_degraded_reason)
+        else:
+            self.assertIsInstance(agent.control, ObserveOnlyGameInterface)
+            self.assertEqual(agent.requested_mode, BotMode.AUTONOMOUS)
+            self.assertEqual(agent.effective_mode, BotMode.OBSERVE_ONLY)
+            self.assertIsNotNone(agent.control_degraded_reason)
 
     def test_step_actuation_in_observe_only_does_no_actuation(self) -> None:
         """Verify OBSERVE_ONLY mode never invokes actuation during emergency HP."""

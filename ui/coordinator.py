@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import queue
+from dataclasses import replace
 import threading
 import time
 from enum import Enum
@@ -94,6 +95,27 @@ class AgentCoordinator:
     def current_route_name(self) -> Optional[str]:
         with self._state_lock:
             return self._current_route_name
+
+    @property
+    def requested_mode(self) -> BotMode:
+        """Mode last requested via config/dashboard."""
+        mode = getattr(self.agent, "requested_mode", None)
+        return mode if isinstance(mode, BotMode) else self.config.bot_mode
+
+    @property
+    def effective_mode(self) -> BotMode:
+        """Mode the installed control can actually perform.
+
+        This is what the dashboard must display: never the requested
+        mode when control creation degraded to observe-only.
+        """
+        mode = getattr(self.agent, "effective_mode", None)
+        return mode if isinstance(mode, BotMode) else self.config.bot_mode
+
+    @property
+    def control_degraded_reason(self) -> Optional[str]:
+        reason = getattr(self.agent, "control_degraded_reason", None)
+        return reason if isinstance(reason, str) else None
 
     def add_telemetry_listener(self, listener: Callable[[Dict[str, Any]], None]) -> None:
         """Register a subscriber callback for telemetry packets."""
@@ -220,38 +242,24 @@ class AgentCoordinator:
                 cmd_type, payload = self._command_queue.get_nowait()
                 if cmd_type == "set_mode":
                     mode: BotMode = payload
-                    self.config = BotConfig(
-                        bot_mode=mode,
-                        tick_rate_hz=self.config.tick_rate_hz,
-                        action_cooldown_ms=self.config.action_cooldown_ms,
-                        log_level=self.config.log_level,
-                        log_format=self.config.log_format,
-                        log_to_file=self.config.log_to_file,
-                        log_file_path=self.config.log_file_path,
-                        screen_capture_fps=self.config.screen_capture_fps,
-                        perception_confidence_threshold=self.config.perception_confidence_threshold,
-                        heal_hp_threshold_percent=self.config.heal_hp_threshold_percent,
-                        emergency_hp_threshold_percent=self.config.emergency_hp_threshold_percent,
-                        retreat_danger_threshold=self.config.retreat_danger_threshold,
-                        max_stuck_ticks=self.config.max_stuck_ticks,
-                        grid_default_danger=self.config.grid_default_danger,
-                        danger_decay_rate=self.config.danger_decay_rate,
-                        database_path=self.config.database_path,
-                        routes_directory=self.config.routes_directory,
-                        combat_attack_cooldown_ms=self.config.combat_attack_cooldown_ms,
-                        combat_target_strategy=self.config.combat_target_strategy,
-                        combat_max_range=self.config.combat_max_range,
-                        switch_target_hp_diff=self.config.switch_target_hp_diff,
-                        dashboard_host=self.config.dashboard_host,
-                        dashboard_port=self.config.dashboard_port,
-                        dashboard_token=self.config.dashboard_token,
-                        perception_source=self.config.perception_source,
-                        telemetry_broadcast_hz=self.config.telemetry_broadcast_hz,
-                    )
-                    self.agent.config = self.config
+                    # Delegate to the agent so the real control interface
+                    # is swapped, not just config/perception labels.
+                    if hasattr(self.agent, "set_mode"):
+                        self.agent.set_mode(mode)
+                    self.config = replace(self.config, bot_mode=mode)
+                    agent_config = getattr(self.agent, "config", None)
+                    if getattr(agent_config, "bot_mode", None) != mode:
+                        self.agent.config = self.config
                     if hasattr(self.agent.perception, "mode"):
                         self.agent.perception.mode = mode
-                    logger.info(f"Bot mode switched to: {mode.value}")
+                    if self.control_degraded_reason:
+                        logger.warning(
+                            "Mode %s requested; effective mode %s (%s)",
+                            mode.value, self.effective_mode.value,
+                            self.control_degraded_reason,
+                        )
+                    else:
+                        logger.info(f"Bot mode switched to: {mode.value}")
                 elif cmd_type == "load_route":
                     route: Optional[Route] = payload
                     self.agent.load_route(route)
@@ -320,7 +328,7 @@ class AgentCoordinator:
             if hasattr(self.agent, "state_machine")
             else BotState.IDLE.value
         )
-        mode_val = self.config.bot_mode.value
+        mode_val = self.effective_mode.value
 
         # Unknown values are null, never invented healthy defaults.
         player_data = {"x": None, "y": None, "z": None, "hp_percent": None, "mana_percent": None}
@@ -391,6 +399,9 @@ class AgentCoordinator:
             "timestamp": now,
             "status": self.status.value,
             "mode": mode_val,
+            "requested_mode": self.requested_mode.value,
+            "control_degraded_reason": self.control_degraded_reason,
+            "permissions": self.effective_mode.permissions.to_dict(),
             "fsm_state": fsm_state,
             "player": player_data,
             "combat": combat_data,

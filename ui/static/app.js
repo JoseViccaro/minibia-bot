@@ -109,13 +109,16 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Update Status Badges
-  function updateStatusBadges(status, mode, fsm, fps) {
+  function updateStatusBadges(status, mode, fsm, fps, degradedReason) {
     if (status) {
       badgeStatus.textContent = status;
       badgeStatus.className = `badge-value status-${status.toLowerCase()}`;
     }
     if (mode) {
-      badgeMode.textContent = mode;
+      // mode is the effective mode; flag degradation so a requested
+      // active mode that fell back to observe-only is never hidden.
+      badgeMode.textContent = degradedReason ? `${mode} (degraded)` : mode;
+      badgeMode.title = degradedReason || "";
     }
     if (fsm) {
       badgeFsm.textContent = fsm;
@@ -127,7 +130,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Update Telemetry UI
   function handleTelemetry(t) {
-    updateStatusBadges(t.status, t.mode, t.fsm_state, t.fps);
+    updateStatusBadges(t.status, t.mode, t.fsm_state, t.fps, t.control_degraded_reason);
 
     // Player Vitals: null means unknown (detector failed), not 0%/100%.
     if (t.player) {
@@ -265,12 +268,12 @@ document.addEventListener("DOMContentLoaded", () => {
   async function fetchInitialStatus() {
     try {
       const data = await apiCall("/api/status");
-      updateStatusBadges(data.status, data.mode, data.telemetry?.fsm_state, data.fps);
+      updateStatusBadges(data.status, data.mode, data.telemetry?.fsm_state, data.fps, data.control_degraded_reason);
       if (data.telemetry) {
         handleTelemetry(data.telemetry);
       }
-      if (data.mode) {
-        modeSelect.value = data.mode;
+      if (data.requested_mode || data.mode) {
+        modeSelect.value = data.requested_mode || data.mode;
       }
       if (data.loaded_route) {
         activeRouteName.textContent = data.loaded_route;

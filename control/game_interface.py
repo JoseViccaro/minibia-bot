@@ -5,9 +5,13 @@ Guarantees safety in OBSERVE_ONLY mode by discarding all input events.
 from __future__ import annotations
 
 import abc
+import sys
+from dataclasses import dataclass
+from typing import Callable, Optional
+
 from app.logger import get_logger
 from core.interfaces import GameInterfaceProtocol
-from core.models import Direction
+from core.models import BotMode, Direction
 
 logger = get_logger(__name__)
 
@@ -69,3 +73,78 @@ try:
 except ImportError:
     WindowsGameInterface = None  # type: ignore[assignment,misc]
 
+
+
+@dataclass(frozen=True)
+class ControlSelection:
+    """Result of creating a control interface for a requested mode.
+
+    ``effective_mode`` is the mode the installed control can actually
+    perform. When an active mode cannot be honoured (non-Windows
+    platform, missing interface, constructor failure) the selection
+    degrades to OBSERVE_ONLY with a ``degraded_reason`` instead of
+    pretending the requested mode is active.
+    """
+
+    interface: GameInterface
+    requested_mode: BotMode
+    effective_mode: BotMode
+    degraded_reason: Optional[str] = None
+
+    @property
+    def degraded(self) -> bool:
+        return self.degraded_reason is not None
+
+
+def create_game_interface(
+    mode: BotMode,
+    *,
+    cooldown_ms: int = 200,
+    platform: Optional[str] = None,
+    windows_interface_cls: object = ...,
+    window_locator_factory: Optional[Callable[[], object]] = None,
+) -> ControlSelection:
+    """Central factory: build the GameInterface for ``mode``/platform.
+
+    OBSERVE_ONLY always yields the no-op interface. Active modes need
+    the Windows SendInput interface; anywhere else (or on any failure
+    creating it) this degrades to observe-only and says why.
+    """
+    if mode == BotMode.OBSERVE_ONLY:
+        return ControlSelection(
+            interface=ObserveOnlyGameInterface(),
+            requested_mode=mode,
+            effective_mode=BotMode.OBSERVE_ONLY,
+        )
+
+    def degraded(reason: str) -> ControlSelection:
+        logger.warning(
+            "Active control unavailable for mode %s (%s); degrading to OBSERVE_ONLY",
+            mode.value, reason,
+        )
+        return ControlSelection(
+            interface=ObserveOnlyGameInterface(),
+            requested_mode=mode,
+            effective_mode=BotMode.OBSERVE_ONLY,
+            degraded_reason=reason,
+        )
+
+    effective_platform = platform if platform is not None else sys.platform
+    if effective_platform != "win32":
+        return degraded(f"active_control_unavailable:platform={effective_platform}")
+
+    cls = WindowsGameInterface if windows_interface_cls is ... else windows_interface_cls
+    if cls is None:
+        return degraded("active_control_unavailable:windows_interface_missing")
+
+    try:
+        locator = window_locator_factory() if window_locator_factory else None
+        interface = cls(window_locator=locator, cooldown_ms=cooldown_ms)  # type: ignore[operator]
+    except Exception as exc:
+        return degraded(f"active_control_unavailable:{type(exc).__name__}")
+
+    return ControlSelection(
+        interface=interface,
+        requested_mode=mode,
+        effective_mode=mode,
+    )

@@ -47,6 +47,59 @@ class BotMode(str, Enum):
     CAVEBOT = "CAVEBOT"
     TARGETING_ONLY = "TARGETING_ONLY"
 
+    @property
+    def permissions(self) -> "ModePermissions":
+        """Actuation permissions granted by this mode (see MODE_PERMISSIONS)."""
+        return MODE_PERMISSIONS[self]
+
+
+@dataclass(frozen=True)
+class ModePermissions:
+    """Which actuations a BotMode allows.
+
+    This is a permission ceiling, not a guarantee of action: the
+    fail-closed perception policy (PerceptionQuality) can still block an
+    action the mode allows. ``can_stop`` is always True because stopping
+    is a safety action; in OBSERVE_ONLY it is a no-op on a no-op control.
+    """
+
+    can_move: bool = False      # navigate / follow route / approach target
+    can_attack: bool = False
+    can_heal: bool = False
+    can_recover: bool = False   # stuck recovery movement
+    can_stop: bool = True
+
+    def to_dict(self) -> Dict[str, bool]:
+        return {
+            "can_move": self.can_move,
+            "can_attack": self.can_attack,
+            "can_heal": self.can_heal,
+            "can_recover": self.can_recover,
+            "can_stop": self.can_stop,
+        }
+
+
+# Explicit permission matrix per mode. Conservative by design:
+# - OBSERVE_ONLY: perceive and report only; zero actuation.
+# - MANUAL_ASSIST: the user drives; the bot may only heal (there is no
+#   notion of a user-selected target yet, so no attacking) and stop.
+# - TARGETING_ONLY: fight and heal in place; no autonomous navigation,
+#   no target pursuit movement, no route following, no recovery.
+# - CAVEBOT: route navigation + combat + healing + stuck recovery.
+# - AUTONOMOUS: everything the other policies allow; currently the same
+#   ceiling as CAVEBOT, kept distinct for broader decision scope later.
+MODE_PERMISSIONS: Dict[BotMode, ModePermissions] = {
+    BotMode.OBSERVE_ONLY: ModePermissions(),
+    BotMode.MANUAL_ASSIST: ModePermissions(can_heal=True),
+    BotMode.TARGETING_ONLY: ModePermissions(can_attack=True, can_heal=True),
+    BotMode.CAVEBOT: ModePermissions(
+        can_move=True, can_attack=True, can_heal=True, can_recover=True
+    ),
+    BotMode.AUTONOMOUS: ModePermissions(
+        can_move=True, can_attack=True, can_heal=True, can_recover=True
+    ),
+}
+
 
 class TileType(str, Enum):
     """Classification of map tiles."""
