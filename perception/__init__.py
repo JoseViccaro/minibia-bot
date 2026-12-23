@@ -16,6 +16,12 @@ from perception.live_source import LivePerceptionSource
 from perception.mock_source import MockPerceptionSource
 from perception.unavailable_source import UnavailablePerceptionSource
 from perception.player_detector import PlayerDetectionResult, PlayerDetector
+from perception.position_tracker import (
+    DisplacementEstimate,
+    PositionEstimate,
+    PositionTracker,
+    estimate_frame_displacement,
+)
 from perception.roi_segmenter import ROIDefinition, ROISegmenter, ROIType
 from perception.screen_capture import (
     CaptureBackend,
@@ -46,6 +52,10 @@ __all__ = [
     "DebugViewer",
     "LivePerceptionSource",
     "PlayerDetector",
+    "PositionTracker",
+    "PositionEstimate",
+    "DisplacementEstimate",
+    "estimate_frame_displacement",
     "PlayerDetectionResult",
     "HealthDetector",
     "VitalsDetector",

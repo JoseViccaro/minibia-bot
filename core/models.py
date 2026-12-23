@@ -214,18 +214,20 @@ class Entity:
     """Represents a dynamic entity observed in the game (Player, Monster, NPC, Loot)."""
     id: str
     name: str
-    position: Position
+    # None when the source gives no coordinates (e.g. battle-list entries):
+    # unknown must stay explicit, never faked as the player's position.
+    position: Optional[Position]
     entity_type: EntityType
     hp_percentage: float = 100.0
     is_hostile: bool = False
-    distance_to_player: float = 0.0
+    distance_to_player: Optional[float] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize entity to dictionary."""
         return {
             "id": self.id,
             "name": self.name,
-            "position": self.position.to_dict(),
+            "position": self.position.to_dict() if self.position else None,
             "entity_type": self.entity_type.value,
             "hp_percentage": self.hp_percentage,
             "is_hostile": self.is_hostile,

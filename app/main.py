@@ -89,6 +89,7 @@ class MiniBiaAgent:
                     mode=self.config.bot_mode,
                     world_model=self.world_model,
                     min_vitals_confidence=self.config.perception_confidence_threshold,
+                    initial_position=self.config.initial_position,
                 )
             except Exception as exc:
                 logger.exception(
@@ -280,13 +281,14 @@ class MiniBiaAgent:
         # 2. World Model Update: only from reliable readings. Low-confidence
         # tiles, unknown position and failed battle detection must not
         # contaminate the map with invented terrain/visits/threats.
-        if game_state.visible_tiles and quality.tiles.is_reliable:
+        if game_state.visible_tiles and quality.tiles.is_reliable and quality.position.is_reliable:
             self.world_model.update_batch(game_state.visible_tiles)
         if quality.position.is_reliable:
             self.world_model.record_player_visit(game_state.player.position)
             if quality.battle.is_reliable:
                 for entity in game_state.hostile_entities:
-                    self.world_model.record_threat(entity.position, count=1)
+                    if entity.position is not None:
+                        self.world_model.record_threat(entity.position, count=1)
 
         player_pos = game_state.player.position
 
@@ -360,7 +362,7 @@ class MiniBiaAgent:
                         if self.permissions.can_attack and self.combat_manager.can_attack():
                             self.control.attack(active_target.id)
                             self.combat_manager.record_attack()
-                    elif engagement_status == EngagementStatus.APPROACHING and quality.can_move and self.permissions.can_move:
+                    elif engagement_status == EngagementStatus.APPROACHING and quality.can_move and self.permissions.can_move and active_target.position is not None:
                         dx = _sign(active_target.position.x - player_pos.x)
                         dy = _sign(active_target.position.y - player_pos.y)
                         if (dx, dy) in _DELTA_TO_DIRECTION:

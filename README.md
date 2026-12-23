@@ -165,9 +165,13 @@ before reaching the WorldModel.
 If any critical subsystem (`capture`, `vitals`, `battle`, `tiles`) is not
 reliable, the agent does not heal, attack, recover or follow a route on
 that tick; it resumes automatically when perception is reliable again.
-Absolute player position is not tracked yet, so movement stays blocked in
-live mode until position tracking lands, while healing/attacking can use
-their own reliable inputs. Dashboard telemetry shows unknown HP/coords as
+Position tracking starts from a manually calibrated tile
+(`INITIAL_POSITION_X/Y/Z`) and updates only on measured viewport
+displacement between frames, with decaying confidence and drift. Without
+calibration, or once confidence falls below the reliability floor,
+movement stays blocked in live mode while healing/attacking can use
+their own reliable inputs. Battle-list entities carry unknown
+coordinates explicitly instead of the player's tile. Dashboard telemetry shows unknown HP/coords as
 unknown and distinguishes battle-detector failure from "no enemies".
 
 Mock perception is simulation only: enable it explicitly with
@@ -192,10 +196,12 @@ loopback origins and foreign-`Origin` control requests are rejected.
 
 ## Limitations
 
-- **No real player position yet.** Live perception does not track absolute
-  coordinates, so navigation/movement in live mode is blocked by the
-  fail-closed policy. Route following and combat positioning are tested
-  against synthetic state, not the real client.
+- **Position needs calibration.** The minimap shows no numeric
+  coordinates, so absolute position starts from a manually calibrated
+  tile and is maintained by visual odometry. Drift accumulates until
+  recalibration; uncalibrated or low-confidence position blocks live
+  navigation (fail closed). Odometry thresholds still need validation
+  against real client captures.
 - **Real-client calibration pending.** Detector ROIs/thresholds (including
   inventory) still need calibration with real captures at the target
   resolution/DPI.
@@ -233,9 +239,8 @@ loopback origins and foreign-`Origin` control requests are rejected.
 
 ### Pending
 
-- Real player position tracking (with confidence) to unblock live
-  navigation.
-- One shared capture per tick for decision, telemetry and stream.
+- Validate position odometry and recalibration against the real client
+  (minimap/landmark correction).
 - Simulator environment for deterministic end-to-end testing.
 - Performance and route optimization (heatmaps, hunting-zone scoring).
 
