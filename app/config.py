@@ -586,6 +586,12 @@ class BotConfig:
             # for Retina logical captures.
             reference_width=1650 if self.perception_layout == "web_desktop" else None,
             reference_height=260 if self.perception_layout == "web_desktop" else None,
+            # Tab centres measured on the 1650px chat ROI (lock and
+            # scroll buttons precede Default; tabs are unequal).
+            tab_centers_ratio=(
+                (0.127, 0.203, 0.279, 0.355, 0.431, 0.508, 0.584)
+                if self.perception_layout == "web_desktop" else None
+            ),
         )
 
     @property

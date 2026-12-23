@@ -106,18 +106,19 @@ class HealthDetector:
                 if h == 0 or w == 0:
                     return 0.0
 
-                active_cols = 0
-                for c in range(w):
-                    col_has_color = False
-                    for r in range(h):
-                        px = bar_crop[r, c]
-                        r_val, g_val, b_val = int(px[0]), int(px[1]), int(px[2])
-                        if color_validator(r_val, g_val, b_val):
-                            col_has_color = True
-                            break
-                    if col_has_color:
-                        active_cols += 1
-                return round((active_cols / w) * 100.0, 2)
+                col_counts = [
+                    sum(
+                        1
+                        for r in range(h)
+                        if color_validator(
+                            int(bar_crop[r, c][0]),
+                            int(bar_crop[r, c][1]),
+                            int(bar_crop[r, c][2]),
+                        )
+                    )
+                    for c in range(w)
+                ]
+                return self._fill_from_column_counts(col_counts)
 
             elif isinstance(bar_crop, (list, tuple)):
                 h = len(bar_crop)
@@ -127,22 +128,51 @@ class HealthDetector:
                 if w == 0:
                     return 0.0
 
-                active_cols = 0
-                for c in range(w):
-                    col_has_color = False
-                    for r in range(h):
-                        px = bar_crop[r][c]
-                        r_val, g_val, b_val = int(px[0]), int(px[1]), int(px[2])
-                        if color_validator(r_val, g_val, b_val):
-                            col_has_color = True
-                            break
-                    if col_has_color:
-                        active_cols += 1
-                return round((active_cols / w) * 100.0, 2)
+                col_counts = [
+                    sum(
+                        1
+                        for r in range(h)
+                        if color_validator(
+                            int(bar_crop[r][c][0]),
+                            int(bar_crop[r][c][1]),
+                            int(bar_crop[r][c][2]),
+                        )
+                    )
+                    for c in range(w)
+                ]
+                return self._fill_from_column_counts(col_counts)
         except Exception:
             return 0.0
 
         return 0.0
+
+    @staticmethod
+    def _fill_from_column_counts(col_counts) -> float:
+        """Fill fraction normalised to the bar track, not the crop.
+
+        The desktop vitals ROI starts ~4% left of the bar (rounded
+        cap / panel margin) and the track runs to the crop's right
+        edge, so active/crop_width read a full bar as ~92-96%.
+        A column counts as filled only with >=2 bar-colour pixels
+        (rejects stray coloured icons/text).  The track starts at
+        the first filled column when it sits in the left quarter;
+        the span to the last filled column (white numerals overlay
+        create small gaps) over track width is the fraction.  A
+        partial bar's empty track carries no bar colour, so the
+        span ends at the fill edge.  No filled columns => 0.
+        """
+        width = len(col_counts)
+        if width == 0:
+            return 0.0
+        filled = [c for c, n in enumerate(col_counts) if n >= 2]
+        if not filled:
+            return 0.0
+        start = filled[0] if filled[0] <= width // 4 else 0
+        track = width - start
+        if track <= 0:
+            return 0.0
+        span = filled[-1] - start + 1
+        return round(min(100.0, span / track * 100.0), 2)
 
     @staticmethod
     def _is_hp_pixel(r: int, g: int, b: int) -> bool:
