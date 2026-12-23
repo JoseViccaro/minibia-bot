@@ -256,6 +256,48 @@ indices (`battle_<n>`), which are not stable identities across
 ticks; persistent targeting is only as reliable as entity identity
 until the detector reads names or tracks rows across frames.
 
+## Cave route and stuck recovery
+
+Route following (`navigation/route_controller.py`) wraps the existing
+waypoint follower, A* pathfinder (known tiles only — unknown terrain
+is never assumed walkable) and recovery controller:
+
+- **Waypoints**: ordered progression with arrival confirmed only from
+  a reliable position within the waypoint tolerance (or
+  `ROUTE_ARRIVAL_RADIUS` override). `ROUTE_LOOP_MODE` is `route`
+  (honour the route's cyclic flag), `loop` (always loop the cave) or
+  `stop` (single pass). Laps, reached and skipped waypoints are
+  recorded in telemetry.
+- **Stuck evidence**: dispatched steps that leave the reliable
+  position unchanged (`ROUTE_BLOCKED_STEP_LIMIT`), distance not
+  improving (`ROUTE_NO_PROGRESS_SECONDS`), oscillation, no path over
+  known tiles, or a waypoint not reached within
+  `ROUTE_WAYPOINT_TIMEOUT_SECONDS`. Standstill while fighting,
+  healing or idling is not a route stall.
+- **Bounded escalation**: retry with a fresh plan → lateral sidestep
+  onto a *known* walkable tile → re-route around the stalled tile /
+  breadcrumb backtracking → skip the waypoint for
+  `ROUTE_SKIP_COOLDOWN_SECONDS` (revisited on a later lap, at most
+  `ROUTE_MAX_CONSECUTIVE_SKIPS` in a row) → stop the route and emit a
+  critical `route_failed` alert. A successful recovery raises the
+  ladder floor for that waypoint, so repeated stalls escalate instead
+  of looping; reaching a waypoint resets it.
+- **Interruptions**: healing and combat own their ticks and pause the
+  route (timers frozen, stale step evidence discarded); it resumes
+  from the real position once no reachable attacker remains.
+  Unreliable position pauses the route entirely — no arrival, no
+  steering, no stuck evidence. In `OBSERVE_ONLY`/`TARGETING_ONLY`
+  the route step is a telemetry recommendation only.
+- **Telemetry**: dashboard packets carry `route` (status, recovery
+  stage, active waypoint and distance, laps/reached/skipped, stuck
+  events, skipped waypoints with cooldown remaining, recent events).
+
+Known perception gap: route quality is bounded by position tracking
+(odometry drift, calibration) and by how much of the cave the world
+model has actually seen; unexplored tiles block A* by design, so a
+route through unmapped terrain will escalate to skip/stop rather than
+guess. Thresholds need tuning against real client frame sequences.
+
 ## Dashboard security
 
 The dashboard API and WebSockets require an auth token; CORS is limited to
