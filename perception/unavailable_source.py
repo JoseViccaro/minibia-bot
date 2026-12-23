@@ -50,5 +50,6 @@ class UnavailablePerceptionSource(PerceptionSource):
                 tiles=failed,
                 inventory=failed,
                 position=SubsystemQuality.unknown("absolute_position_not_tracked"),
+                chat=failed,
             ),
         )

@@ -1,241 +1,528 @@
-"""Battle list entity detector parsing rows, mini HP bars, and target locks."""
+"""Battle-list perception: rows, OCR names/metadata and classification.
+
+Observed web client (vertical 786x1704): dark panel top-right, tabs
+Friends/Battle, each entry a card with a green name, grey
+``level [vocation]`` (players), a green HP bar with ``current / max``
+text and an icon.  This detector segments the configured region into
+rows, reads each row with optional OCR, and classifies entries as
+PLAYER / MONSTER / NPC / SUMMON / UNKNOWN with explicit confidence.
+
+Honesty rules (fail closed):
+- No OCR (not installed/disabled) => rows/HP/target are still read
+  visually, but names/classification stay UNKNOWN and quality is
+  DEGRADED, so actuation blocks and no player alert can fire falsely.
+- An empty region is only a reliable "no entities" when the panel
+  itself is confirmed (tab/header text); otherwise UNKNOWN.
+- HP text that contradicts the HP bar is discarded rather than
+  confirming a death that did not happen.
+"""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from core.models import EntityType
+from core.models import EntityType, SubsystemQuality
 from perception.health_detector import HealthDetector
+from perception.ocr import OCRReader, default_ocr_reader
+
+DEFAULT_VOCATIONS: Tuple[str, ...] = (
+    "S", "ED", "EK", "RP", "MS", "D", "K", "P", "M",
+    "ELDER DRUID", "ELITE KNIGHT", "ROYAL PALADIN", "MASTER SORCERER",
+    "DRUID", "KNIGHT", "PALADIN", "SORCERER",
+)
+# Examples only; replace with the creatures of the cave being hunted
+# via KNOWN_CREATURE_NAMES.  A level/vocation line always wins over a
+# creature-name match, so a player called "Rat" is still a player.
+DEFAULT_KNOWN_CREATURES: Tuple[str, ...] = (
+    "Rat", "Cave Rat", "Rotworm", "Troll", "Snake", "Spider",
+    "Orc", "Skeleton", "Ghoul", "Dragon",
+)
+
+_HP_TEXT_RE = re.compile(r"(\d{1,7})\s*/\s*(\d{1,7})")
+_LEVEL_VOCATION_RE = re.compile(
+    r"\b(\d{1,4})\s*\[\s*([A-Za-z][A-Za-z ]{0,20}?)\s*\]"
+)
+_LEVEL_ONLY_RE = re.compile(r"\b(?:level|lvl|lv)\.?\s*(\d{1,4})\b", re.I)
+_SUMMON_MARKER_RE = re.compile(r"\b(summon|familiar|pet)\b", re.I)
+_PANEL_WORDS = ("battle", "friends", "list")
+
+
+def _normalize(name: Optional[str]) -> str:
+    text = unicodedata.normalize("NFKD", name or "")
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(text.strip().lower().split())
+
+
+def _slug(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", _normalize(name)).strip("-")
+    return slug or "unknown"
 
 
 @dataclass(frozen=True)
 class BattleEntityResult:
-    """Detection result for an entity entry in the battle list."""
+    """Detection result for one battle-list entry."""
+
     index: int
     name: str
     hp_percent: float
     is_targeted: bool
-    bounds: Tuple[int, int, int, int]  # (x, y, w, h)
-    # Classification/metadata: the current detector cannot read names,
-    # level/vocation or player-vs-monster from pixels, so these keep
-    # their historical defaults until OCR/classification lands. Alert
-    # logic consumes entity_type; it will start firing for players
-    # once perception can actually classify them.
-    entity_type: EntityType = EntityType.MONSTER
+    bounds: Tuple[int, int, int, int]  # (x, y, w, h) within the ROI
+    entity_type: EntityType = EntityType.UNKNOWN
     level: Optional[int] = None
     vocation: Optional[str] = None
+    hp_current: Optional[int] = None
+    hp_max: Optional[int] = None
+    classification_confidence: float = 0.0
+    ocr_confidence: Optional[float] = None
+    raw_text: str = ""
+    # Stable identity derived from class+name when OCR read a name;
+    # falls back to the (unstable) row index only when it did not.
+    stable_id: str = ""
+
+    @property
+    def identity_is_stable(self) -> bool:
+        return bool(self.stable_id) and not self.stable_id.startswith("battle_row_")
+
+
+@dataclass(frozen=True)
+class BattleDetectionResult:
+    entities: List[BattleEntityResult] = field(default_factory=list)
+    quality: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    panel_confirmed: bool = False
+
+
+@dataclass(frozen=True)
+class ParsedBattleRow:
+    name: Optional[str]
+    level: Optional[int]
+    vocation: Optional[str]
+    hp_current: Optional[int]
+    hp_max: Optional[int]
+    summon_marker: bool = False
+
+
+def parse_battle_row_text(text: str) -> ParsedBattleRow:
+    """Parse OCR text of one battle card.
+
+    Accepts multi-line (``Mariuniu`` / ``13 [S]`` / ``210 / 210``) and
+    single-line (``Mariuniu 13 [S] 210/210``) forms.
+    """
+    raw = (text or "").strip()
+    hp_current = hp_max = None
+    hp_match = _HP_TEXT_RE.search(raw)
+    if hp_match:
+        hp_current, hp_max = int(hp_match.group(1)), int(hp_match.group(2))
+        if hp_max <= 0 or hp_current > hp_max:
+            hp_current = hp_max = None
+
+    level = None
+    vocation = None
+    lv_match = _LEVEL_VOCATION_RE.search(raw)
+    if lv_match:
+        level = int(lv_match.group(1))
+        vocation = " ".join(lv_match.group(2).strip().upper().split())
+    else:
+        level_match = _LEVEL_ONLY_RE.search(raw)
+        if level_match:
+            level = int(level_match.group(1))
+
+    name: Optional[str] = None
+    for line in raw.splitlines():
+        candidate = line.strip(" \t|•·-")
+        candidate = _HP_TEXT_RE.sub("", candidate)
+        candidate = _LEVEL_VOCATION_RE.sub("", candidate)
+        candidate = _LEVEL_ONLY_RE.sub("", candidate)
+        candidate = _SUMMON_MARKER_RE.sub("", candidate)
+        candidate = re.sub(r"[\[\](){}]", " ", candidate)
+        candidate = " ".join(candidate.split()).strip(" -:")
+        # Reject pure numbers / tab words / HP leftovers as names.
+        if not candidate or candidate.replace(" ", "").isdigit():
+            continue
+        if _normalize(candidate) in _PANEL_WORDS:
+            continue
+        if not any(ch.isalpha() for ch in candidate):
+            continue
+        name = candidate
+        break
+
+    return ParsedBattleRow(
+        name=name,
+        level=level,
+        vocation=vocation,
+        hp_current=hp_current,
+        hp_max=hp_max,
+        summon_marker=bool(_SUMMON_MARKER_RE.search(raw)),
+    )
 
 
 class BattleDetector:
-    """Segments the battle list UI crop into individual entity rows and extracts telemetry."""
+    """Segments the battle-list ROI into rows and reads each entry."""
 
-    def __init__(self, row_height: int = 20, max_rows: int = 15) -> None:
-        self.row_height = row_height
-        self.max_rows = max_rows
+    def __init__(
+        self,
+        row_height: int = 20,
+        max_rows: int = 15,
+        *,
+        header_height: int = 0,
+        ocr_reader: Optional[OCRReader] = None,
+        known_creature_names: Sequence[str] = DEFAULT_KNOWN_CREATURES,
+        known_npc_names: Sequence[str] = (),
+        known_summon_names: Sequence[str] = (),
+        vocations: Sequence[str] = DEFAULT_VOCATIONS,
+        min_ocr_confidence: float = 0.55,
+        min_classification_confidence: float = 0.60,
+    ) -> None:
+        if row_height <= 0 or max_rows <= 0 or header_height < 0:
+            raise ValueError("row_height/max_rows must be > 0, header_height >= 0")
+        self.row_height = int(row_height)
+        self.max_rows = int(max_rows)
+        self.header_height = int(header_height)
+        self.ocr_reader = ocr_reader if ocr_reader is not None else default_ocr_reader()
+        self.known_creatures = {_normalize(n) for n in known_creature_names if n}
+        self.known_npcs = {_normalize(n) for n in known_npc_names if n}
+        self.known_summons = {_normalize(n) for n in known_summon_names if n}
+        self.vocations = {v.strip().upper() for v in vocations if v.strip()}
+        self.min_ocr_confidence = float(min_ocr_confidence)
+        self.min_classification_confidence = float(min_classification_confidence)
         self.health_detector = HealthDetector()
 
+    # -- public API ----------------------------------------------------
     def detect_entities(self, battle_crop: Any) -> List[BattleEntityResult]:
-        """Slice battle list crop into rows and parse entities."""
-        if battle_crop is None:
-            return []
+        """Backwards-compatible rows-only API."""
+        return self.detect(battle_crop).entities
 
-        rows = self._segment_rows(battle_crop)
-        results: List[BattleEntityResult] = []
+    def detect(self, battle_crop: Any) -> BattleDetectionResult:
+        pixels = _to_pixels(battle_crop)
+        if not pixels or not pixels[0]:
+            return BattleDetectionResult(
+                entities=[],
+                quality=SubsystemQuality.failed("invalid_battle_crop"),
+                panel_confirmed=False,
+            )
+        height, width = len(pixels), len(pixels[0])
+        header_h = min(self.header_height, height)
+        panel_confirmed = self._confirm_panel(battle_crop, pixels, header_h)
 
-        for idx, (row_crop, y_offset, w, h) in enumerate(rows):
-            if not self._is_entity_row(row_crop):
+        rows = self._segment_rows(pixels, header_h)
+        entities: List[BattleEntityResult] = []
+        reasons: List[str] = []
+        confidences: List[float] = []
+
+        for idx, (y0, y1) in enumerate(rows):
+            row_pixels = pixels[y0:y1]
+            if not self._is_entity_row(row_pixels):
                 continue
+            entity, row_reasons = self._read_row(
+                battle_crop, row_pixels, idx, y0, width, y1 - y0
+            )
+            entities.append(entity)
+            reasons.extend(row_reasons)
+            confidences.append(entity.classification_confidence)
 
-            is_targeted = self._detect_target_lock(row_crop)
-            hp_percent = self._detect_mini_hp(row_crop)
-            name = f"Entity_{idx}"
+        entities = self._assign_stable_ids(entities)
 
-            results.append(
-                BattleEntityResult(
-                    index=idx,
-                    name=name,
-                    hp_percent=hp_percent,
-                    is_targeted=is_targeted,
-                    bounds=(0, y_offset, w, h),
+        if not entities:
+            if panel_confirmed:
+                return BattleDetectionResult(
+                    [], SubsystemQuality.ok(confidence=0.9), True
                 )
+            reason = (
+                self.ocr_reader.unavailable_reason or "battle_panel_not_confirmed"
+                if not self.ocr_reader.available
+                else "battle_panel_not_confirmed"
+            )
+            return BattleDetectionResult(
+                [], SubsystemQuality.unknown(reason), False
             )
 
-        return results
+        if reasons:
+            return BattleDetectionResult(
+                entities,
+                SubsystemQuality.degraded(
+                    ";".join(sorted(set(reasons))),
+                    confidence=min(confidences) if confidences else 0.0,
+                ),
+                panel_confirmed or True,
+            )
+        return BattleDetectionResult(
+            entities,
+            SubsystemQuality.ok(
+                confidence=min(confidences) if confidences else None
+            ),
+            True,
+        )
 
-    def _segment_rows(self, battle_crop: Any) -> List[Tuple[Any, int, int, int]]:
-        """Slice image into rows of height self.row_height."""
-        segmented = []
-        try:
-            if hasattr(battle_crop, "shape"):
-                h, w = battle_crop.shape[:2]
-                num_rows = min(self.max_rows, h // self.row_height)
-                for i in range(num_rows):
-                    y_start = i * self.row_height
-                    y_end = y_start + self.row_height
-                    row = battle_crop[y_start:y_end, :]
-                    segmented.append((row, y_start, w, self.row_height))
-            elif isinstance(battle_crop, (list, tuple)):
-                h = len(battle_crop)
-                if h == 0:
-                    return []
-                w = len(battle_crop[0]) if h > 0 else 0
-                if w == 0:
-                    return []
-                num_rows = min(self.max_rows, h // self.row_height)
-                for i in range(num_rows):
-                    y_start = i * self.row_height
-                    y_end = y_start + self.row_height
-                    row = battle_crop[y_start:y_end]
-                    segmented.append((row, y_start, w, self.row_height))
-        except Exception:
-            return []
+    # -- row reading -----------------------------------------------------
+    def _read_row(self, crop, row_pixels, idx, y0, width, height):
+        reasons: List[str] = []
+        is_targeted = self._detect_target_lock(row_pixels)
+        bar_percent = self._detect_mini_hp(row_pixels)
 
-        return segmented
+        if not self.ocr_reader.available:
+            reasons.append(self.ocr_reader.unavailable_reason or "ocr_unavailable")
+            return (
+                BattleEntityResult(
+                    index=idx,
+                    name="Unknown entity",
+                    hp_percent=bar_percent,
+                    is_targeted=is_targeted,
+                    bounds=(0, y0, width, height),
+                    entity_type=EntityType.UNKNOWN,
+                    classification_confidence=0.0,
+                ),
+                reasons,
+            )
 
-    def _is_entity_row(self, row_crop: Any) -> bool:
-        """Check if row contains entity data (non-empty / non-uniform background)."""
-        # We check variance or presence of colored pixels (HP bar, icon, or target frame)
-        try:
-            if hasattr(row_crop, "shape"):
-                h, w = row_crop.shape[:2]
-                for r in range(h):
-                    for c in range(w):
-                        px = row_crop[r, c]
-                        r_val, g_val, b_val = int(px[0]), int(px[1]), int(px[2])
-                        if self._is_non_background(r_val, g_val, b_val):
-                            return True
-            elif isinstance(row_crop, (list, tuple)):
-                h = len(row_crop)
-                w = len(row_crop[0]) if h > 0 else 0
-                for r in range(h):
-                    for c in range(w):
-                        px = row_crop[r][c]
-                        r_val, g_val, b_val = int(px[0]), int(px[1]), int(px[2])
-                        if self._is_non_background(r_val, g_val, b_val):
-                            return True
-        except Exception:
+        reading = self.ocr_reader.read(_slice(crop, y0, y0 + height), psm=6)
+        if not reading.available:
+            reasons.append(reading.reason or "ocr_unavailable")
+            parsed = ParsedBattleRow(None, None, None, None, None)
+        else:
+            parsed = parse_battle_row_text(reading.text)
+            if reading.reason:
+                reasons.append(reading.reason)
+            if not reading.text.strip():
+                reasons.append("battle_ocr_empty")
+            elif (
+                reading.confidence is not None
+                and reading.confidence < self.min_ocr_confidence
+            ):
+                reasons.append("battle_ocr_low_confidence")
+
+        entity_type, confidence = self._classify(parsed)
+        if entity_type is EntityType.UNKNOWN:
+            reasons.append("unclassified_battle_entity")
+        elif confidence < self.min_classification_confidence:
+            reasons.append("low_classification_confidence")
+
+        hp_current, hp_max, hp_percent = parsed.hp_current, parsed.hp_max, bar_percent
+        if hp_current is not None and hp_max:
+            text_percent = 100.0 * hp_current / hp_max
+            # Bar/text contradiction: trust neither for death.  Keep the
+            # bar percentage, drop the numbers, degrade the reading.
+            if abs(text_percent - bar_percent) > 25.0 and not (
+                hp_current == 0 and bar_percent == 0.0
+            ):
+                reasons.append("battle_hp_text_bar_mismatch")
+                hp_current = hp_max = None
+            else:
+                hp_percent = round(text_percent, 2)
+
+        return (
+            BattleEntityResult(
+                index=idx,
+                name=parsed.name or "Unknown entity",
+                hp_percent=hp_percent,
+                is_targeted=is_targeted,
+                bounds=(0, y0, width, height),
+                entity_type=entity_type,
+                level=parsed.level,
+                vocation=parsed.vocation,
+                hp_current=hp_current,
+                hp_max=hp_max,
+                classification_confidence=confidence,
+                ocr_confidence=reading.confidence,
+                raw_text=reading.text,
+            ),
+            reasons,
+        )
+
+    def _classify(self, parsed: ParsedBattleRow) -> Tuple[EntityType, float]:
+        name_key = _normalize(parsed.name)
+        vocation_ok = bool(parsed.vocation) and parsed.vocation in self.vocations
+        if parsed.level is not None and vocation_ok:
+            return EntityType.PLAYER, 0.95
+        if vocation_ok:
+            return EntityType.PLAYER, 0.85
+        if parsed.level is not None and parsed.vocation:
+            # Level + bracketed token we do not know: probably a player
+            # vocation we have not configured, but not certain.
+            return EntityType.PLAYER, 0.65
+        if parsed.level is not None:
+            return EntityType.PLAYER, 0.70
+        if not name_key:
+            return EntityType.UNKNOWN, 0.0
+        if parsed.summon_marker or name_key in self.known_summons:
+            return EntityType.SUMMON, 0.85
+        if name_key in self.known_npcs:
+            return EntityType.NPC, 0.90
+        if name_key in self.known_creatures or any(
+            name_key.startswith(known + " ") for known in self.known_creatures
+        ):
+            return EntityType.MONSTER, 0.90
+        return EntityType.UNKNOWN, 0.35
+
+    @staticmethod
+    def _assign_stable_ids(
+        entities: List[BattleEntityResult],
+    ) -> List[BattleEntityResult]:
+        from dataclasses import replace
+
+        counts: Dict[str, int] = {}
+        result = []
+        for entity in entities:
+            if entity.name and entity.name != "Unknown entity":
+                base = f"{entity.entity_type.value.lower()}:{_slug(entity.name)}"
+            else:
+                base = f"battle_row_{entity.index}"
+            counts[base] = counts.get(base, 0) + 1
+            # Identical creatures are indistinguishable in the list;
+            # occurrence suffix keeps ids unique within the tick and
+            # stable while count/order hold (documented limitation).
+            stable = base if counts[base] == 1 else f"{base}#{counts[base]}"
+            result.append(replace(entity, stable_id=stable))
+        return result
+
+    def _confirm_panel(self, crop, pixels, header_h: int) -> bool:
+        """Confirm the crop really is the battle panel (for empty=OK)."""
+        if not self.ocr_reader.available:
             return False
+        probe_h = header_h if header_h > 0 else min(56, len(pixels))
+        reading = self.ocr_reader.read(_slice(crop, 0, probe_h), psm=6)
+        if not reading.available:
+            return False
+        text = _normalize(reading.text)
+        return any(word in text.split() for word in _PANEL_WORDS)
 
+    # -- segmentation ----------------------------------------------------
+    def _segment_rows(self, pixels, header_h: int) -> List[Tuple[int, int]]:
+        height = len(pixels)
+        body = pixels[header_h:]
+        separators = self._separator_rows(body)
+        spans: List[Tuple[int, int]] = []
+        if separators:
+            starts = [0] + [s + 1 for s in separators]
+            ends = separators + [len(body)]
+            for start, end in zip(starts, ends):
+                if end - start >= max(12, self.row_height // 3):
+                    spans.append((header_h + start, header_h + end))
+            if spans:
+                return spans[: self.max_rows]
+        y = header_h
+        while y + self.row_height <= height and len(spans) < self.max_rows:
+            spans.append((y, y + self.row_height))
+            y += self.row_height
+        return spans
+
+    @staticmethod
+    def _separator_rows(body) -> List[int]:
+        """Horizontal rule lines spanning most of the panel width."""
+        if not body or not body[0]:
+            return []
+        width = len(body[0])
+        separators = []
+        for y, row in enumerate(body):
+            # A separator is a near-uniform line clearly lighter or
+            # darker than the dark panel, across >=80% of the width.
+            sample = row[::2]
+            light = sum(1 for px in sample if min(px) > 70)
+            if sample and light / len(sample) >= 0.8:
+                if not separators or y - separators[-1] > 2:
+                    separators.append(y)
+        # Only trust separators that yield plausible card heights.
+        if len(separators) < 1:
+            return []
+        gaps = [b - a for a, b in zip([0] + separators, separators + [len(body)])]
+        if max(gaps) > 220:
+            return []
+        return separators
+
+    # -- visual helpers ----------------------------------------------------
+    @staticmethod
+    def _is_entity_row(row_pixels) -> bool:
+        for row in row_pixels:
+            for px in row:
+                if px[0] > 50 or px[1] > 50 or px[2] > 50:
+                    return True
         return False
 
     @staticmethod
-    def _is_non_background(r: int, g: int, b: int) -> bool:
-        """Heuristic to detect non-background pixels (icons, HP bar colors, target borders)."""
-        # Background is usually dark neutral e.g. < 40
-        if r > 50 or g > 50 or b > 50:
-            return True
-        return False
-
-    def _detect_target_lock(self, row_crop: Any) -> bool:
-        """Detect red target box framing on row perimeter."""
-        # Red border target indicator: R > 180, G < 50, B < 50
-        try:
-            if hasattr(row_crop, "shape"):
-                h, w = row_crop.shape[:2]
-                # Check outer borders
-                red_count = 0
-                for c in range(w):
-                    for r in (0, h - 1):
-                        px = row_crop[r, c]
-                        if int(px[0]) > 180 and int(px[1]) < 50 and int(px[2]) < 50:
-                            red_count += 1
-                return red_count >= 4
-            elif isinstance(row_crop, (list, tuple)):
-                h = len(row_crop)
-                w = len(row_crop[0]) if h > 0 else 0
-                red_count = 0
-                for c in range(w):
-                    for r in (0, h - 1):
-                        px = row_crop[r][c]
-                        if int(px[0]) > 180 and int(px[1]) < 50 and int(px[2]) < 50:
-                            red_count += 1
-                return red_count >= 4
-        except Exception:
+    def _detect_target_lock(row_pixels) -> bool:
+        if not row_pixels:
             return False
-        return False
+        red = 0
+        for row in (row_pixels[0], row_pixels[-1]):
+            for px in row:
+                if px[0] > 180 and px[1] < 50 and px[2] < 50:
+                    red += 1
+        return red >= 4
 
-    def _detect_mini_hp(self, row_crop: Any) -> float:
-        """Extract HP percentage from mini HP bar within the entity row."""
-        # Find horizontal bounds of the HP bar by searching for HP pixels (excluding top/bottom border rows)
-        try:
-            hp_pixels_per_col = []
-            if hasattr(row_crop, "shape"):
-                h, w = row_crop.shape[:2]
-                r_start = 1 if h > 2 else 0
-                r_end = h - 1 if h > 2 else h
-                for c in range(1, max(1, w - 1)):
-                    col_has_hp = False
-                    for r in range(r_start, r_end):
-                        px = row_crop[r, c]
-                        if HealthDetector._is_hp_pixel(int(px[0]), int(px[1]), int(px[2])):
-                            col_has_hp = True
-                            break
-                    hp_pixels_per_col.append(col_has_hp)
-            elif isinstance(row_crop, (list, tuple)):
-                h = len(row_crop)
-                w = len(row_crop[0]) if h > 0 else 0
-                r_start = 1 if h > 2 else 0
-                r_end = h - 1 if h > 2 else h
-                for c in range(1, max(1, w - 1)):
-                    col_has_hp = False
-                    for r in range(r_start, r_end):
-                        px = row_crop[r][c]
-                        if HealthDetector._is_hp_pixel(int(px[0]), int(px[1]), int(px[2])):
-                            col_has_hp = True
-                            break
-                    hp_pixels_per_col.append(col_has_hp)
-            else:
-                return 0.0
-
-            # Count total active HP columns
-            active_cols = sum(1 for has_hp in hp_pixels_per_col if has_hp)
-            if active_cols == 0:
-                return 0.0
-
-            first_active_col = None
-            last_active_col = None
-            for c_idx, has_hp in enumerate(hp_pixels_per_col, start=1):
-                if has_hp:
-                    if first_active_col is None:
-                        first_active_col = c_idx
-                    last_active_col = c_idx
-
-            if first_active_col is None or last_active_col is None:
-                return 0.0
-
-            bar_track_end = last_active_col
-            r_start = 1 if h > 2 else 0
-            r_end = h - 1 if h > 2 else h
-
-            # Check for bar background pixels [40, 40, 40]
-            if hasattr(row_crop, "shape"):
-                h, w = row_crop.shape[:2]
-                for c in range(last_active_col + 1, w):
-                    has_track = any(
-                        35 <= int(row_crop[r, c][0]) <= 45 and 35 <= int(row_crop[r, c][1]) <= 45
-                        for r in range(r_start, r_end)
-                    )
-                    if has_track:
-                        bar_track_end = c
-                    else:
-                        break
-            elif isinstance(row_crop, (list, tuple)):
-                h = len(row_crop)
-                w = len(row_crop[0]) if h > 0 else 0
-                for c in range(last_active_col + 1, w):
-                    has_track = any(
-                        35 <= int(row_crop[r][c][0]) <= 45 and 35 <= int(row_crop[r][c][1]) <= 45
-                        for r in range(r_start, r_end)
-                    )
-                    if has_track:
-                        bar_track_end = c
-                    else:
-                        break
-
-            total_bar_width = (bar_track_end - first_active_col + 1)
-            if total_bar_width <= 0:
-                return 0.0
-
-            return round((active_cols / total_bar_width) * 100.0, 2)
-        except Exception:
+    @staticmethod
+    def _detect_mini_hp(row_pixels) -> float:
+        if not row_pixels or not row_pixels[0]:
             return 0.0
+        height, width = len(row_pixels), len(row_pixels[0])
+        r_start = 1 if height > 2 else 0
+        r_end = height - 1 if height > 2 else height
+        hp_cols: List[bool] = []
+        for c in range(1, max(1, width - 1)):
+            hp_cols.append(
+                any(
+                    HealthDetector._is_hp_pixel(*row_pixels[r][c])
+                    for r in range(r_start, r_end)
+                )
+            )
+        active = [i + 1 for i, has in enumerate(hp_cols) if has]
+        if not active:
+            return 0.0
+        first, last = active[0], active[-1]
+        track_end = last
+        for c in range(last + 1, width):
+            has_track = any(
+                35 <= row_pixels[r][c][0] <= 45
+                and 35 <= row_pixels[r][c][1] <= 45
+                for r in range(r_start, r_end)
+            )
+            if has_track:
+                track_end = c
+            else:
+                break
+        total = track_end - first + 1
+        if total <= 0:
+            return 0.0
+        return round((len(active) / total) * 100.0, 2)
+
+
+def _to_pixels(crop: Any) -> List[List[Tuple[int, int, int]]]:
+    """Normalise numpy/list/PIL crops to rows of RGB tuples."""
+    if crop is None:
+        return []
+    try:
+        if hasattr(crop, "convert") and hasattr(crop, "size"):  # PIL
+            rgb = crop.convert("RGB")
+            width, height = rgb.size
+            raw = rgb.tobytes()
+            return [
+                [
+                    tuple(raw[(y * width + x) * 3:(y * width + x) * 3 + 3])
+                    for x in range(width)
+                ]
+                for y in range(height)
+            ]
+        if hasattr(crop, "shape"):
+            return [
+                [tuple(int(v) for v in px[:3]) for px in row] for row in crop
+            ]
+        if isinstance(crop, (list, tuple)):
+            return [
+                [tuple(int(v) for v in px[:3]) for px in row] for row in crop
+            ]
+    except Exception:
+        return []
+    return []
+
+
+def _slice(crop: Any, y0: int, y1: int) -> Any:
+    """Slice rows from numpy/list/PIL crops for OCR."""
+    try:
+        if hasattr(crop, "crop") and hasattr(crop, "size"):
+            return crop.crop((0, y0, crop.size[0], y1))
+        if hasattr(crop, "shape"):
+            return crop[y0:y1, :]
+        if isinstance(crop, (list, tuple)):
+            return list(crop[y0:y1])
+    except Exception:
+        return crop
+    return crop

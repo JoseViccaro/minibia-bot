@@ -233,6 +233,11 @@ class Entity:
     # level + vocation for players); None until OCR/classification lands.
     level: Optional[int] = None
     vocation: Optional[str] = None
+    # Battle-list OCR metadata; None/0 when unread or unclassified.
+    hp_current: Optional[int] = None
+    hp_max: Optional[int] = None
+    classification_confidence: float = 0.0
+    is_targeted: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize entity to dictionary."""
@@ -246,6 +251,10 @@ class Entity:
             "distance_to_player": self.distance_to_player,
             "level": self.level,
             "vocation": self.vocation,
+            "hp_current": self.hp_current,
+            "hp_max": self.hp_max,
+            "classification_confidence": self.classification_confidence,
+            "is_targeted": self.is_targeted,
         }
 
 
@@ -395,6 +404,8 @@ class PerceptionQuality:
       by unknown position alone.
     - ``inventory`` is non-critical for now: no actuation consumes it yet,
       but its failure is still surfaced instead of defaulted silently.
+    - ``chat`` is non-critical: unreadable chat blocks no actuation, it
+      only means chat alerts cannot fire on that tick.
     """
 
     capture: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
@@ -403,6 +414,7 @@ class PerceptionQuality:
     tiles: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
     inventory: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
     position: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
+    chat: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
 
     CRITICAL_SUBSYSTEMS: Tuple[str, ...] = ("capture", "vitals", "battle", "tiles")
     SUBSYSTEMS: Tuple[str, ...] = (
@@ -412,6 +424,7 @@ class PerceptionQuality:
         "tiles",
         "inventory",
         "position",
+        "chat",
     )
 
     def get(self, subsystem: str) -> SubsystemQuality:

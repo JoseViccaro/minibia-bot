@@ -20,7 +20,12 @@ from core.models import (
 )
 from mapping.world_model import WorldModel
 from perception.base import PerceptionSource, PerceptionTick
-from perception.battle_detector import BattleDetector, BattleEntityResult
+from perception.battle_detector import (
+    BattleDetectionResult,
+    BattleDetector,
+    BattleEntityResult,
+)
+from perception.chat_detector import ChatDetectionResult, ChatDetector
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsResult
 from perception.inventory_detector import (
@@ -51,6 +56,7 @@ class LivePerceptionSource(PerceptionSource):
         player_detector: Optional[PlayerDetector] = None,
         vitals_detector: Optional[HealthDetector] = None,
         battle_detector: Optional[BattleDetector] = None,
+        chat_detector: Optional[ChatDetector] = None,
         inventory_detector: Optional[InventoryDetector] = None,
         tile_detector: Optional[TileDetector] = None,
         terrain_classifier: Optional[TerrainClassifier] = None,
@@ -68,6 +74,7 @@ class LivePerceptionSource(PerceptionSource):
         self.player_detector = player_detector or PlayerDetector()
         self.vitals_detector = vitals_detector or HealthDetector()
         self.battle_detector = battle_detector or BattleDetector()
+        self.chat_detector = chat_detector or ChatDetector()
         self.inventory_detector = inventory_detector or InventoryDetector()
         self.tile_detector = tile_detector or TileDetector()
         self.terrain_classifier = terrain_classifier or TerrainClassifier()
@@ -194,6 +201,9 @@ class LivePerceptionSource(PerceptionSource):
         player_res = self._detect_player(rois.get("viewport"))
         vitals_res, vitals_quality = self._detect_vitals(rois.get("vitals"))
         battle_entities_res, battle_quality = self._detect_battle(rois.get("battle_list"))
+        chat_res, chat_quality = self._detect_chat(
+            rois.get("chat"), timestamp=timestamp
+        )
 
         # Inventory is an explicit error contract: failures propagate unwrapped
         # BEFORE PlayerState exists, so no defaulted/stale inventory is emitted.
@@ -237,9 +247,12 @@ class LivePerceptionSource(PerceptionSource):
         )
 
         visible_tiles, tiles_quality = self._decode_tiles(rois.get("viewport"))
+        # DEGRADED battle (e.g. rows read, classification unknown) is
+        # surfaced for telemetry/alerts; actuation still blocks via
+        # the critical-subsystem policy.  FAILED/UNKNOWN stays empty.
         battle_list = (
             self._convert_battle_entities(battle_entities_res)
-            if battle_quality.is_reliable
+            if battle_quality.status.value in ("OK", "DEGRADED")
             else []
         )
 
@@ -253,6 +266,7 @@ class LivePerceptionSource(PerceptionSource):
             # position blocks movement while heal/attack may still use
             # their own reliable inputs.
             position=self.position_tracker.quality(),
+            chat=chat_quality,
         )
         if quality.critical_failures:
             logger.warning(
@@ -267,6 +281,7 @@ class LivePerceptionSource(PerceptionSource):
                 visible_tiles=visible_tiles,
                 visible_entities=battle_list,
                 battle_list=battle_list,
+                chat_messages=list(chat_res.messages),
                 mode=self.mode,
                 perception_quality=quality,
             ),
@@ -321,24 +336,51 @@ class LivePerceptionSource(PerceptionSource):
     def _detect_battle(
         self, battle_roi: Any
     ) -> Tuple[List[BattleEntityResult], SubsystemQuality]:
-        """Extract battle entities; failure is FAILED, not 'no enemies'."""
+        """Extract battle entities; failure is FAILED, not 'no enemies'.
+
+        OCR/classification problems surface as DEGRADED (rows known,
+        identity/class unknown) or UNKNOWN (panel unconfirmed), never
+        as invented monsters or a false empty list.
+        """
         if battle_roi is None:
             return [], SubsystemQuality.failed("missing_battle_roi")
         if not self._roi_has_minimum_size(battle_roi, min_height=20):
             return [], SubsystemQuality.failed("invalid_battle_roi")
         try:
-            return self.battle_detector.detect_entities(battle_roi), SubsystemQuality.ok(
-                confidence=None
-            )
+            result = self.battle_detector.detect(battle_roi)
+            if isinstance(result, BattleDetectionResult):
+                return result.entities, result.quality
+            # Tolerate simple test doubles returning bare entities.
+            return list(result), SubsystemQuality.ok(confidence=None)
         except Exception as exc:
             logger.warning("Battle list detection failed: %s", exc)
             return [], SubsystemQuality.failed(
                 f"battle_detector_error:{type(exc).__name__}"
             )
 
+    def _detect_chat(
+        self, chat_roi: Any, *, timestamp: float
+    ) -> Tuple[ChatDetectionResult, SubsystemQuality]:
+        """Extract chat messages; unreadable chat never blocks actuation."""
+        empty = ChatDetectionResult()
+        if chat_roi is None:
+            return empty, SubsystemQuality.unknown("missing_chat_roi")
+        if not self._roi_has_minimum_size(chat_roi, min_height=20, min_width=40):
+            return empty, SubsystemQuality.failed("invalid_chat_roi")
+        try:
+            result = self.chat_detector.detect(chat_roi, timestamp=timestamp)
+            return result, result.quality
+        except Exception as exc:
+            logger.warning("Chat detection failed: %s", exc)
+            return empty, SubsystemQuality.failed(
+                f"chat_detector_error:{type(exc).__name__}"
+            )
+
     @staticmethod
     def _roi_has_minimum_size(roi: Any, min_height: int = 1, min_width: int = 1) -> bool:
         try:
+            if hasattr(roi, "size") and hasattr(roi, "convert"):  # PIL
+                return roi.size[1] >= min_height and roi.size[0] >= min_width
             if hasattr(roi, "shape"):
                 return roi.shape[0] >= min_height and roi.shape[1] >= min_width
             if isinstance(roi, (list, tuple)):
@@ -353,7 +395,7 @@ class LivePerceptionSource(PerceptionSource):
         for res in results:
             entities.append(
                 Entity(
-                    id=f"battle_{res.index}",
+                    id=res.stable_id or f"battle_row_{res.index}",
                     name=res.name,
                     # Battle-list entries carry no coordinates: unknown
                     # stays explicit instead of faking the player's tile.
@@ -364,6 +406,10 @@ class LivePerceptionSource(PerceptionSource):
                     distance_to_player=None,
                     level=res.level,
                     vocation=res.vocation,
+                    hp_current=res.hp_current,
+                    hp_max=res.hp_max,
+                    classification_confidence=res.classification_confidence,
+                    is_targeted=res.is_targeted,
                 )
             )
         return entities
@@ -460,5 +506,6 @@ class LivePerceptionSource(PerceptionSource):
                 tiles=failed,
                 inventory=failed,
                 position=self.position_tracker.quality(),
+                chat=failed,
             ),
         )

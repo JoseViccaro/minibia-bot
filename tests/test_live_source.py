@@ -6,7 +6,11 @@ from unittest.mock import MagicMock, patch
 
 from core.models import BotMode, Direction, EntityType, GameState, Position, TileType
 from mapping.world_model import WorldModel
-from perception.battle_detector import BattleDetector, BattleEntityResult
+from perception.battle_detector import (
+    BattleDetectionResult,
+    BattleDetector,
+    BattleEntityResult,
+)
 from perception.debug_viewer import DebugViewer
 from perception.health_detector import HealthDetector, VitalsResult
 from perception.inventory_detector import (
@@ -97,10 +101,10 @@ class TestLivePerceptionSource(unittest.TestCase):
                  is_critical=False,
                  confidence=0.95,
              )), \
-             patch.object(self.source.battle_detector, "detect_entities", return_value=[
-                 BattleEntityResult(index=0, name="Rotworm", hp_percent=40.0, is_targeted=True, bounds=(0, 0, 150, 20)),
-                 BattleEntityResult(index=1, name="Rat", hp_percent=100.0, is_targeted=False, bounds=(0, 20, 150, 20)),
-             ]):
+             patch.object(self.source.battle_detector, "detect", return_value=BattleDetectionResult(entities=[
+                 BattleEntityResult(index=0, name="Rotworm", hp_percent=40.0, is_targeted=True, bounds=(0, 0, 150, 20), entity_type=EntityType.MONSTER, classification_confidence=0.9, stable_id="monster:rotworm"),
+                 BattleEntityResult(index=1, name="Rat", hp_percent=100.0, is_targeted=False, bounds=(0, 20, 150, 20), entity_type=EntityType.MONSTER, classification_confidence=0.9, stable_id="monster:rat"),
+             ])):
 
             state = self.source.capture_frame()
 

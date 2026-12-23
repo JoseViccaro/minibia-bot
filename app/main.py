@@ -86,7 +86,10 @@ class MiniBiaAgent:
                     # not as a synthetic mock frame.
                     fallback_to_mock=False,
                 )
-                segmenter = ROISegmenter(bounds=win_info.bounds)
+                segmenter = ROISegmenter(
+                    custom_rois=self.config.roi_definitions,
+                    bounds=win_info.bounds,
+                )
                 debug_viewer = DebugViewer()
                 self.perception = LivePerceptionSource(
                     capture=capture,
@@ -94,6 +97,8 @@ class MiniBiaAgent:
                     debug_viewer=debug_viewer,
                     mode=self.config.bot_mode,
                     world_model=self.world_model,
+                    battle_detector=self.config.make_battle_detector(),
+                    chat_detector=self.config.make_chat_detector(),
                     min_vitals_confidence=self.config.perception_confidence_threshold,
                     initial_position=self.config.initial_position,
                 )

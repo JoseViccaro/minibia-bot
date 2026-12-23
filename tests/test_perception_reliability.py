@@ -24,7 +24,7 @@ from core.models import (
 )
 from mapping.route_models import Route, Waypoint, WaypointAction
 from mapping.world_model import WorldModel
-from perception.battle_detector import BattleEntityResult
+from perception.battle_detector import BattleDetectionResult, BattleEntityResult
 from perception.health_detector import VitalsResult
 from perception.inventory_detector import InventoryResult
 from perception.live_source import LivePerceptionSource
@@ -109,8 +109,11 @@ class LiveSourceHarness(unittest.TestCase):
                 ),
             ),
             patch.object(
-                self.source.battle_detector, "detect_entities",
-                detector_patches.get("battle", MagicMock(return_value=[])),
+                self.source.battle_detector, "detect",
+                detector_patches.get(
+                    "battle",
+                    MagicMock(return_value=BattleDetectionResult(entities=[])),
+                ),
             ),
         ]
         for item in patches:
@@ -143,7 +146,7 @@ class TestLiveSourceFailures(LiveSourceHarness):
         self.assertEqual(failed.battle_list, [])
         self.assertEqual(failed.perception_quality.battle.status, PerceptionStatus.FAILED)
 
-        empty = self.run_capture(battle=MagicMock(return_value=[]))
+        empty = self.run_capture(battle=MagicMock(return_value=BattleDetectionResult(entities=[])))
         self.assertEqual(empty.battle_list, [])
         self.assertTrue(empty.perception_quality.battle.is_reliable)
 

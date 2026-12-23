@@ -209,12 +209,12 @@ and keeps vitals ahead of everything else:
 - **Telemetry**: dashboard packets carry `alerts` (present players,
   recent alerts, pause/stop flags) and `vitals` (current decision).
 
-Perception still has to feed these inputs from the real client: the
-battle detector does not yet classify player vs monster/NPC/summon or
-read names/level/vocation, and there is no visual chat OCR yet
-(`parse_chat_line` handles the observed `HH:MM Name [level]: text`
-format once lines are extracted). Until then alerts/vitals logic is
-fully tested but live player/chat alerts cannot fire.
+Perception feeds these inputs from the battle list and chat (see
+"Battle-list and chat perception" below): names, level/vocation and
+HP are read with optional OCR and classified with explicit
+confidence, and chat lines are parsed from the observed
+`HH:MM Name [level]: text` format. Without OCR installed, names and
+chat stay unknown and no player/chat alert fires on a guess.
 
 ## Persistent targeting and unreachable creatures
 
@@ -251,10 +251,12 @@ with a per-target state machine (`ACQUIRED` → `ATTACKING`/`APPROACHING`
 - **Telemetry**: dashboard packets carry `targeting` (active target
   and state, queue, unreachable with reason/expiry, recent events).
 
-Known perception gap: battle-list entity ids are currently row
-indices (`battle_<n>`), which are not stable identities across
-ticks; persistent targeting is only as reliable as entity identity
-until the detector reads names or tracks rows across frames.
+Battle-list entity ids are derived from class+name when OCR reads a
+name (`monster:rotworm`, `player:mariuniu`), so identity survives row
+reordering. Identical creatures get an occurrence suffix
+(`monster:rat#2`); they remain indistinguishable if their order or
+count changes. Without OCR, ids fall back to unstable row indices
+and battle quality is DEGRADED, which blocks actuation.
 
 ## Cave route and stuck recovery
 
@@ -298,6 +300,42 @@ model has actually seen; unexplored tiles block A* by design, so a
 route through unmapped terrain will escalate to skip/stop rather than
 guess. Thresholds need tuning against real client frame sequences.
 
+## Battle-list and chat perception
+
+`perception/battle_detector.py` segments the configured battle ROI
+into cards (fixed row height, or separator lines when present),
+reads HP bar/target lock visually, and OCRs each card for name,
+`level [vocation]` and `current / max` HP. Classification is
+rule-based with confidence: level/vocation means PLAYER, configured
+creature/NPC/summon names (`KNOWN_CREATURE_NAMES` etc.) mean
+MONSTER/NPC/SUMMON, anything else is UNKNOWN. HP text that
+contradicts the HP bar is discarded instead of confirming a death.
+
+`perception/chat_detector.py` OCRs the chat ROI, confirms the panel
+from its channel tabs, parses lines with `parse_chat_line`, detects
+the active tab from its highlight border and unread channels from
+red badges, and emits only newly seen lines (deduplicated across
+ticks). Chat quality is a non-critical subsystem: unreadable chat
+blocks no actuation, it only means chat alerts cannot fire.
+
+OCR is optional and injected (`perception/ocr.py`): it needs
+`pytesseract` (in the `perception` extra) plus the system
+`tesseract` binary. Without either, battle rows/HP are still read
+but names/classification stay UNKNOWN with DEGRADED quality (which
+blocks actuation, fail closed), an unconfirmed empty panel is
+UNKNOWN rather than "no enemies", and chat emits nothing. No test
+depends on a real OCR engine; synthetic PIL fixtures plus a fake OCR
+reader cover panels, parsers and degradation.
+
+Regions are configurable ratios. `PERCEPTION_LAYOUT=web_vertical`
+selects the preset observed on the web client at 786x1704 (battle
+panel top-right, expanded chat in the lower half); per-panel
+`BATTLE_ROI_*` / `CHAT_ROI_*` overrides win over the preset.
+**Calibrate at your real window size/DPI**, with the battle panel
+open and chat expanded as the bot will run, and validate row height,
+header height, tab order and OCR confidence against real captures
+before trusting live alerts or targeting.
+
 ## Dashboard security
 
 The dashboard API and WebSockets require an auth token; CORS is limited to
@@ -326,8 +364,6 @@ loopback origins and foreign-`Origin` control requests are rejected.
   resolution/DPI.
 - **Windows-only actuation.** Active modes need Windows input; elsewhere
   they degrade to `OBSERVE_ONLY`.
-- **One capture per tick not yet unified.** Telemetry, decision and stream
-  may capture separately within a tick.
 - **Automation risk.** This is a personal prototype. Automating gameplay
   may violate the game's rules and put an account at risk; there is no
   memory injection, binary tampering or anti-cheat circumvention, but
