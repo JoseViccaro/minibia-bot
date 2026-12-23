@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
+from core.models import EntityType
 from perception.health_detector import HealthDetector
 
 
@@ -15,6 +16,14 @@ class BattleEntityResult:
     hp_percent: float
     is_targeted: bool
     bounds: Tuple[int, int, int, int]  # (x, y, w, h)
+    # Classification/metadata: the current detector cannot read names,
+    # level/vocation or player-vs-monster from pixels, so these keep
+    # their historical defaults until OCR/classification lands. Alert
+    # logic consumes entity_type; it will start firing for players
+    # once perception can actually classify them.
+    entity_type: EntityType = EntityType.MONSTER
+    level: Optional[int] = None
+    vocation: Optional[str] = None
 
 
 class BattleDetector:

@@ -179,6 +179,43 @@ Mock perception is simulation only: enable it explicitly with
 the agent stays non-operational and logs the error instead of silently
 using synthetic data.
 
+## Cavebot alerts and vitals policy
+
+The decision layer watches for the events that must reach the operator
+and keeps vitals ahead of everything else:
+
+- **Alerts** (`decision/alerts.py`): typed events for a player
+  appearing in the battle list, a GM appearing or writing, a private
+  message, and a local-chat mention of your character. A player
+  alerts once on appearance (not every tick), repeats are suppressed
+  by `ALERT_COOLDOWN_SECONDS`, and each event type has a configurable
+  reaction (`notify_only` / `pause` / `stop`). Defaults: notify only,
+  except GM which pauses an active bot. In `OBSERVE_ONLY` alerts are
+  still reported (log + dashboard telemetry) but nothing pauses.
+  GM detection is name-based and configurable (`GM_NAME_PREFIXES`,
+  `GM_NAMES`); set `PLAYER_CHARACTER_NAME` to avoid self-alerts and
+  enable mention detection.
+- **Vitals** (`decision/vitals_policy.py`): healing at/below
+  `HEAL_HP_THRESHOLD_PERCENT` (emergency at/below
+  `EMERGENCY_HP_THRESHOLD_PERCENT`) outranks combat, recovery, route
+  following and mana burn. Mana burn (`MANA_BURN_SPELL`, default
+  `utani hur`) fires only at/above `MANA_BURN_THRESHOLD_PERCENT` mana
+  with HP at/above `MANA_BURN_MIN_HP_PERCENT`, never in combat, never
+  on unreliable vitals, and only in `CAVEBOT`/`AUTONOMOUS`
+  (`can_cast_spells` permission). In `OBSERVE_ONLY` the decision is a
+  telemetry recommendation only. On Windows, bind the spell to a
+  hotkey and configure that hotkey (e.g. `MANA_BURN_SPELL=F5`); spell
+  names are not typed into chat yet.
+- **Telemetry**: dashboard packets carry `alerts` (present players,
+  recent alerts, pause/stop flags) and `vitals` (current decision).
+
+Perception still has to feed these inputs from the real client: the
+battle detector does not yet classify player vs monster/NPC/summon or
+read names/level/vocation, and there is no visual chat OCR yet
+(`parse_chat_line` handles the observed `HH:MM Name [level]: text`
+format once lines are extracted). Until then alerts/vitals logic is
+fully tested but live player/chat alerts cannot fire.
+
 ## Dashboard security
 
 The dashboard API and WebSockets require an auth token; CORS is limited to

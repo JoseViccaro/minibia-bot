@@ -186,6 +186,8 @@ class AgentCoordinator:
                 return False
             self._pause_event.set()
             self._status = CoordinatorStatus.RUNNING
+            if hasattr(self.agent, "resume_from_alert_pause"):
+                self.agent.resume_from_alert_pause()
             logger.info("AgentCoordinator resumed.")
             return True
 
@@ -314,6 +316,21 @@ class AgentCoordinator:
             # 3. Publish Telemetry & Frames from the same tick
             self._publish_telemetry_and_frames(perception_tick)
 
+            # 3b. Apply alert reactions requested by the agent tick.
+            if getattr(self.agent, "alert_stop_requested", False) is True:
+                logger.critical("Alert STOP requested; stopping coordinator")
+                self.agent.alert_stop_requested = False
+                self._stop_event.set()
+                self._pause_event.set()
+                with self._state_lock:
+                    self._status = CoordinatorStatus.STOPPED
+                if hasattr(self.agent, "control"):
+                    self.agent.control.stop_actions()
+                break
+            if getattr(self.agent, "alert_pause_requested", False) is True:
+                logger.warning("Alert PAUSE requested; pausing coordinator")
+                self.pause()
+
             # 4. Rate-limit tick loop
             elapsed = time.time() - loop_start
             sleep_time = max(0.0, self.config.tick_interval_seconds - elapsed)
@@ -427,6 +444,13 @@ class AgentCoordinator:
             "combat": combat_data,
             "route": route_data,
             "perception": perception_data,
+            "alerts": self._agent_telemetry(
+                "alert_telemetry",
+                {"enabled": False, "present_players": [], "recent_alerts": []},
+            ),
+            "vitals": self._agent_telemetry(
+                "vitals_telemetry", {"action": "none", "executable": False}
+            ),
             "fps": round(self._fps, 1),
             "metrics": {
                 "tick_rate_fps": round(self._fps, 1),
@@ -457,6 +481,17 @@ class AgentCoordinator:
                     listener(frame_bytes)
                 except Exception as e:
                     logger.debug(f"Frame listener callback failed: {e}")
+
+    def _agent_telemetry(self, method: str, default: Dict[str, Any]) -> Dict[str, Any]:
+        fn = getattr(self.agent, method, None)
+        if callable(fn):
+            try:
+                data = fn()
+            except Exception:
+                return default
+            if isinstance(data, dict):
+                return data
+        return default
 
     def _generate_debug_frame_jpeg(self, raw_frame: Any = None) -> Optional[bytes]:
         """JPEG from the tick's already-captured frame (never recapture)."""

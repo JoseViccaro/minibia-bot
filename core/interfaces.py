@@ -86,6 +86,10 @@ class GameInterfaceProtocol(Protocol):
         """Send heal action."""
         ...
 
+    def cast_spell(self, spell: str) -> bool:
+        """Send a non-healing spell action (e.g. mana burn)."""
+        ...
+
     def stop_actions(self) -> None:
         """Halt all active actions."""
         ...
