@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.models import (
     BotMode,
@@ -88,6 +88,9 @@ class LivePerceptionSource(PerceptionSource):
         )
         self._placeholder_pos = Position(100, 100, 7)
         self._last_direction = Direction.SOUTH
+        # Last rendered warning per key, so a failure repeating every
+        # tick (10/s) logs once instead of burying the good ticks.
+        self._last_warning_by_key: Dict[str, str] = {}
 
         if self.world_model and self.map_recorder:
             self.world_model.register_tile_listener(self.map_recorder.record_tiles)
@@ -146,12 +149,12 @@ class LivePerceptionSource(PerceptionSource):
             raw_frame = self.capture.capture_frame()
         except Exception as exc:
             capture_error = f"capture_error:{type(exc).__name__}"
-            logger.error("Screen capture failed: %s", exc)
+            self._warn_deduped("capture_error", "Screen capture failed: %s", exc, level=logging.ERROR)
 
         validation = self.capture.validate_frame(raw_frame)
         if not validation.is_valid:
             reason = capture_error or f"invalid_frame:{validation.reason or 'unknown'}"
-            logger.warning("Captured frame invalid: %s", reason)
+            self._warn_deduped("invalid_frame", "Captured frame invalid: %s", reason)
             if self.debug_viewer and raw_frame is not None:
                 try:
                     self.debug_viewer.save_snapshot(
@@ -173,7 +176,7 @@ class LivePerceptionSource(PerceptionSource):
         try:
             rois = self.segmenter.segment(raw_frame)
         except Exception as exc:
-            logger.error("ROI segmentation failed: %s", exc)
+            self._warn_deduped("segmentation_error", "ROI segmentation failed: %s", exc, level=logging.ERROR)
             return PerceptionTick(
                 game_state=self._build_unavailable_gamestate(
                     timestamp, f"segmentation_error:{type(exc).__name__}"
@@ -259,10 +262,32 @@ class LivePerceptionSource(PerceptionSource):
             chat=chat_quality,
         )
         if quality.critical_failures:
-            logger.warning(
-                "Perception not reliable for actuation: %s",
-                quality.describe_failures(),
+            # Transition-only: key on the unreliable set (name+status,
+            # ignoring volatile reasons) so identical degraded ticks
+            # at 10 Hz log once. Foreground loss (dashboard in front
+            # of the full-screen capture) is named as such.
+            dedupe_key = ",".join(
+                f"{name}={quality.get(name).status.value}"
+                for name in quality.unreliable_subsystems
             )
+            if quality.looks_like_game_not_foreground:
+                self._warn_deduped(
+                    "critical_failures",
+                    "Game not in foreground (panels unreadable: %s); "
+                    "perception not reliable for actuation",
+                    quality.describe_failures(),
+                    dedupe_text="foreground:" + dedupe_key,
+                )
+            else:
+                self._warn_deduped(
+                    "critical_failures",
+                    "Perception not reliable for actuation: %s",
+                    quality.describe_failures(),
+                    dedupe_text=dedupe_key,
+                )
+        else:
+            # Cleared: a later recurrence is news again.
+            self._last_warning_by_key.pop("critical_failures", None)
 
         return PerceptionTick(
             game_state=GameState(
@@ -300,7 +325,7 @@ class LivePerceptionSource(PerceptionSource):
         try:
             result = self.vitals_detector.detect(vitals_roi)
         except Exception as exc:
-            logger.warning("Vitals detection failed: %s", exc)
+            self._warn_deduped("vitals_detector", "Vitals detection failed: %s", exc)
             return None, SubsystemQuality.failed(
                 f"vitals_detector_error:{type(exc).__name__}"
             )
@@ -328,10 +353,34 @@ class LivePerceptionSource(PerceptionSource):
                 confidence=None
             )
         except Exception as exc:
-            logger.warning("Inventory detection failed: %s", exc)
+            self._warn_deduped("inventory_detector", "Inventory detection failed: %s", exc)
             return None, SubsystemQuality.failed(
                 f"inventory_detector_error:{type(exc).__name__}"
             )
+
+    def _warn_deduped(
+        self, key: str, message: str, *args: Any,
+        dedupe_text: Optional[str] = None, level: int = logging.WARNING,
+    ) -> None:
+        """Log a warning once until it changes.
+
+        Detector/capture failures repeat identically every tick while
+        the condition lasts; only the first (and any change) is news.
+        ``dedupe_text`` overrides the rendered message for comparison
+        when the message contains volatile details (e.g. a dropped
+        tile count) that are not themselves news.
+        """
+        if dedupe_text is not None:
+            rendered = dedupe_text
+        else:
+            try:
+                rendered = message % args if args else message
+            except Exception:
+                rendered = message
+        if self._last_warning_by_key.get(key) == rendered:
+            return
+        self._last_warning_by_key[key] = rendered
+        logger.log(level, message, *args)
 
     def _log_frame_size_once(self, frame: Any) -> None:
         """Log captured frame size when it changes (layout diagnostics).
@@ -373,7 +422,7 @@ class LivePerceptionSource(PerceptionSource):
             # Tolerate simple test doubles returning bare entities.
             return list(result), SubsystemQuality.ok(confidence=None)
         except Exception as exc:
-            logger.warning("Battle list detection failed: %s", exc)
+            self._warn_deduped("battle_detector", "Battle list detection failed: %s", exc)
             return [], SubsystemQuality.failed(
                 f"battle_detector_error:{type(exc).__name__}"
             )
@@ -391,7 +440,7 @@ class LivePerceptionSource(PerceptionSource):
             result = self.chat_detector.detect(chat_roi, timestamp=timestamp)
             return result, result.quality
         except Exception as exc:
-            logger.warning("Chat detection failed: %s", exc)
+            self._warn_deduped("chat_detector", "Chat detection failed: %s", exc)
             return empty, SubsystemQuality.failed(
                 f"chat_detector_error:{type(exc).__name__}"
             )
@@ -489,7 +538,7 @@ class LivePerceptionSource(PerceptionSource):
                 )
             return tiles, SubsystemQuality.ok(confidence=fraction)
         except Exception as exc:
-            logger.warning("Tile decoding failed: %s", exc)
+            self._warn_deduped("tile_decode", "Tile decoding failed: %s", exc)
             return [], SubsystemQuality.failed(
                 f"tile_decode_error:{type(exc).__name__}"
             )

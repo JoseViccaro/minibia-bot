@@ -448,6 +448,38 @@ class PerceptionQuality:
         return not self.critical_failures
 
     @property
+    def looks_like_game_not_foreground(self) -> bool:
+        """True when the frame was captured fine but no game panel reads.
+
+        Full-screen capture sees whatever is in front: with the
+        dashboard (or any other window) foreground, the bot literally
+        sees itself, so vitals, chat and inventory all fail at once
+        while capture itself is healthy. That combination is reported
+        as "game not in foreground" instead of generic degradation so
+        observation logs stay readable. It is a logging/counting
+        classification only: actuation stays blocked by the same
+        critical-failure policy either way.
+
+        Deliberately conservative:
+
+        - ``capture`` must be OK; a failed capture is a capture
+          problem, not a foreground problem.
+        - ``chat`` must be UNKNOWN/FAILED (panel not confirmed).
+          DEGRADED chat means the panel *was* confirmed (only the
+          active channel is unsure), so the game is visible.
+        - ``battle``/``tiles`` are not required: on a foreign window
+          they may find spurious rows/tiles, and requiring them would
+          miss real foreground loss.
+        """
+        return (
+            self.capture.is_reliable
+            and not self.vitals.is_reliable
+            and not self.inventory.is_reliable
+            and self.chat.status
+            in (PerceptionStatus.UNKNOWN, PerceptionStatus.FAILED)
+        )
+
+    @property
     def can_heal(self) -> bool:
         return self.capture.is_reliable and self.vitals.is_reliable
 

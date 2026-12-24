@@ -177,6 +177,13 @@ class AgentCoordinator:
             if hasattr(self.agent, "control"):
                 self.agent.control.stop_actions()
             logger.info("AgentCoordinator paused.")
+            # Pasteable OBSERVATION SUMMARY at the exact moment the
+            # operator pauses (often with the dashboard in front, so
+            # the last ticks may be foreground-lost; the summary
+            # counts them apart and keeps the last good readings).
+            log_summary = getattr(self.agent, "log_observation_summary", None)
+            if callable(log_summary):
+                log_summary()
             return True
 
     def resume(self) -> bool:
