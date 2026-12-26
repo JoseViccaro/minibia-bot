@@ -104,9 +104,11 @@ class TestAttackPressReason(unittest.TestCase):
         self.assertEqual(
             mgr.attack_press_reason(1012.5), "no_hp_progress_retry")
 
-    def test_battle_change_counts_as_progress(self):
-        # Another entity dying while target HP reads constant is
-        # combat progress: re-anchor, do not toggle F1.
+    def test_death_in_battle_list_presses_for_next_individual(self):
+        # A death shrinks the composition: the survivor shifts
+        # into the dead one's stable id and the client target
+        # died with it, so the active target gets its own press
+        # even though its id never changed.
         mgr = CombatManager(CombatConfig(attack_cooldown_ms=1000))
         mgr.update(
             PLAYER, [rotworm(94.1), rotworm(94.1, "#2")],
@@ -114,21 +116,36 @@ class TestAttackPressReason(unittest.TestCase):
         )
         first = mgr.active_target.id
         mgr.record_attack(1000.0, target_id=first)
-        # The other one dies at +8s; target HP still reads 94.1.
         mgr.update(
             PLAYER,
             [rotworm(94.1, "" if first == "monster:rotworm" else "#2")],
             timestamp=1008.0,
         )
         self.assertEqual(mgr.active_target.id, first)
+        self.assertEqual(mgr.attack_press_reason(1008.0), "new_target")
+
+    def test_arrival_counts_as_progress_no_press(self):
+        # A pure arrival must not toggle a working attack off:
+        # it re-anchors the retry clock instead.
+        mgr = CombatManager(CombatConfig(attack_cooldown_ms=1000))
+        mgr.update(PLAYER, [rotworm(94.1)], timestamp=1000.0)
+        mgr.record_attack(1000.0, target_id="monster:rotworm")
         mgr.update(
-            PLAYER,
-            [rotworm(94.1, "" if first == "monster:rotworm" else "#2")],
+            PLAYER, [rotworm(94.1), rotworm(100.0, "#2")],
+            timestamp=1008.0,
+        )
+        mgr.update(
+            PLAYER, [rotworm(94.1), rotworm(100.0, "#2")],
             timestamp=1013.0,
         )
         self.assertIsNone(mgr.attack_press_reason(1013.0))
 
-    def test_retry_backoff_doubles(self):
+    def test_retry_window_fixed_so_attack_recovers(self):
+        # Live CAVEBOT 2026-12-26: retry backoff doubling
+        # (12/24/48s) left the toggle off beside three full-HP
+        # rotworms.  The window is fixed: if a retry toggled a
+        # valid attack off, the next one a window later turns
+        # it back on instead of parking.
         self.update(1000.0, [rotworm(100.0)])
         self.mgr.record_attack(1000.0, target_id="monster:rotworm")
         self.update(1005.5, [rotworm(100.0)])
@@ -137,12 +154,12 @@ class TestAttackPressReason(unittest.TestCase):
             "no_hp_progress_retry",
         )
         self.mgr.record_attack(1005.5, target_id="monster:rotworm")
-        # Second retry needs 2x the window (10s), not 5s.
+        self.update(1009.0, [rotworm(100.0)])
+        self.assertIsNone(self.mgr.attack_press_reason(1009.0))
+        # Same 5s window again, not doubled to 10s.
         self.update(1011.0, [rotworm(100.0)])
-        self.assertIsNone(self.mgr.attack_press_reason(1011.0))
-        self.update(1016.0, [rotworm(100.0)])
         self.assertEqual(
-            self.mgr.attack_press_reason(1016.0),
+            self.mgr.attack_press_reason(1011.0),
             "no_hp_progress_retry",
         )
 

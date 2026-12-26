@@ -308,32 +308,27 @@ class MiniBiaAgent:
     ) -> Optional[str]:
         """Why mana burn must not run on a battle-degraded tick.
 
-        Burning mana (utani hur) does not need a perfect battle
-        reading: live in CAVEBOT with HP/mana 100/100 and IDLE, a
-        single unclassified entity degraded battle and blocked the
-        burn forever.  It is safe when capture+vitals are reliable
-        (the policy still enforces HP/mana thresholds, mode and
-        cooldown), battle is merely DEGRADED (panel present, not
-        FAILED/UNKNOWN), no classified hostile is in combat, the
-        state machine is not COMBAT/HEALING, and no player/GM is
-        classified or alerted.  Anything else blocks, with the
-        reason named for the throttled log.
+        Burning mana (Jose's F6, utani gran hur) does not need a
+        perfect battle reading: live in CAVEBOT with HP/mana
+        100/100 and IDLE, a single unclassified entity degraded
+        battle and blocked the burn forever.  It is safe when
+        capture+vitals are reliable (the policy still enforces
+        HP/mana thresholds, mode and cooldown) and battle is
+        merely DEGRADED (panel present, not FAILED/UNKNOWN).
+        Combat no longer blocks (Jose 2026-12-26: burn at full
+        mana also while fighting if HP is safe and no heal is
+        due -- healing is evaluated first and outranks it); a
+        classified player or player/GM alert still blocks.
+        Anything else blocks, with the reason named for the
+        throttled log.
         """
         quality = game_state.perception_quality
         if not quality.can_heal:
             return "capture_or_vitals_unreliable"
         if quality.battle.status is not PerceptionStatus.DEGRADED:
             return "battle_not_merely_degraded"
-        if self.state_machine.current_state in (
-            BotState.COMBAT, BotState.HEALING
-        ):
-            return f"state_{self.state_machine.current_state.value.lower()}"
-        if game_state.player.is_in_combat:
-            return "player_in_combat"
-        if game_state.hostile_entities:
-            return "classified_hostile_present"
-        if self.combat_manager.active_target is not None:
-            return "active_target_engaged"
+        if self.state_machine.current_state is BotState.HEALING:
+            return "state_healing"
         if any(
             entity.entity_type is EntityType.PLAYER
             for entity in game_state.battle_list
@@ -585,8 +580,8 @@ class MiniBiaAgent:
         # reliable: healing (it never needed battle), the
         # battle-degradation grace for the already-classified
         # active target (see _battle_grace_applies), and mana burn
-        # when battle is merely degraded with no classified
-        # hostile/player/GM and no COMBAT/HEALING state (see
+        # when battle is merely degraded and no player/GM is
+        # classified or alerted -- combat included (see
         # _degraded_mana_burn_block_reason).  Degraded tiles alone
         # do not block heal/attack (they gate movement via
         # quality.can_move).
@@ -605,8 +600,9 @@ class MiniBiaAgent:
             # Healing outranks the grace attack and mana burn, and
             # continues through battle degradation.  Mana burn is
             # evaluated against the real degraded-battle gate, not
-            # a blanket in_combat=True: an unclassified entity must
-            # not block burning at full mana while IDLE and safe.
+            # a blanket in_combat=True: neither an unclassified
+            # entity nor combat itself blocks burning at full
+            # mana while HP is safe and no heal is due.
             burn_block = self._degraded_mana_burn_block_reason(game_state)
             vitals = self.vitals_policy.evaluate(
                 game_state.player,
@@ -785,6 +781,19 @@ class MiniBiaAgent:
                                     active_target.id, player_pos,
                                 )
 
+            # Mana burn also in combat (Jose 2026-12-26): full
+            # mana, HP safe, no heal due (healing owned the tick
+            # above).  Casting F6 does not disturb the attack
+            # toggle, so it runs after the attack press.
+            if vitals.action is VitalsAction.BURN_MANA and vitals.executable:
+                if self.control.cast_spell(vitals.spell_or_item or ""):
+                    self.vitals_policy.record_action(vitals)
+                    logger.info(
+                        "Mana burn press: %s (mana %.1f%%, in combat)",
+                        vitals.spell_or_item,
+                        game_state.player.mana_percentage,
+                    )
+
             self._log_tick(tick, game_state)
             return perception_tick
 
@@ -794,8 +803,9 @@ class MiniBiaAgent:
             if self.state_machine.can_transition_to(target_st):
                 self.state_machine.transition_to(target_st, reason="Combat ended, no hostiles remaining")
 
-        # Mana burn: only reached with no healing need and no combat
-        # engagement; casting does not block route steering this tick.
+        # Mana burn out of combat; casting does not block route
+        # steering this tick.  (In combat it runs in the combat
+        # branch above.)
         if vitals.action is VitalsAction.BURN_MANA and vitals.executable:
             if self.control.cast_spell(vitals.spell_or_item or ""):
                 self.vitals_policy.record_action(vitals)

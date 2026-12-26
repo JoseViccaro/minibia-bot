@@ -6,9 +6,12 @@ permissions and perception quality, it recommends at most one action:
 1. **Heal** when HP is at/below the heal threshold (emergency at/below
    the emergency threshold). Healing outranks combat and mana burn;
    the agent executes it before anything else that tick.
-2. **Burn mana** (configurable spell, default ``utani hur``) only when
-   mana is at/above a high threshold *and* HP is comfortably above
-   the heal threshold, so burning can never starve healing.
+2. **Burn mana** (configurable spell, default ``utani hur``; Jose's
+   F6 is ``utani gran hur``) when mana is at/above a high threshold
+   *and* HP is comfortably above the heal threshold, so burning can
+   never starve healing.  Combat does not block the burn (Jose,
+   2026-12-26: burn at full mana also while fighting, as long as HP
+   is safe and no heal is due); healing still outranks it.
 
 Safety gates, all fail-closed:
 
@@ -174,9 +177,10 @@ class VitalsPolicy:
             and hp >= cfg.mana_burn_min_hp_percent
         ):
             blocked = None
-            if in_combat:
-                blocked = "in_combat"
-            elif not permissions.can_cast_spells:
+            # in_combat deliberately does not block: the burn is a
+            # speed spell on a hotkey, HP safety + heal priority
+            # above are the real gates.
+            if not permissions.can_cast_spells:
                 blocked = "mode_does_not_allow_spells"
             elif self._cooling_down(
                 self._last_burn_at, cfg.mana_burn_cooldown_seconds, timestamp
