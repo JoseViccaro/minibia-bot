@@ -202,6 +202,16 @@ class TestUiServer(unittest.TestCase):
         saved_route = self.storage_manager.get_route_by_name("Recorded_Lair")
         self.assertIsNotNone(saved_route)
 
+        # Empty recording discards instead of trapping the UI in
+        # recording state on a 422 loop.
+        res = self.client.post(
+            "/api/routes/record/start", json={"name": "Empty"})
+        self.assertEqual(res.status_code, 200)
+        res = self.client.post("/api/routes/record/stop")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["status"], "DISCARDED")
+        self.assertIsNone(self.storage_manager.get_route_by_name("Empty"))
+
     def test_websocket_telemetry_endpoint(self) -> None:
         """WebSocket /ws/telemetry connects and receives initial message."""
         with self.client.websocket_connect("/ws/telemetry", subprotocols=WS_PROTOCOLS) as ws:
