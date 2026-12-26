@@ -46,6 +46,12 @@ class TestAgentCoordinator(unittest.TestCase):
     def tearDown(self) -> None:
         self.coordinator.stop()
 
+    def _wait_until(self, predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return predicate()
+
     def test_initial_lifecycle_state(self) -> None:
         """Initial state should be IDLE."""
         self.assertEqual(self.coordinator.status, CoordinatorStatus.IDLE)
@@ -98,7 +104,8 @@ class TestAgentCoordinator(unittest.TestCase):
         """Mode switch commands are enqueued and safely processed on tick."""
         self.coordinator.start()
         self.coordinator.set_mode(BotMode.CAVEBOT)
-        time.sleep(0.1)
+        self.assertTrue(self._wait_until(
+            lambda: self.coordinator.config.bot_mode == BotMode.CAVEBOT))
 
         self.assertEqual(self.coordinator.config.bot_mode, BotMode.CAVEBOT)
         self.assertEqual(self.mock_agent.config.bot_mode, BotMode.CAVEBOT)
@@ -116,7 +123,8 @@ class TestAgentCoordinator(unittest.TestCase):
         self.coordinator.start()
         success = self.coordinator.load_route_by_name("Troll_Cave_North")
         self.assertTrue(success)
-        time.sleep(0.1)
+        self.assertTrue(self._wait_until(
+            lambda: self.coordinator.current_route_name == "Troll_Cave_North"))
 
         self.assertEqual(self.coordinator.current_route_name, "Troll_Cave_North")
         self.mock_agent.load_route.assert_called_with(route)
@@ -131,9 +139,7 @@ class TestAgentCoordinator(unittest.TestCase):
 
         self.coordinator.add_telemetry_listener(on_telemetry)
         self.coordinator.start()
-        time.sleep(0.1)
-
-        self.assertTrue(len(received_telemetry) > 0)
+        self.assertTrue(self._wait_until(lambda: len(received_telemetry) > 0))
         first_packet = received_telemetry[0]
         self.assertIn("timestamp", first_packet)
         self.assertIn("status", first_packet)
@@ -141,9 +147,9 @@ class TestAgentCoordinator(unittest.TestCase):
         self.assertIn("player", first_packet)
 
         self.coordinator.remove_telemetry_listener(on_telemetry)
+        time.sleep(0.1)  # let any in-flight broadcast land
         current_len = len(received_telemetry)
-        time.sleep(0.05)
-        # Should not have received further updates after removal
+        time.sleep(0.1)
         self.assertEqual(len(received_telemetry), current_len)
         self.coordinator.stop()
 
