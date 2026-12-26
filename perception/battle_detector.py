@@ -67,6 +67,65 @@ def _slug(name: str) -> str:
     return slug or "unknown"
 
 
+def _edit_distance(a: str, b: str, limit: int) -> int:
+    """Levenshtein distance, early-exiting above ``limit``."""
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(
+                previous[j] + 1,
+                current[j - 1] + 1,
+                previous[j - 1] + (ca != cb),
+            ))
+        if min(current) > limit:
+            return limit + 1
+        previous = current
+    return previous[-1]
+
+
+def _fuzzy_creature_match(
+    name_key: str, known: Dict[str, str]
+) -> Optional[str]:
+    """Canonical known-creature name for a garbled OCR reading.
+
+    Live TARGETING_ONLY alternated OK/DEGRADED tick to tick on a
+    single Rotworm: tesseract sometimes garbles the name
+    (``Rotworn``/``Rotwom``), the exact match missed, battle
+    degraded and the attack stopped mid-kill.  Accept a small
+    edit distance under tight guards so a player is not mistaken
+    for a creature: level/vocation already classified PLAYER
+    before this runs, names under 5 letters never fuzzy-match
+    (Rat/Bug/Orc are too ambiguous), the first letter must agree,
+    distance is at most 1 (2 for names of 9+ letters) and the
+    best match must be unique.  Anything else stays UNKNOWN and
+    degrades (fail closed for genuinely new names).
+    """
+    compact = name_key.replace(" ", "")
+    if len(compact) < 5:
+        return None
+    best: Optional[Tuple[int, str]] = None
+    tied = False
+    for known_key, canonical in known.items():
+        known_compact = known_key.replace(" ", "")
+        if len(known_compact) < 5 or known_compact[0] != compact[0]:
+            continue
+        limit = 2 if len(known_compact) >= 9 else 1
+        distance = _edit_distance(compact, known_compact, limit)
+        if distance > limit:
+            continue
+        if best is None or distance < best[0]:
+            best = (distance, canonical)
+            tied = False
+        elif distance == best[0] and canonical != best[1]:
+            tied = True
+    if best is None or tied:
+        return None
+    return best[1]
+
+
 @dataclass(frozen=True)
 class BattleEntityResult:
     """Detection result for one battle-list entry."""
@@ -202,6 +261,11 @@ class BattleDetector:
         self.header_height = int(header_height)
         self.ocr_reader = ocr_reader if ocr_reader is not None else default_ocr_reader()
         self.known_creatures = {_normalize(n) for n in known_creature_names if n}
+        # normalized -> canonical spelling, for fuzzy OCR matches
+        # and stable entity identity across garbled readings.
+        self._creature_canonical = {
+            _normalize(n): n for n in known_creature_names if n
+        }
         self.known_npcs = {_normalize(n) for n in known_npc_names if n}
         self.known_summons = {_normalize(n) for n in known_summon_names if n}
         self.vocations = {v.strip().upper() for v in vocations if v.strip()}
@@ -376,10 +440,15 @@ class BattleDetector:
             else:
                 hp_percent = round(text_percent, 2)
 
+        display_name = parsed.name or "Unknown entity"
+        if entity_type is EntityType.MONSTER:
+            display_name = (
+                self._canonical_creature_name(parsed) or display_name
+            )
         return (
             BattleEntityResult(
                 index=idx,
-                name=parsed.name or "Unknown entity",
+                name=display_name,
                 hp_percent=hp_percent,
                 is_targeted=is_targeted,
                 bounds=(0, y0, width, height),
@@ -418,7 +487,29 @@ class BattleDetector:
             name_key.startswith(known + " ") for known in self.known_creatures
         ):
             return EntityType.MONSTER, 0.90
+        if _fuzzy_creature_match(name_key, self._creature_canonical):
+            # Garbled OCR of a known creature (Rotworn/Rotwom):
+            # slightly lower confidence than an exact read, still
+            # a complete classification when the bar is visible.
+            return EntityType.MONSTER, 0.80
         return EntityType.UNKNOWN, 0.35
+
+    def _canonical_creature_name(self, parsed: ParsedBattleRow) -> Optional[str]:
+        """Canonical creature spelling for exact/fuzzy matches.
+
+        Canonicalising keeps the stable id (and therefore the
+        targeting lock) identical on ticks where OCR garbles the
+        name and ticks where it reads cleanly.
+        """
+        name_key = _normalize(parsed.name)
+        if not name_key:
+            return None
+        if name_key in self._creature_canonical:
+            return self._creature_canonical[name_key]
+        for known_key, canonical in self._creature_canonical.items():
+            if name_key.startswith(known_key + " "):
+                return canonical
+        return _fuzzy_creature_match(name_key, self._creature_canonical)
 
     @staticmethod
     def _classify_repeated_names(entities, per_entity_reasons):
