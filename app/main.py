@@ -211,6 +211,12 @@ class MiniBiaAgent:
         # reason -> last log time, at most once per interval/reason.
         self.mana_burn_block_log_seconds = 30.0
         self._mana_burn_block_logged_at: Dict[str, float] = {}
+        # Throttled "why is the loaded route not moving" logging:
+        # live, CAVEBOT + route loaded + IDLE with no explanation
+        # while battle DEGRADED blocked every tick.  One INFO line
+        # per reason per interval (see _log_route_blocked).
+        self.route_block_log_seconds = 30.0
+        self._route_block_logged_at: Dict[str, float] = {}
         # Throttled battle-list snapshot logging (diagnosis):
         # live target_hp stayed 100% while the attacked rotworm
         # (last card, 3/65) was dying, and one empty reading
@@ -423,6 +429,167 @@ class MiniBiaAgent:
             quality.battle.status.value,
         )
 
+
+    def _degraded_route_block_reason(
+        self, game_state: GameState
+    ) -> Optional[str]:
+        """Why route movement must not run on a battle-degraded tick.
+
+        Live (2026-12-26): route loaded, CAVEBOT, position
+        (0,0,7) calibrated at the relative origin, yet IDLE and
+        not one step -- battle DEGRADED(unclassified entity)
+        failed the actuation gate every tick, so the route
+        controller was never even evaluated (mana burn, which
+        has its own degraded exception, did fire).  Walking one
+        WASD step toward the next waypoint does not need a
+        perfect battle reading when ALL hold: mode can move,
+        capture+vitals reliable (healing stays possible and is
+        evaluated first), battle merely DEGRADED (panel present,
+        not FAILED/UNKNOWN), position reliable (steering and
+        waypoint arrival need real coordinates; the initial
+        waypoint, already reached at the origin, advances in
+        the controller), no classified hostile (combat owns the
+        tick then, via the grace/active target) and no
+        classified player or player/GM alert.  Tiles do not
+        gate this exception: a dark cave degrades tile
+        classification while position odometry stays reliable,
+        and direct steering toward the waypoint needs no tile
+        map.  Anything else blocks, reason named for the log.
+        """
+        quality = game_state.perception_quality
+        if self.route_controller.route is None:
+            return "no_route"
+        if not self.permissions.can_move:
+            return "mode_cannot_move"
+        if not quality.can_heal:
+            return "capture_or_vitals_unreliable"
+        if quality.battle.status is not PerceptionStatus.DEGRADED:
+            return "battle_not_merely_degraded"
+        if not quality.position.is_reliable:
+            return "position_unreliable"
+        if self.state_machine.current_state is BotState.HEALING:
+            return "state_healing"
+        if self.combat_manager.active_target is not None or any(
+            entity.is_hostile
+            or entity.entity_type is EntityType.MONSTER
+            for entity in game_state.battle_list
+        ):
+            return "classified_hostile_present"
+        if any(
+            entity.entity_type is EntityType.PLAYER
+            for entity in game_state.battle_list
+        ):
+            return "classified_player_present"
+        if any(
+            event.alert_type
+            in (AlertType.PLAYER_APPEARED, AlertType.GM_APPEARED)
+            for event in self.last_alerts
+        ):
+            return "player_or_gm_alert"
+        return None
+
+    def _log_route_blocked(
+        self, game_state: GameState, reason: Optional[str], now: float
+    ) -> None:
+        """Throttled INFO log of why a loaded route is not moving.
+
+        Only when a route is loaded (otherwise there is nothing
+        to explain), at most once per interval per reason.
+        """
+        if not reason or self.route_controller.route is None:
+            return
+        last = self._route_block_logged_at.get(reason)
+        if last is not None and now - last < self.route_block_log_seconds:
+            return
+        self._route_block_logged_at[reason] = now
+        quality = game_state.perception_quality
+        telemetry = self.route_controller.telemetry()
+        logger.info(
+            "Route blocked: reason=%s state=%s battle=%s "
+            "position=%s tiles=%s waypoint=%s/%s",
+            reason,
+            self.state_machine.current_state.value,
+            quality.battle.status.value,
+            quality.position.status.value,
+            quality.tiles.status.value,
+            telemetry.get("waypoint_index"),
+            telemetry.get("total_waypoints"),
+        )
+
+    def _run_route_tick(
+        self, game_state: GameState, now: float,
+        *, degraded_battle: bool = False,
+    ) -> None:
+        """Evaluate the route controller and dispatch at most one step.
+
+        Shared by the reliable path and the bounded
+        battle-degraded exception (``degraded_battle=True``,
+        already gated by _degraded_route_block_reason): the
+        exception bypasses the battle/tiles gates -- capture,
+        vitals and position are reliable and no hostile/player
+        is classified -- and steers directly toward the active
+        waypoint when no A* path over known tiles exists.
+        Waypoint arrival (including the initial waypoint at the
+        recorded origin) advances inside the controller from
+        the reliable position before steering.
+        """
+        quality = game_state.perception_quality
+        player_pos = game_state.player.position
+        decision = self.route_controller.update(
+            player_pos,
+            position_reliable=quality.position.is_reliable,
+            can_move=self.permissions.can_move and (
+                degraded_battle or quality.can_move
+            ),
+            now=now,
+            direct_steering=degraded_battle,
+        )
+        for event in decision.events:
+            log = logger.critical if event.kind == "route_failed" else logger.info
+            log("Route %s: %s", event.kind, event.message)
+            if event.kind == "waypoint_reached":
+                self._recalibrate_at_waypoint(event.waypoint_index)
+            if event.kind == "route_failed":
+                alerts = self.alert_engine.emit_route_failure(
+                    subject=self.route_controller.route.name,
+                    message=event.message,
+                    now=now,
+                    details=event.details,
+                )
+                self.last_alerts = alerts
+        if decision.status is RouteStatus.RECOVERING:
+            if self.state_machine.current_state != BotState.STUCK and self.state_machine.can_transition_to(BotState.STUCK):
+                self.state_machine.transition_to(
+                    BotState.STUCK,
+                    reason=f"Route recovery {decision.stage.value}",
+                )
+        elif decision.status is RouteStatus.NAVIGATING:
+            if self.state_machine.current_state != BotState.TRAVELLING and self.state_machine.can_transition_to(BotState.TRAVELLING):
+                self.state_machine.transition_to(
+                    BotState.TRAVELLING, reason="Navigating cave route")
+        if decision.executable and decision.direction is not None:
+            if self.control.move(decision.direction):
+                logger.info(
+                    "Route step: %s waypoint=%s%s",
+                    decision.direction.value,
+                    decision.waypoint_index,
+                    " (battle degraded)" if degraded_battle else "",
+                )
+            return
+        if decision.status in (RouteStatus.COMPLETED, RouteStatus.FAILED):
+            return
+        if not self.permissions.can_move:
+            reason = "mode_cannot_move"
+        elif not quality.position.is_reliable:
+            reason = "position_unreliable"
+        elif not degraded_battle and not quality.tiles.is_reliable:
+            reason = "tiles_unreliable"
+        elif decision.direction is None:
+            reason = decision.reason or "no_direction"
+        else:
+            reason = decision.reason or "not_executable"
+        self._log_route_blocked(game_state, reason, now)
+
     def resume_from_alert_pause(self) -> None:
         """Operator resume: clear an alert-driven pause."""
         self._alert_paused = False
@@ -630,10 +797,15 @@ class MiniBiaAgent:
         # bounded exceptions, all requiring capture+vitals
         # reliable: healing (it never needed battle), the
         # battle-degradation grace for the already-classified
-        # active target (see _battle_grace_applies), and mana burn
+        # active target (see _battle_grace_applies), mana burn
         # when battle is merely degraded and no player/GM is
         # classified or alerted -- combat included (see
-        # _degraded_mana_burn_block_reason).  Degraded tiles alone
+        # _degraded_mana_burn_block_reason) -- and one route
+        # step toward the next waypoint when battle is merely
+        # degraded, position is reliable and no hostile/player
+        # is classified (see _degraded_route_block_reason;
+        # a classified hostile means combat owns the tick).
+        # Degraded tiles alone
         # do not block heal/attack (they gate movement via
         # quality.can_move).
         if not quality.is_reliable_for_actuation:
@@ -696,9 +868,9 @@ class MiniBiaAgent:
                             vitals.spell_or_item,
                             game_state.player.mana_percentage,
                         )
-                    self.route_controller.note_interruption(now)
-                    self._log_tick(tick, game_state)
-                    return perception_tick
+                    # Casting does not own the tick: a route
+                    # step may still follow below (same as the
+                    # reliable path burns then steers).
                 else:
                     self._log_mana_burn_blocked(
                         game_state, vitals.blocked_reason, now)
@@ -720,9 +892,19 @@ class MiniBiaAgent:
                     "Battle grace: holding attack toggle on %s",
                     self.combat_manager.engaged_target_id,
                 )
+                self._log_route_blocked(
+                    game_state, "classified_hostile_present", now)
                 self.route_controller.note_interruption(now)
                 self._log_tick(tick, game_state)
                 return perception_tick
+            if self.route_controller.route is not None:
+                route_block = self._degraded_route_block_reason(game_state)
+                if route_block is None:
+                    self._run_route_tick(
+                        game_state, now, degraded_battle=True)
+                    self._log_tick(tick, game_state)
+                    return perception_tick
+                self._log_route_blocked(game_state, route_block, now)
             self.control.stop_actions()
             self.route_controller.note_interruption(now)
             self._log_tick(tick, game_state)
@@ -872,38 +1054,8 @@ class MiniBiaAgent:
         # additionally requires a mode that can move. In observe modes
         # the decision is a recommendation and nothing is dispatched.
         if self.route_controller.route is not None:
-            now = game_state.timestamp or time.time()
-            decision = self.route_controller.update(
-                player_pos,
-                position_reliable=quality.position.is_reliable,
-                can_move=self.permissions.can_move and quality.can_move,
-                now=now,
-            )
-            for event in decision.events:
-                log = logger.critical if event.kind == "route_failed" else logger.info
-                log("Route %s: %s", event.kind, event.message)
-                if event.kind == "waypoint_reached":
-                    self._recalibrate_at_waypoint(event.waypoint_index)
-                if event.kind == "route_failed":
-                    alerts = self.alert_engine.emit_route_failure(
-                        subject=self.route_controller.route.name,
-                        message=event.message,
-                        now=now,
-                        details=event.details,
-                    )
-                    self.last_alerts = alerts
-            if decision.status is RouteStatus.RECOVERING:
-                if self.state_machine.current_state != BotState.STUCK and self.state_machine.can_transition_to(BotState.STUCK):
-                    self.state_machine.transition_to(
-                        BotState.STUCK,
-                        reason=f"Route recovery {decision.stage.value}",
-                    )
-            elif decision.status is RouteStatus.NAVIGATING:
-                if self.state_machine.current_state != BotState.TRAVELLING and self.state_machine.can_transition_to(BotState.TRAVELLING):
-                    self.state_machine.transition_to(
-                        BotState.TRAVELLING, reason="Navigating cave route")
-            if decision.executable and decision.direction is not None:
-                self.control.move(decision.direction)
+            self._run_route_tick(
+                game_state, game_state.timestamp or time.time())
             self._log_tick(tick, game_state)
             return perception_tick
 
