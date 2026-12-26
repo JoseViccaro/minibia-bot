@@ -171,7 +171,7 @@ class BotConfig:
     # remains available for clients bound to the arrow keys.
     move_keys: str = "wasd"
     # How long each movement key is held for one tile step.
-    move_press_ms: int = 30
+    move_press_ms: int = 150
     heal_cooldown_ms: int = 1000
     # Mana burn (e.g. utani hur at near-full mana). Only ever executes
     # in CAVEBOT/AUTONOMOUS with reliable vitals and safe HP.
@@ -746,7 +746,7 @@ class BotConfig:
             heal_spell_or_item=os.getenv("HEAL_SPELL_OR_ITEM", "default"),
             attack_hotkey=os.getenv("ATTACK_HOTKEY", "SPACE"),
             move_keys=os.getenv("MOVE_KEYS", "wasd"),
-            move_press_ms=_env_int("MOVE_PRESS_MS", "30"),
+            move_press_ms=_env_int("MOVE_PRESS_MS", "150"),
             heal_cooldown_ms=_env_int("HEAL_COOLDOWN_MS", "1000"),
             mana_burn_enabled=_env_bool("MANA_BURN_ENABLED", True),
             mana_burn_threshold_percent=_env_float("MANA_BURN_THRESHOLD_PERCENT", "95.0"),

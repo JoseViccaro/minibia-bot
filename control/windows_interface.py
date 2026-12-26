@@ -165,7 +165,7 @@ class WindowsGameInterface(GameInterface):
         window_locator: Optional[WindowLocator] = None,
         cooldown_ms: int = 200,
         move_keys: str = "wasd",
-        move_press_ms: int = 30,
+        move_press_ms: int = 150,
     ) -> None:
         self.window_locator = window_locator or WindowLocator()
         self.cooldown_ms = cooldown_ms
