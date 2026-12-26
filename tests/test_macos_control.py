@@ -1,0 +1,97 @@
+"""macOS Quartz control: hotkeys, permission gate, factory wiring."""
+import unittest
+
+from control.game_interface import ObserveOnlyGameInterface, create_game_interface
+from control.macos_interface import (
+    KEY_CODES,
+    MacOSControlUnavailable,
+    MacOSGameInterface,
+)
+from core.models import BotMode, Direction
+
+
+def make_interface(**kwargs):
+    events = []
+    iface = MacOSGameInterface(
+        cooldown_ms=0,
+        poster=lambda code, down: events.append((code, down)) or True,
+        trusted=lambda: True,
+        **kwargs,
+    )
+    return iface, events
+
+
+class TestMacOSInterface(unittest.TestCase):
+    def test_heal_uses_configured_f3(self):
+        iface, events = make_interface()
+        self.assertTrue(iface.heal("F3"))
+        self.assertEqual(events, [(KEY_CODES["F3"], True),
+                                  (KEY_CODES["F3"], False)])
+
+    def test_heal_default_falls_back_to_f1(self):
+        iface, events = make_interface()
+        self.assertTrue(iface.heal("default"))
+        self.assertEqual(events[0], (KEY_CODES["F1"], True))
+
+    def test_cast_spell_f6_and_name_rejected(self):
+        iface, events = make_interface()
+        self.assertTrue(iface.cast_spell("F6"))
+        self.assertEqual(events[0], (KEY_CODES["F6"], True))
+        self.assertFalse(iface.cast_spell("utani hur"))
+
+    def test_attack_uses_configured_hotkey(self):
+        iface, events = make_interface(attack_hotkey="F1")
+        self.assertTrue(iface.attack("rotworm-1"))
+        self.assertEqual(events[0], (KEY_CODES["F1"], True))
+
+    def test_move_arrows(self):
+        iface, events = make_interface()
+        self.assertTrue(iface.move(Direction.NORTH))
+        self.assertEqual(events[0], (KEY_CODES["UP"], True))
+
+    def test_missing_accessibility_refuses(self):
+        with self.assertRaises(MacOSControlUnavailable):
+            MacOSGameInterface(poster=lambda c, d: True,
+                               trusted=lambda: False)
+
+    def test_unknown_key_rejected(self):
+        iface, events = make_interface()
+        self.assertFalse(iface.press_key("F13"))
+        self.assertEqual(events, [])
+
+
+class TestFactoryDarwin(unittest.TestCase):
+    def test_factory_honours_active_mode_on_darwin(self):
+        class FakeMac(MacOSGameInterface):
+            def __init__(self, cooldown_ms=200, attack_hotkey="SPACE"):
+                super().__init__(
+                    cooldown_ms=cooldown_ms, attack_hotkey=attack_hotkey,
+                    poster=lambda c, d: True, trusted=lambda: True,
+                )
+
+        selection = create_game_interface(
+            BotMode.MANUAL_ASSIST, platform="darwin",
+            macos_interface_cls=FakeMac, attack_hotkey="F1",
+        )
+        self.assertFalse(selection.degraded)
+        self.assertEqual(selection.effective_mode, BotMode.MANUAL_ASSIST)
+        self.assertEqual(selection.interface.attack_hotkey, "F1")
+
+    def test_factory_degrades_without_accessibility(self):
+        class NoPermission:
+            def __init__(self, **kwargs):
+                raise MacOSControlUnavailable(
+                    "accessibility_permission_missing")
+
+        selection = create_game_interface(
+            BotMode.MANUAL_ASSIST, platform="darwin",
+            macos_interface_cls=NoPermission,
+        )
+        self.assertTrue(selection.degraded)
+        self.assertEqual(selection.effective_mode, BotMode.OBSERVE_ONLY)
+        self.assertIsInstance(selection.interface, ObserveOnlyGameInterface)
+        self.assertIn("accessibility", selection.degraded_reason or "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -255,9 +255,11 @@ class WindowsGameInterface(GameInterface):
         return self.press_key("SPACE", hold_duration=0.05, channel="attack")
 
     def heal(self, spell_or_item: str = "default") -> bool:
-        """Trigger healing action (e.g. F1)."""
-        logger.debug(f"Executing heal action: {spell_or_item}")
-        return self.press_key("F1", hold_duration=0.05, channel="heal")
+        """Trigger healing action; F-key config wins, else F1."""
+        action = (spell_or_item or "").strip().upper()
+        hotkey = action if action in SCAN_CODES and action.startswith("F") else "F1"
+        logger.debug(f"Executing heal action: {spell_or_item} via {hotkey}")
+        return self.press_key(hotkey, hold_duration=0.05, channel="heal")
 
     def cast_spell(self, spell: str) -> bool:
         """Dispatch a non-healing spell action.

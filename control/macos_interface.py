@@ -1,0 +1,164 @@
+"""macOS game input via Quartz CGEvent (ctypes, no extra deps).
+
+Posts keyboard events to the HID event tap, so they go to whichever
+app has focus -- the game (Safari) must be frontmost, exactly like
+the screen capture already assumes. Requires Accessibility
+permission for the process running the bot (Terminal / the Python
+interpreter): without it CGEventPost silently drops events, so the
+constructor checks AXIsProcessTrusted and refuses to pretend.
+Function keys are posted as real F-key keycodes; whether F3 means
+"F3" or a media action depends on the user's macOS keyboard setting
+("Use F1, F2, etc. as standard function keys" / fn key), which is
+documented for the supervised test instead of guessed here.
+"""
+from __future__ import annotations
+
+import ctypes
+import time
+from typing import Callable, Dict, Optional
+
+from app.logger import get_logger
+from control.game_interface import GameInterface
+from core.models import Direction
+
+logger = get_logger(__name__)
+
+# macOS virtual keycodes (Carbon kVK_*).
+KEY_CODES: Dict[str, int] = {
+    "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97,
+    "F7": 98, "F8": 100, "F9": 101, "F10": 109, "F11": 103, "F12": 111,
+    "SPACE": 49, "RETURN": 36, "ENTER": 36, "ESCAPE": 53, "ESC": 53,
+    "TAB": 48,
+    "UP": 126, "DOWN": 125, "LEFT": 123, "RIGHT": 124,
+    "NORTH": 126, "SOUTH": 125, "WEST": 123, "EAST": 124,
+    "W": 13, "A": 0, "S": 1, "D": 2,
+    "1": 18, "2": 19, "3": 20, "4": 21, "5": 23,
+    "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
+}
+
+_KCG_HID_EVENT_TAP = 0
+
+
+class MacOSControlUnavailable(RuntimeError):
+    """Raised when Quartz posting cannot work (no Accessibility)."""
+
+
+def _load_frameworks():
+    quartz = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+    )
+    app_services = ctypes.CDLL(
+        "/System/Library/Frameworks/ApplicationServices.framework/"
+        "ApplicationServices"
+    )
+    quartz.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+    quartz.CGEventCreateKeyboardEvent.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool,
+    ]
+    quartz.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    quartz.CFRelease.argtypes = [ctypes.c_void_p]
+    app_services.AXIsProcessTrusted.restype = ctypes.c_bool
+    return quartz, app_services
+
+
+class MacOSGameInterface(GameInterface):
+    """Keyboard-only actuator for macOS (hotkeys + arrows)."""
+
+    def __init__(
+        self,
+        *,
+        cooldown_ms: int = 200,
+        attack_hotkey: str = "SPACE",
+        poster: Optional[Callable[[int, bool], bool]] = None,
+        trusted: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        self.cooldown_ms = cooldown_ms
+        self.attack_hotkey = (attack_hotkey or "SPACE").strip().upper()
+        self._last_dispatch: Dict[str, float] = {}
+        if poster is None or trusted is None:
+            quartz, app_services = _load_frameworks()
+            if trusted is None:
+                trusted = lambda: bool(app_services.AXIsProcessTrusted())
+            if poster is None:
+                def poster(keycode: int, key_down: bool) -> bool:
+                    event = quartz.CGEventCreateKeyboardEvent(
+                        None, keycode, key_down
+                    )
+                    if not event:
+                        return False
+                    try:
+                        quartz.CGEventPost(_KCG_HID_EVENT_TAP, event)
+                    finally:
+                        quartz.CFRelease(event)
+                    return True
+        if not trusted():
+            raise MacOSControlUnavailable(
+                "accessibility_permission_missing: grant Accessibility "
+                "to Terminal/Python in System Settings > Privacy & "
+                "Security > Accessibility, then restart the bot"
+            )
+        self._poster = poster
+
+    def _check_cooldown(self, channel: str) -> bool:
+        now = time.monotonic()
+        last = self._last_dispatch.get(channel)
+        if last is not None and (now - last) * 1000 < self.cooldown_ms:
+            return False
+        self._last_dispatch[channel] = now
+        return True
+
+    def press_key(
+        self, key_or_code, hold_duration: float = 0.05,
+        channel: str = "keyboard",
+    ) -> bool:
+        if isinstance(key_or_code, int):
+            keycode = key_or_code
+        else:
+            keycode = KEY_CODES.get(str(key_or_code).strip().upper())
+        if keycode is None:
+            logger.warning("Unknown macOS key identifier: %r", key_or_code)
+            return False
+        if not self._check_cooldown(channel):
+            return False
+        if not self._poster(keycode, True):
+            return False
+        if hold_duration > 0:
+            time.sleep(hold_duration)
+        return bool(self._poster(keycode, False))
+
+    @staticmethod
+    def _hotkey_action(action: str) -> Optional[str]:
+        """Return the F-key name if ``action`` is one, else None."""
+        name = (action or "").strip().upper()
+        if name in KEY_CODES and name.startswith("F"):
+            return name
+        return None
+
+    def move(self, direction: Direction) -> bool:
+        return self.press_key(direction.name, hold_duration=0.03,
+                              channel="move")
+
+    def attack(self, target_id: str) -> bool:
+        logger.debug("Executing attack on %s via %s",
+                     target_id, self.attack_hotkey)
+        return self.press_key(self.attack_hotkey, channel="attack")
+
+    def heal(self, spell_or_item: str = "default") -> bool:
+        hotkey = self._hotkey_action(spell_or_item) or "F1"
+        logger.debug("Executing heal action: %s via %s",
+                     spell_or_item, hotkey)
+        return self.press_key(hotkey, channel="heal")
+
+    def cast_spell(self, spell: str) -> bool:
+        hotkey = self._hotkey_action(spell)
+        if hotkey is None:
+            logger.warning(
+                "cast_spell %r not dispatchable: bind it to a hotkey "
+                "and configure the hotkey (e.g. F6) instead", spell,
+            )
+            return False
+        return self.press_key(hotkey, channel="cast")
+
+    def stop_actions(self) -> None:
+        # No held keys: every press releases before returning.
+        return None

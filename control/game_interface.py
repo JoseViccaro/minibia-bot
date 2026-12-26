@@ -116,13 +116,16 @@ def create_game_interface(
     cooldown_ms: int = 200,
     platform: Optional[str] = None,
     windows_interface_cls: object = ...,
+    macos_interface_cls: object = ...,
     window_locator_factory: Optional[Callable[[], object]] = None,
+    attack_hotkey: str = "SPACE",
 ) -> ControlSelection:
     """Central factory: build the GameInterface for ``mode``/platform.
 
     OBSERVE_ONLY always yields the no-op interface. Active modes need
-    the Windows SendInput interface; anywhere else (or on any failure
-    creating it) this degrades to observe-only and says why.
+    the Windows SendInput or macOS Quartz interface; anywhere else
+    (or on any failure creating it, e.g. missing Accessibility
+    permission on macOS) this degrades to observe-only and says why.
     """
     if mode == BotMode.OBSERVE_ONLY:
         return ControlSelection(
@@ -144,6 +147,28 @@ def create_game_interface(
         )
 
     effective_platform = platform if platform is not None else sys.platform
+    if effective_platform == "darwin":
+        if macos_interface_cls is ...:
+            try:
+                from control.macos_interface import MacOSGameInterface
+                macos_interface_cls = MacOSGameInterface
+            except ImportError:
+                macos_interface_cls = None
+        if macos_interface_cls is None:
+            return degraded("active_control_unavailable:macos_interface_missing")
+        try:
+            interface = macos_interface_cls(  # type: ignore[operator]
+                cooldown_ms=cooldown_ms, attack_hotkey=attack_hotkey,
+            )
+        except Exception as exc:
+            return degraded(
+                f"active_control_unavailable:{type(exc).__name__}:{exc}"
+            )
+        return ControlSelection(
+            interface=interface,
+            requested_mode=mode,
+            effective_mode=mode,
+        )
     if effective_platform != "win32":
         return degraded(f"active_control_unavailable:platform={effective_platform}")
 
