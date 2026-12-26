@@ -216,6 +216,9 @@ class BotConfig:
     unreachable_approach_timeout_seconds: float = 10.0
     unreachable_blocked_steps: int = 3
     unreachable_ignore_seconds: float = 60.0
+    # Sole present hostile retries after this long, not the
+    # full ignore window (no prolonged IDLE beside a hostile).
+    unreachable_sole_hostile_retry_seconds: float = 3.0
     # Cave route: loop mode (route|loop|stop), arrival radius override
     # (0 = per-waypoint tolerance) and bounded stuck-recovery ladder.
     route_loop_mode: str = "route"
@@ -299,6 +302,9 @@ class BotConfig:
               lo_exclusive=True)
         check("unreachable_ignore_seconds",
               self.unreachable_ignore_seconds, 0.0, 86400.0,
+              lo_exclusive=True)
+        check("unreachable_sole_hostile_retry_seconds",
+              self.unreachable_sole_hostile_retry_seconds, 0.0, 3600.0,
               lo_exclusive=True)
         check("unreachable_min_attacks", self.unreachable_min_attacks, 1, 1000)
         check("unreachable_blocked_steps", self.unreachable_blocked_steps, 1, 1000)
@@ -464,6 +470,9 @@ class BotConfig:
             ),
             unreachable_blocked_steps=self.unreachable_blocked_steps,
             unreachable_ignore_seconds=self.unreachable_ignore_seconds,
+            unreachable_sole_hostile_retry_seconds=(
+                self.unreachable_sole_hostile_retry_seconds
+            ),
         )
 
     @property
@@ -762,6 +771,8 @@ class BotConfig:
             unreachable_blocked_steps=_env_int("UNREACHABLE_BLOCKED_STEPS", "3"),
             unreachable_ignore_seconds=_env_float(
                 "UNREACHABLE_IGNORE_SECONDS", "60.0"),
+            unreachable_sole_hostile_retry_seconds=_env_float(
+                "UNREACHABLE_SOLE_HOSTILE_RETRY_SECONDS", "3.0"),
             route_loop_mode=os.getenv("ROUTE_LOOP_MODE", "route").strip().lower(),
             route_arrival_radius=_env_float("ROUTE_ARRIVAL_RADIUS", "0.0"),
             route_waypoint_timeout_seconds=_env_float(

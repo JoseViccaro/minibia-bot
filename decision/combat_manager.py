@@ -111,6 +111,10 @@ class CombatConfig:
     unreachable_approach_timeout_seconds: float = 10.0
     unreachable_blocked_steps: int = 3
     unreachable_ignore_seconds: float = 60.0
+    # Sole present hostile: never park IDLE for the full ignore
+    # window (live 2026-12-26 ~20s beside a full-HP rotworm,
+    # active=None). Retry it after this long instead.
+    unreachable_sole_hostile_retry_seconds: float = 3.0
 
     def __post_init__(self) -> None:
         if self.attack_cooldown_ms < 0:
@@ -127,6 +131,7 @@ class CombatConfig:
             "unreachable_no_hp_progress_seconds",
             "unreachable_approach_timeout_seconds",
             "unreachable_ignore_seconds",
+            "unreachable_sole_hostile_retry_seconds",
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be > 0")
@@ -642,21 +647,20 @@ class CombatManager:
     ) -> None:
         if player_damaged and present:
             # Never park idle while hostiles are hurting the
-            # player: if every present hostile is marked
-            # unreachable, retry the longest-ignored one now.
-            # (The sole-hostile case below is the same rule for
-            # one; live there were three full-HP rotworms beside
-            # Tritenks and none was ever re-engaged.)
-            present_records = [
+            # player: retry the longest-ignored unreachable
+            # hostile now, even if not every present hostile is
+            # unreachable (live 2026-12-26: COMBAT->IDLE beside
+            # a present rotworm for ~20s). Clearing only queues
+            # it; a live active target keeps its lock, so this
+            # never toggles a working attack off.
+            ignored = [
                 self._records[h_id] for h_id in present
                 if h_id in self._records
+                and self._records[h_id].state is TargetState.UNREACHABLE
             ]
-            if present_records and all(
-                r.state is TargetState.UNREACHABLE
-                for r in present_records
-            ):
+            if ignored:
                 oldest = min(
-                    present_records,
+                    ignored,
                     key=lambda r: (
                         r.unreachable_since
                         if r.unreachable_since is not None else now
@@ -683,15 +687,23 @@ class CombatManager:
                 and now >= record.unreachable_until
             )
             if player_damaged:
-                # Never silently ignore something that is hurting the
-                # player: flag + event always; if it is the only
-                # hostile left, retry it immediately.
+                # Flag + event any still-ignored hostile while the
+                # player is being hurt (the oldest was already
+                # re-engaged above).
                 record.damaging_while_unreachable = True
                 self._event("damaging_unreachable", record, now)
-                if len(present) == 1:
-                    self._clear_unreachable(record, now, "damaging_retry")
-                    continue
-            if closed_in:
+            sole_retry_due = (
+                len(present) == 1
+                and record.unreachable_since is not None
+                and now - record.unreachable_since
+                >= min(
+                    self.config.unreachable_ignore_seconds,
+                    self.config.unreachable_sole_hostile_retry_seconds,
+                )
+            )
+            if sole_retry_due:
+                self._clear_unreachable(record, now, "sole_hostile_retry")
+            elif closed_in:
                 self._clear_unreachable(record, now, "closed_in")
             elif expired:
                 self._clear_unreachable(record, now, "expired")
