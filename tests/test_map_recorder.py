@@ -22,6 +22,14 @@ class TestMapRecorder(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
+    def _wait_for_tiles(self, minimum, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        loaded = self.storage.load_tiles(7)
+        while len(loaded) < minimum and time.monotonic() < deadline:
+            time.sleep(0.01)
+            loaded = self.storage.load_tiles(7)
+        return loaded
+
     def test_record_tile_non_blocking_performance(self) -> None:
         """Verify on_tile_discovered returns in < 2ms without blocking the caller."""
         recorder = MapRecorder(storage=self.storage, batch_size=100, flush_interval_seconds=10.0)
@@ -48,10 +56,7 @@ class TestMapRecorder(unittest.TestCase):
             ]
             recorder.record_tiles(tiles)
 
-            # Wait briefly for worker to process batch threshold
-            time.sleep(0.1)
-
-            loaded = self.storage.load_tiles(7)
+            loaded = self._wait_for_tiles(10)
             self.assertEqual(len(loaded), 10)
         finally:
             recorder.stop()
@@ -67,10 +72,7 @@ class TestMapRecorder(unittest.TestCase):
             ]
             recorder.record_tiles(tiles)
 
-            # Wait for periodic timer to tick
-            time.sleep(0.3)
-
-            loaded = self.storage.load_tiles(7)
+            loaded = self._wait_for_tiles(2)
             self.assertEqual(len(loaded), 2)
         finally:
             recorder.stop()
@@ -102,9 +104,12 @@ class TestMapRecorder(unittest.TestCase):
                 for x in range(12)
             ]
             recorder.record_tiles(tiles)
-            time.sleep(0.2)
-
+            self._wait_for_tiles(12)
+            deadline = time.monotonic() + 5.0
             stats = recorder.get_session_stats()
+            while stats.flushes_completed < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+                stats = recorder.get_session_stats()
             self.assertIsInstance(stats, RecorderStats)
             self.assertEqual(stats.tiles_recorded, 12)
             self.assertGreaterEqual(stats.flushes_completed, 2)

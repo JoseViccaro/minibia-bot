@@ -82,7 +82,9 @@ class TestSingleCaptureTick(unittest.TestCase):
         coordinator.add_telemetry_listener(telemetry.append)
         coordinator.add_frame_listener(frames.append)
         coordinator.start()
-        time.sleep(0.25)
+        deadline = time.monotonic() + 5.0
+        while len(steps) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
         coordinator.stop()
 
         self.assertGreaterEqual(len(steps), 3)
