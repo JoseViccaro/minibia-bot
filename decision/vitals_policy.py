@@ -118,6 +118,8 @@ class VitalsPolicy:
         self.config = config or VitalsPolicyConfig()
         self._last_heal_at: Optional[float] = None
         self._last_burn_at: Optional[float] = None
+        self._last_reliable_hp: Optional[float] = None
+        self._last_reliable_hp_at: Optional[float] = None
         self.last_decision: VitalsDecision = VitalsDecision()
 
     def evaluate(
@@ -133,6 +135,35 @@ class VitalsPolicy:
         cfg = self.config
 
         if not quality.can_heal:
+            # Safety repeat: live, HP read 0% once, vitals then went
+            # FAILED and healing stopped after a single cast while
+            # the character kept taking damage. If the last reliable
+            # HP was at/below the heal threshold within the last
+            # minute, keep healing on cooldown until vitals recover
+            # and show HP above threshold. A wasted heal costs mana;
+            # a missed one can cost the character.
+            if (
+                permissions.can_heal
+                and self._last_reliable_hp is not None
+                and self._last_reliable_hp <= cfg.heal_hp_threshold_percent
+                and self._last_reliable_hp_at is not None
+                and timestamp - self._last_reliable_hp_at <= 60.0
+                and not self._cooling_down(
+                    self._last_heal_at, cfg.heal_cooldown_seconds, timestamp)
+            ):
+                decision = VitalsDecision(
+                    action=VitalsAction.HEAL,
+                    spell_or_item=cfg.heal_spell_or_item,
+                    reason="heal_repeat_vitals_unreliable",
+                    executable=True,
+                    emergency=(
+                        self._last_reliable_hp
+                        <= cfg.emergency_hp_threshold_percent),
+                    hp_percent=round(self._last_reliable_hp, 1),
+                    timestamp=timestamp,
+                )
+                self.last_decision = decision
+                return decision
             # capture/vitals unreliable: HP/mana are unknown, not full.
             decision = VitalsDecision(
                 reason="perception_unreliable",
@@ -146,6 +177,8 @@ class VitalsPolicy:
 
         hp = player.hp_percentage
         mana = player.mana_percentage
+        self._last_reliable_hp = hp
+        self._last_reliable_hp_at = timestamp
 
         # 1. Healing first, always.
         if hp <= cfg.heal_hp_threshold_percent:
