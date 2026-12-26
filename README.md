@@ -281,7 +281,10 @@ is never assumed walkable) and recovery controller:
   `stop` (single pass). Laps, reached and skipped waypoints are
   recorded in telemetry.
 - **Stuck evidence**: dispatched steps that leave the reliable
-  position unchanged (`ROUTE_BLOCKED_STEP_LIMIT`), distance not
+  position unchanged after a confirmation window
+  (`ROUTE_STEP_CONFIRM_TICKS`, default 3 ticks -- a late odometry
+  shift within the window accumulates as success and cancels the
+  evidence; `ROUTE_BLOCKED_STEP_LIMIT` such steps), distance not
   improving (`ROUTE_NO_PROGRESS_SECONDS`), oscillation, no path over
   known tiles, or a waypoint not reached within
   `ROUTE_WAYPOINT_TIMEOUT_SECONDS`. Standstill while fighting,
