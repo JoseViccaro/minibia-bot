@@ -90,7 +90,7 @@ class CombatConfig:
     # 2026-12-26: pressing F1 every tick turned the attack on and
     # off in a loop).  Press once per target; only re-press when
     # the target HP has made no progress for this long.
-    attack_retry_no_progress_seconds: float = 5.0
+    attack_retry_no_progress_seconds: float = 12.0
     target_strategy: TargetStrategy = TargetStrategy.CLOSEST
     max_combat_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -98,7 +98,7 @@ class CombatConfig:
     switch_target_hp_diff: float = 30.0
     target_queue_priority: TargetQueuePriority = TargetQueuePriority.FIRST_SEEN
     # Unreachable evidence thresholds (seconds / counts) and ignore window.
-    unreachable_no_hp_progress_seconds: float = 15.0
+    unreachable_no_hp_progress_seconds: float = 30.0
     unreachable_min_attacks: int = 3
     unreachable_approach_timeout_seconds: float = 10.0
     unreachable_blocked_steps: int = 3
@@ -181,6 +181,9 @@ class CombatManager:
         # again (that would toggle the attack off).
         self._engaged_target_id: Optional[str] = None
         self._last_press_at: Optional[float] = None
+        self._retry_count = 0
+        self._prev_present_ids: Optional[set] = None
+        self._last_battle_change_at: Optional[float] = None
         self._records: Dict[str, TargetRecord] = {}
         self._history: List[TargetRecord] = []  # resolved, newest last
         self._events: List[Dict[str, Any]] = []
@@ -234,6 +237,7 @@ class CombatManager:
         """
         self._engaged_target_id = None
         self._last_press_at = None
+        self._retry_count = 0
 
     def attack_press_reason(
         self, timestamp: Optional[float] = None
@@ -246,6 +250,15 @@ class CombatManager:
         or switching target, or as a spaced retry when the target
         HP has made no progress since the last press.  While HP
         is dropping, never press.
+
+        Live 2026-12-26 after PR #26 every press logged
+        target_hp=94.1% constant (bar measurement pinned), so
+        the 5s retry kept toggling a working attack off/on and
+        delayed the next kill.  A retry now needs stronger
+        evidence: a 12s default window, doubling per retry, and
+        any battle-list change (entity died/arrived) since the
+        press counts as combat progress and re-anchors the
+        clock -- a mis-measured HP alone must not toggle F1.
         """
         record = self.active_record
         if record is None or self._status is not EngagementStatus.ATTACKING:
@@ -257,15 +270,20 @@ class CombatManager:
             return "new_target"
         if self._last_press_at is None:
             return "new_target"
-        if now - self._last_press_at < (
-            self.config.attack_retry_no_progress_seconds
-        ):
+        progress_at = record.last_hp_progress_at
+        if self._last_battle_change_at is not None:
+            progress_at = max(progress_at, self._last_battle_change_at)
+        if progress_at > self._last_press_at:
+            # HP dropped, or the battle list changed (something
+            # died/arrived), since the press: combat is evolving
+            # and the toggle is presumed on.  Re-anchor so a
+            # later stall is measured from the last progress.
+            self._last_press_at = progress_at
             return None
-        if record.last_hp_progress_at > self._last_press_at:
-            # HP dropped since the press: the toggle is on and
-            # working.  Re-anchor the retry clock on the progress
-            # so a later stall is measured from the last drop.
-            self._last_press_at = record.last_hp_progress_at
+        window = self.config.attack_retry_no_progress_seconds * (
+            2 ** min(self._retry_count, 2)
+        )
+        if now - self._last_press_at < window:
             return None
         return "no_hp_progress_retry"
 
@@ -277,7 +295,14 @@ class CombatManager:
         """Record a *dispatched* attack press (toggle engagement)."""
         now = time.time() if timestamp is None else timestamp
         self._last_attack_time = now
-        self._engaged_target_id = target_id or self._active_target_id
+        engaged = target_id or self._active_target_id
+        if engaged == self._engaged_target_id and (
+            self._last_press_at is not None
+        ):
+            self._retry_count += 1
+        else:
+            self._retry_count = 0
+        self._engaged_target_id = engaged
         self._last_press_at = now
         record = self._records.get(target_id or self._active_target_id or "")
         if record is not None:
@@ -385,6 +410,11 @@ class CombatManager:
             return self._status
 
         present = {h.id: h for h in hostiles}
+        if self._prev_present_ids is not None and (
+            set(present) != self._prev_present_ids
+        ):
+            self._last_battle_change_at = now
+        self._prev_present_ids = set(present)
         player_damaged = (
             self._prev_player_hp_percent is not None
             and player.hp_percentage < self._prev_player_hp_percent

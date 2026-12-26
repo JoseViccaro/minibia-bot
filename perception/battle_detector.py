@@ -726,6 +726,36 @@ class BattleDetector:
         return red >= 4
 
     @staticmethod
+    def _gradient_track_end(row_pixels, span, fill_end):
+        """Last track column right of the fill, or None.
+
+        Track columns are neutral grey with a vertical gradient
+        across the bar rows; card background columns are neutral
+        grey too but vertically uniform.  White HP digits over
+        the track are gap-tolerated like the level scan.
+        """
+        width = len(row_pixels[0])
+        y0, y1 = span
+        if y1 - y0 < 2:
+            return None
+        track_end = None
+        gap = 0
+        for c in range(fill_end + 1, width):
+            levels = []
+            for y in range(y0, y1 + 1):
+                px = row_pixels[y][c]
+                if max(px) - min(px) <= 16 and 10 <= px[0] <= 70:
+                    levels.append(px[0])
+            if len(levels) >= 3 and max(levels) - min(levels) >= 8:
+                track_end = c
+                gap = 0
+            else:
+                gap += 1
+                if gap > 14:
+                    break
+        return track_end
+
+    @staticmethod
     def _detect_mini_hp(row_pixels) -> float:
         """HP fraction from the bar rows themselves.
 
@@ -738,6 +768,18 @@ class BattleDetector:
         contiguous rows whose longest coloured run is maximal.
         The track scan stops when the grey level changes to the
         card background; white HP digits are gap-tolerated.
+
+        Live 2026-12-26 the Safari bar read a constant 94.1% at
+        every HP level: the real bar is 161px in a 225px ROI, the
+        card background right of a full bar is the same grey as
+        the track's mid rows, so the level scan ran into the
+        background and the 75%-of-ROI cap pinned the total at
+        ~170px (161/170).  The track itself has a vertical
+        gradient (dark top ~20, mid ~34, bottom ~24) while the
+        card background beyond it is vertically uniform (~33),
+        so scan for gradient columns first; that finds the real
+        track end for a partial bar and no track at all for a
+        full one.
         """
         if not row_pixels or not row_pixels[0]:
             return 0.0
@@ -773,7 +815,33 @@ class BattleDetector:
             ),
         )
         peak = max(longest for _, longest, _ in cluster)
-        cluster = [r for r in cluster if r[1] >= max(8, peak - 2)]
+        # Bar rows only for the gradient span: the coloured name
+        # can group with the bar, and including its rows makes
+        # card background look like gradient track.
+        bar_rows = [y for y, longest, _ in cluster
+                    if longest >= max(8, peak // 2)]
+        span = (min(bar_rows), max(bar_rows))
+        peak_rows = [r for r in cluster if r[1] >= max(8, peak - 2)]
+        starts = sorted(r[2] - r[1] + 1 for r in peak_rows)
+        ends = sorted(r[2] for r in peak_rows)
+        fill_start = starts[len(starts) // 2]
+        fill_end = ends[len(ends) // 2]
+        fill = fill_end - fill_start + 1
+        if fill >= min_run:
+            track_end = BattleDetector._gradient_track_end(
+                row_pixels, span, fill_end
+            )
+            if track_end is not None:
+                total = track_end - fill_start + 1
+                if total >= fill:
+                    return round(min(100.0, fill / total * 100.0), 2)
+            if fill >= round(width * 0.68):
+                # Long fill and no gradient track behind it: the
+                # bar is full (a partial bar this long would show
+                # gradient track columns).  Never let the card
+                # background deflate it to a constant ~94%.
+                return 100.0
+        cluster = peak_rows
         fractions = []
         for y, longest, run_end in cluster:
             row = row_pixels[y]
