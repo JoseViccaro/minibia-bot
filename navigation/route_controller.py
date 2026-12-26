@@ -23,15 +23,19 @@ Rules enforced here:
   never skip/fail a waypoint by themselves -- Jose may have moved
   manually far from the recorded origin, with an empty world model.
 * Recovery is a bounded escalation ladder, per waypoint:
-  ``RETRY`` (re-plan and re-order) -> ``LATERAL`` (one sidestep onto a
-  *known* walkable tile; never into unknown terrain) -> ``REROUTE``
-  (existing recovery controller: temporary block + A* re-route, then
-  breadcrumb backtracking) -> ``SKIP`` (skip the waypoint for
-  ``skip_cooldown_seconds``, revisited on a later lap) -> ``FAILED``
-  (route stops and an event is emitted for alerting; never an infinite
-  loop). A successful recovery raises the ladder floor for that
-  waypoint, so repeated stalls escalate instead of repeating a stage
-  that already proved insufficient. Reaching a waypoint resets it.
+  ``RETRY`` (re-plan; a tile already proven blocked is never
+  re-ordered) -> ``LATERAL`` obstacle avoidance -> ``SKIP`` (skip
+  the waypoint for ``skip_cooldown_seconds``, revisited on a later
+  lap) -> ``FAILED`` (route stops and an event is emitted for
+  alerting; never an infinite loop).  Blocked tiles/directions are
+  remembered per waypoint.  Avoidance keeps ONE lateral side:
+  sidestep, probe the main axis, sidestep again on the same side
+  while the probe is blocked, until the main axis moves again --
+  never alternating sides around a rock/mountain and never
+  skipping a waypoint for one obstacle.  Only when both sides are
+  blocked (with one backtrack step and one more side try) or the
+  bounded detour is exhausted does it skip.  Reaching a waypoint
+  resets its avoidance.
 * Combat / healing / alert pauses interrupt the route via
   :meth:`note_interruption`: timers freeze and stale step evidence is
   discarded, so the route resumes from the real position afterwards.
@@ -103,6 +107,8 @@ class RouteConfig:
     blocked_step_limit: int = 3
     retry_attempts: int = 2
     lateral_attempts: int = 2
+    # Bounded same-side detour around one obstacle (lateral moves).
+    obstacle_detour_max_steps: int = 12
     recovery_stage_timeout_seconds: float = 15.0
     max_consecutive_skips: int = 2
     skip_cooldown_seconds: float = 300.0
@@ -131,6 +137,7 @@ class RouteConfig:
             "blocked_step_limit",
             "retry_attempts",
             "lateral_attempts",
+            "obstacle_detour_max_steps",
             "max_consecutive_skips",
         ):
             if getattr(self, name) < 1:
@@ -251,6 +258,27 @@ class RouteController:
         self._failed_reason: Optional[str] = None
         self._last_reliable_position: Optional[Position] = None
         self._last_block_reason: Optional[str] = None
+        # Obstacle memory per waypoint index: tiles proven blocked.
+        self._blocked_tiles: Dict[int, Set[Position]] = {}
+        self._last_blocked_direction: Optional[Direction] = None
+        self._last_blocked_target: Optional[Position] = None
+        # Active same-side detour (see _avoidance_step).
+        self._avoid_main: Optional[Direction] = None
+        self._avoid_side: Optional[Direction] = None
+        self._avoid_phase: str = "lateral"  # lateral|probe|backtrack
+        self._avoid_lateral_steps: int = 0
+        self._avoid_sides_tried: Set[Direction] = set()
+        self._avoid_backtracked: bool = False
+        self._avoid_after_backtrack: bool = False
+        # Waypoints where avoidance already proved necessary: a
+        # proven-blocked tile then detours immediately, while a
+        # first stall still goes through blocked-step evidence.
+        self._avoidance_used: Set[int] = set()
+        # Total lateral detour steps per waypoint without real
+        # distance progress: bounds wall-following around an
+        # enclosed waypoint instead of circling it forever.
+        self._avoid_total_lateral: int = 0
+        self._avoid_progress_distance: Optional[float] = None
 
     @property
     def route(self) -> Optional[Route]:
@@ -521,13 +549,43 @@ class RouteController:
         if pending is None:
             return False
         if position != pending.before:
-            # Movement happened. A recovery step that moved counts as
-            # recovery progress; the stage itself decides completion.
+            # Movement happened: that tile is not blocked after all.
+            index = self.follower.current_waypoint_index
+            if index in self._blocked_tiles:
+                self._blocked_tiles[index].discard(pending.target)
+            if self._avoid_main is not None:
+                if pending.direction is self._avoid_main:
+                    # Main axis moves again: detour done, resume route.
+                    self._clear_avoidance()
+                    if self._stage is not RecoveryStage.NONE:
+                        self._recovery_succeeded(ts, events, raise_floor=False)
+                        # Next obstacle on this waypoint goes straight
+                        # to avoidance, not back through RETRY bumps.
+                        self._ladder_floor = _LADDER.index(RecoveryStage.LATERAL)
+                elif pending.direction is self._avoid_side:
+                    self._avoid_lateral_steps += 1
+                    self._avoid_total_lateral += 1
+                    self._avoid_phase = "probe"
+                elif self._avoid_phase == "backtrack":
+                    self._avoid_phase = "lateral"
+                    self._avoid_after_backtrack = True
+                    self._avoid_side = self._choose_avoid_side(
+                        position, exclude=set())
+                    if self._avoid_side is not None:
+                        self._avoid_sides_tried = {self._avoid_side}
+                self._blocked_steps = 0
+                return False
             if pending.stage in (RecoveryStage.RETRY, RecoveryStage.LATERAL):
                 self._recovery_succeeded(ts, events)
             self._blocked_steps = 0
             return False
         # Ordered step, reliable position unchanged: blocked evidence.
+        # Remember the tile/direction for this waypoint so it is
+        # never re-ordered from here (the rock/mountain loop).
+        index = self.follower.current_waypoint_index
+        self._blocked_tiles.setdefault(index, set()).add(pending.target)
+        self._last_blocked_direction = pending.direction
+        self._last_blocked_target = pending.target
         self._blocked_steps += 1
         events.append(self._event(
             "step_blocked",
@@ -535,19 +593,225 @@ class RouteController:
             f"{pending.target.as_tuple()} did not move the character",
             ts, details={"blocked_steps": self._blocked_steps},
         ))
+        if self._avoid_main is not None:
+            self._avoidance_blocked(pending, position, ts, events)
+            return True
         if pending.stage is RecoveryStage.RETRY:
+            # One retry bump is enough: the tile is proven blocked,
+            # detour instead of bumping the rock retry_attempts times.
             self._retry_count += 1
-            if self._retry_count >= self.config.retry_attempts:
-                self._advance_stage(position, ts, events)
+            self._advance_stage(position, ts, events)
         elif pending.stage is RecoveryStage.LATERAL:
-            if len(self._lateral_tried) >= self.config.lateral_attempts:
-                self._advance_stage(position, ts, events)
-            # else: next tick tries the other side.
+            self._start_avoidance(position)
+            self._avoidance_blocked(pending, position, ts, events)
         elif pending.stage is RecoveryStage.REROUTE:
             if self._blocked_steps >= self.config.blocked_step_limit:
                 self._blocked_steps = 0
                 self._recovery_no_progress(position, ts, events)
         return True
+
+    # ------------------------------------------------------------------ #
+    # Obstacle avoidance: same-side detour, no side alternation           #
+    # ------------------------------------------------------------------ #
+
+    _PERPENDICULARS: Dict[Direction, Tuple[Direction, Direction]] = {
+        Direction.EAST: (Direction.NORTH, Direction.SOUTH),
+        Direction.WEST: (Direction.SOUTH, Direction.NORTH),
+        Direction.NORTH: (Direction.WEST, Direction.EAST),
+        Direction.SOUTH: (Direction.EAST, Direction.WEST),
+    }
+    _OPPOSITE: Dict[Direction, Direction] = {
+        Direction.EAST: Direction.WEST, Direction.WEST: Direction.EAST,
+        Direction.NORTH: Direction.SOUTH, Direction.SOUTH: Direction.NORTH,
+    }
+
+    def _detour_armed(self) -> bool:
+        return (
+            self._avoid_main is not None
+            or self.follower.current_waypoint_index in self._avoidance_used
+            or self._ladder_floor >= _LADDER.index(RecoveryStage.LATERAL)
+        )
+
+    def _is_blocked_tile(self, target: Position) -> bool:
+        index = self.follower.current_waypoint_index
+        return target in self._blocked_tiles.get(index, set())
+
+    def _clear_avoidance(self) -> None:
+        self._avoid_main = None
+        self._avoid_side = None
+        self._avoid_phase = "lateral"
+        self._avoid_lateral_steps = 0
+        self._avoid_sides_tried = set()
+        self._avoid_backtracked = False
+        self._avoid_after_backtrack = False
+
+    def _choose_avoid_side(
+        self, position: Position, *, exclude: Set[Direction]
+    ) -> Optional[Direction]:
+        """Pick the detour side once: known-walkable, unblocked,
+        toward the waypoint's minor axis first; deterministic else."""
+        if self._avoid_main is None:
+            return None
+        candidates = [
+            d for d in self._PERPENDICULARS[self._avoid_main]
+            if d not in exclude
+        ]
+        if not candidates:
+            return None
+        waypoint = self.follower.active_waypoint
+        def score(direction: Direction) -> Tuple[int, int, int]:
+            dx, dy = direction.delta
+            target = position.offset(dx, dy)
+            blocked = 1 if self._is_blocked_tile(target) else 0
+            walkable = 0 if self.world_model.is_walkable(target) else 1
+            toward = 1
+            if waypoint is not None:
+                if dx and _sign(waypoint.position.x - position.x) == dx:
+                    toward = 0
+                if dy and _sign(waypoint.position.y - position.y) == dy:
+                    toward = 0
+            return (blocked, walkable, toward)
+        return min(candidates, key=score)
+
+    def _start_avoidance(self, position: Position) -> None:
+        if self._avoid_main is not None:
+            return
+        if self._avoid_total_lateral >= \
+                self.config.obstacle_detour_max_steps * 2:
+            # Circling an enclosed waypoint: detours exhausted.
+            self._avoid_main = self._last_blocked_direction
+            return
+        main = self._last_blocked_direction
+        if main not in self._PERPENDICULARS:
+            cardinal = self._cardinal_toward_waypoint(position)
+            main = cardinal[0] if cardinal else None
+        if main is None:
+            return
+        self._avoid_main = main
+        self._avoidance_used.add(self.follower.current_waypoint_index)
+        self._avoid_phase = "lateral"
+        self._avoid_lateral_steps = 0
+        self._avoid_sides_tried = set()
+        self._avoid_backtracked = False
+        self._avoid_after_backtrack = False
+        self._avoid_side = self._choose_avoid_side(position, exclude=set())
+        if self._avoid_side is not None:
+            self._avoid_sides_tried = {self._avoid_side}
+
+    def _avoidance_exhausted(
+        self, position: Position, ts: float, events: List[RouteEvent]
+    ) -> None:
+        """Detours exhausted: only now may the waypoint be skipped."""
+        events.append(self._event(
+            "obstacle_detour_exhausted",
+            "Obstacle detour exhausted on waypoint "
+            f"{self.follower.current_waypoint_index} "
+            f"(main={self._avoid_main.value if self._avoid_main else None}, "
+            f"lateral_steps={self._avoid_lateral_steps}, "
+            f"backtracked={self._avoid_backtracked}); skipping",
+            ts,
+        ))
+        self._clear_avoidance()
+        self._set_stage(RecoveryStage.SKIP, ts, events)
+
+    def _avoidance_blocked(
+        self, pending: _PendingStep, position: Position,
+        ts: float, events: List[RouteEvent],
+    ) -> None:
+        """A step during avoidance was blocked; decide the next phase
+        without alternating sides or skipping for one obstacle."""
+        self._blocked_steps = 0
+        if pending.direction is self._avoid_main:
+            # Probe hit the obstacle again: keep sidestepping the
+            # SAME side until the main axis opens or detour bound.
+            if self._avoid_lateral_steps >= self.config.obstacle_detour_max_steps:
+                self._avoidance_side_failed(position, ts, events)
+            else:
+                self._avoid_phase = "lateral"
+            return
+        if self._avoid_phase == "backtrack":
+            self._avoidance_exhausted(position, ts, events)
+            return
+        # Lateral step blocked.
+        self._avoidance_side_failed(position, ts, events)
+
+    def _avoidance_side_failed(
+        self, position: Position, ts: float, events: List[RouteEvent]
+    ) -> None:
+        """Current side cannot continue.  Try the other side once;
+        if both sides failed, backtrack one step and try a side
+        once more; only then skip."""
+        if self._avoid_after_backtrack:
+            self._avoidance_exhausted(position, ts, events)
+            return
+        other = self._choose_avoid_side(
+            position, exclude=set(self._avoid_sides_tried))
+        if other is not None and self._avoid_lateral_steps == 0:
+            # First side blocked immediately: the other side gets
+            # its one consistent detour (not an alternation loop:
+            # from here the side is fixed until it opens/fails).
+            self._avoid_side = other
+            self._avoid_sides_tried.add(other)
+            self._avoid_phase = "lateral"
+            return
+        if not self._avoid_backtracked:
+            self._avoid_backtracked = True
+            self._avoid_phase = "backtrack"
+            return
+        self._avoidance_exhausted(position, ts, events)
+
+    def _avoidance_step(
+        self, position: Position, ts: float, events: List[RouteEvent]
+    ) -> Optional[Tuple[Direction, Position]]:
+        self._start_avoidance(position)
+        if self._avoid_main is None:
+            return None
+        if self._avoid_total_lateral >= \
+                self.config.obstacle_detour_max_steps * 2:
+            self._avoidance_exhausted(position, ts, events)
+            return None
+        if self._avoid_phase == "backtrack":
+            direction = self._OPPOSITE[self._avoid_main]
+            dx, dy = direction.delta
+            target = position.offset(dx, dy)
+            if self._is_blocked_tile(target):
+                self._avoidance_exhausted(position, ts, events)
+                return None
+            return direction, target
+        if self._avoid_phase == "probe":
+            direction = self._avoid_main
+            dx, dy = direction.delta
+            target = position.offset(dx, dy)
+            if not self._is_blocked_tile(target):
+                return direction, target
+            # Known blocked from here: do not re-order it, sidestep.
+            self._avoid_phase = "lateral"
+            if self._avoid_lateral_steps >= self.config.obstacle_detour_max_steps:
+                self._avoidance_side_failed(position, ts, events)
+                return self._avoidance_step(position, ts, events) \
+                    if self._stage is RecoveryStage.LATERAL else None
+        # Lateral phase: same side every time.
+        if self._avoid_side is None:
+            self._avoid_side = self._choose_avoid_side(
+                position, exclude=set(self._avoid_sides_tried))
+            if self._avoid_side is None:
+                self._avoidance_side_failed(position, ts, events)
+                return None
+            self._avoid_sides_tried.add(self._avoid_side)
+        direction = self._avoid_side
+        dx, dy = direction.delta
+        target = position.offset(dx, dy)
+        if self._is_blocked_tile(target):
+            # This side is proven blocked from here; same handling
+            # as a blocked lateral step, without ordering it.
+            pending = _PendingStep(
+                before=position, target=target, direction=direction,
+                stage=self._stage, ordered_at=ts)
+            self._avoidance_blocked(pending, position, ts, events)
+            if self._stage is not RecoveryStage.LATERAL:
+                return None
+            return self._avoidance_step(position, ts, events)
+        return direction, target
 
     def _advance_waypoints(
         self, position: Position, ts: float, events: List[RouteEvent]
@@ -635,6 +899,9 @@ class RouteController:
         self._ladder_floor = 0
         self._retry_count = 0
         self._lateral_tried = set()
+        self._clear_avoidance()
+        self._avoid_total_lateral = 0
+        self._avoid_progress_distance = None
         if self._stage is not RecoveryStage.REROUTE:
             self._stage = RecoveryStage.NONE
 
@@ -642,6 +909,12 @@ class RouteController:
         if self._best_distance is None or distance < self._best_distance - 1e-9:
             self._best_distance = distance
             self._last_progress_at = ts
+        if self._avoid_progress_distance is None:
+            self._avoid_progress_distance = distance
+        elif distance <= self._avoid_progress_distance - 2.0:
+            # Real progress toward the waypoint: fresh detour budget.
+            self._avoid_progress_distance = distance
+            self._avoid_total_lateral = 0
 
     def _stuck_reason(
         self,
@@ -732,15 +1005,16 @@ class RouteController:
             self.follower.resume()
         self._set_stage(next_stage, ts, events)
 
-    def _recovery_succeeded(self, ts: float, events: List[RouteEvent]) -> None:
+    def _recovery_succeeded(self, ts: float, events: List[RouteEvent], *, raise_floor: bool = True) -> None:
         events.append(self._event(
             "recovery_succeeded",
             f"Recovery stage {self._stage.value} restored movement",
             ts,
         ))
         # Next stall on this waypoint starts one rung higher.
-        index = _LADDER.index(self._stage) if self._stage in _LADDER else 0
-        self._ladder_floor = min(index + 1, len(_LADDER) - 2)
+        if raise_floor:
+            index = _LADDER.index(self._stage) if self._stage in _LADDER else 0
+            self._ladder_floor = min(index + 1, len(_LADDER) - 2)
         self._stage = RecoveryStage.NONE
         self._stage_started_at = None
         self._last_progress_at = ts
@@ -832,6 +1106,15 @@ class RouteController:
             if self._stage is RecoveryStage.NONE:
                 steering = self.follower.get_steering(position)
                 if steering is not None and steering.direction is not None:
+                    step = self._cardinalize(
+                        steering.direction, steering.target, position) \
+                        if steering.target is not None else None
+                    if step is not None and self._is_blocked_tile(step[1]) \
+                            and self._detour_armed():
+                        # Proven blocked tile: detour, don't re-bump.
+                        self._last_blocked_direction = step[0]
+                        self._set_stage(RecoveryStage.LATERAL, ts, events)
+                        continue
                     return steering.direction, steering.target
                 if steering is not None and steering.target is not None:
                     return None, steering.target  # floor transition
@@ -842,11 +1125,19 @@ class RouteController:
                 # real blocked steps enter recovery.
                 cardinal = self._cardinal_toward_waypoint(position)
                 if cardinal is not None:
+                    if self._is_blocked_tile(cardinal[1]) \
+                            and self._detour_armed():
+                        self._last_blocked_direction = cardinal[0]
+                        self._set_stage(RecoveryStage.LATERAL, ts, events)
+                        continue
                     return cardinal
                 return None, None
             if self._stage is RecoveryStage.RETRY:
                 steering = self.follower.get_steering(position)
                 if steering is not None and steering.direction is not None:
+                    step = self._cardinalize(
+                        steering.direction, steering.target, position) \
+                        if steering.target is not None else None
                     return steering.direction, steering.target
                 cardinal = self._cardinal_toward_waypoint(position)
                 if cardinal is not None:
@@ -854,18 +1145,13 @@ class RouteController:
                 self._advance_stage(position, ts, events)
                 continue
             if self._stage is RecoveryStage.LATERAL:
-                step = self._lateral_step(position)
+                # Same-side obstacle detour (sidestep/probe main),
+                # bounded; skip only after detours are exhausted.
+                step = self._avoidance_step(position, ts, events)
                 if step is not None:
                     return step
-                # No known-walkable sidestep: try the minor axis
-                # toward the waypoint (still cardinal, still toward
-                # the recorded route) instead of escalating on
-                # missing tile knowledge alone.  Escalation waits
-                # for repeated real blocked steps.
-                minor = self._minor_axis_step(position)
-                if minor is not None:
-                    return minor
-                self._advance_stage(position, ts, events)
+                if self._stage is RecoveryStage.LATERAL:
+                    self._advance_stage(position, ts, events)
                 continue
             if self._stage is RecoveryStage.REROUTE:
                 step = self._reroute_step(position, ts, events)
