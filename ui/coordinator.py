@@ -15,6 +15,7 @@ from app.main import MiniBiaAgent
 from core.models import BotMode, GameState, Position
 from decision.states import BotState
 from mapping.route_models import Route
+from mapping.route_recorder import RecorderState, RouteRecorder
 from perception.base import PerceptionTick, capture_tick_from
 from storage.route_storage import RouteStorageManager
 
@@ -73,6 +74,8 @@ class AgentCoordinator:
         self._frame_listeners: List[Callable[[bytes], None]] = []
 
         self._current_route_name: Optional[str] = None
+        self.route_recorder: Optional[RouteRecorder] = None
+        self._record_origin_calibrated = False
         self._perception_degraded_since: Dict[str, float] = {}
         self._fps: float = 0.0
         self._last_tick_time: float = 0.0
@@ -272,6 +275,14 @@ class AgentCoordinator:
                         logger.info(f"Bot mode switched to: {mode.value}")
                 elif cmd_type == "load_route":
                     route: Optional[Route] = payload
+                    # Relative-origin routes (recorded by walking) anchor
+                    # at their first waypoint: calibrate there so the
+                    # bot repeats the walk from the recording start.
+                    if route is not None and route.waypoints and "relative_origin" in (route.tags or []):
+                        calibrate = getattr(getattr(self.agent, "perception", None), "calibrate_position", None)
+                        if callable(calibrate):
+                            calibrate(route.waypoints[0].position, source="route_relative_origin")
+                            logger.info("Calibrated relative route origin at %s", route.waypoints[0].position)
                     self.agent.load_route(route)
                     with self._state_lock:
                         self._current_route_name = route.name if route else None
@@ -281,6 +292,35 @@ class AgentCoordinator:
                 break
             except Exception as exc:
                 logger.error(f"Error processing command {cmd_type}: {exc}")
+
+
+    def _feed_route_recorder(self, perception_tick: Optional[PerceptionTick]) -> None:
+        """Feed reliable player positions to the dashboard route recorder.
+
+        Recording while walking needs a position origin: if the tracker
+        is uncalibrated, anchor a relative origin (0,0,7) at the first
+        recording tick so odometry waypoints are repeatable from the
+        same start tile. Unreliable positions are never recorded.
+        """
+        rec = self.route_recorder
+        if rec is None or rec.state != RecorderState.RECORDING:
+            self._record_origin_calibrated = False
+            return
+        if perception_tick is None or perception_tick.game_state is None:
+            return
+        state = perception_tick.game_state
+        quality = state.perception_quality.position
+        if not quality.is_reliable:
+            if not self._record_origin_calibrated:
+                calibrate = getattr(getattr(self.agent, "perception", None), "calibrate_position", None)
+                if callable(calibrate):
+                    calibrate(Position(0, 0, 7), source="route_recording_relative_origin")
+                    self._record_origin_calibrated = True
+                    logger.info("Route recording: relative origin (0,0,7) calibrated; walk the cave now")
+            return
+        wp = rec.update_position(state.player.position)
+        if wp is not None:
+            logger.info("Route recording waypoint %d at %s", len(rec.waypoints), wp.position)
 
     def _run_loop(self) -> None:
         """Worker thread loop executing agent steps and publishing telemetry/frames."""
@@ -319,6 +359,8 @@ class AgentCoordinator:
                         self.agent._step(tick_count)
             except Exception as e:
                 logger.exception(f"Error in coordinator loop tick {tick_count}: {e}")
+
+            self._feed_route_recorder(perception_tick)
 
             # 3. Publish Telemetry & Frames from the same tick
             self._publish_telemetry_and_frames(perception_tick)

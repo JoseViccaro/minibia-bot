@@ -210,6 +210,8 @@ def get_coordinator() -> AgentCoordinator:
 def set_coordinator(coord: AgentCoordinator) -> None:
     global _coordinator
     _coordinator = coord
+    if _route_recorder is not None:
+        coord.route_recorder = _route_recorder
 
 
 def get_storage_manager() -> RouteStorageManager:
@@ -229,12 +231,17 @@ def get_route_recorder() -> RouteRecorder:
     global _route_recorder
     if _route_recorder is None:
         _route_recorder = RouteRecorder()
+    coord = _coordinator
+    if coord is not None:
+        coord.route_recorder = _route_recorder
     return _route_recorder
 
 
 def set_route_recorder(rec: RouteRecorder) -> None:
     global _route_recorder
     _route_recorder = rec
+    if _coordinator is not None:
+        _coordinator.route_recorder = rec
 
 
 @asynccontextmanager
@@ -555,9 +562,13 @@ async def stop_recording_route(req: Optional[RouteRecordStopRequest] = None) -> 
     if req and req.name:
         route.name = req.name
 
-    if len(route.waypoints) == 0:
-        # Create minimal fallback waypoint if empty for valid route
-        route.waypoints.append(Waypoint(position=Position(100, 100, 7), action=WaypointAction.WALK))
+    if len(route.waypoints) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Route has fewer than 2 waypoints: keep the bot RUNNING in OBSERVE_ONLY, press RECORD, walk the cave, then STOP.",
+        )
+    if "relative_origin" not in route.tags:
+        route.tags.append("relative_origin")
 
     sm.save_route(route)
     return {

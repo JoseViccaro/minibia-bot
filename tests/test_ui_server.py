@@ -192,6 +192,7 @@ class TestUiServer(unittest.TestCase):
 
         # Feed a point to recorder
         self.route_recorder.update_position(Position(32100, 32100, 7))
+        self.route_recorder.update_position(Position(32120, 32100, 7))
 
         res = self.client.post("/api/routes/record/stop")
         self.assertEqual(res.status_code, 200)
