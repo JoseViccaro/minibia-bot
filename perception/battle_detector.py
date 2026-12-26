@@ -38,6 +38,11 @@ DEFAULT_VOCATIONS: Tuple[str, ...] = (
 DEFAULT_KNOWN_CREATURES: Tuple[str, ...] = (
     "Rat", "Cave Rat", "Rotworm", "Troll", "Snake", "Spider",
     "Orc", "Skeleton", "Ghoul", "Dragon",
+    # Observed 2026-12-26 fullscreen: monster cards show only
+    # "Wasp" + "35 / 35" (no LVL/vocation line, unlike players).
+    "Wasp", "Bug", "Fly", "Poison Spider", "Orc Spearman",
+    "Orc Warrior", "Skeleton Warrior", "Minotaur", "Cyclops",
+    "Scorpion", "Larva", "Scarab", "Mummy", "Ghost", "Demon Skeleton",
 )
 
 _HP_TEXT_RE = re.compile(r"(\d{1,7})\s*/\s*(\d{1,7})")
@@ -233,8 +238,7 @@ class BattleDetector:
 
         rows = self._segment_rows(pixels, header_h, row_h)
         entities: List[BattleEntityResult] = []
-        reasons: List[str] = []
-        confidences: List[float] = []
+        per_entity_reasons: List[List[str]] = []
 
         for idx, (y0, y1) in enumerate(rows):
             row_pixels = pixels[y0:y1]
@@ -244,9 +248,13 @@ class BattleDetector:
                 battle_crop, row_pixels, idx, y0, width, y1 - y0
             )
             entities.append(entity)
-            reasons.extend(row_reasons)
-            confidences.append(entity.classification_confidence)
+            per_entity_reasons.append(row_reasons)
 
+        entities, per_entity_reasons = self._classify_repeated_names(
+            entities, per_entity_reasons
+        )
+        reasons = [r for rs in per_entity_reasons for r in rs]
+        confidences = [e.classification_confidence for e in entities]
         entities = self._assign_stable_ids(entities)
 
         if not entities:
@@ -311,13 +319,27 @@ class BattleDetector:
                 reasons.append(reading.reason)
             if not reading.text.strip():
                 reasons.append("battle_ocr_empty")
-            elif (
-                reading.confidence is not None
-                and reading.confidence < self.min_ocr_confidence
-            ):
-                reasons.append("battle_ocr_low_confidence")
 
         entity_type, confidence = self._classify(parsed)
+        # Mean OCR confidence is dragged down by the card icon and
+        # the HP-bar glyphs.  A complete structured parse (name +
+        # HP numbers + confident classification) is stronger
+        # evidence than that mean; only degrade on low confidence
+        # when the parse is incomplete or confidence is very low.
+        if (
+            reading.text.strip()
+            and reading.confidence is not None
+            and reading.confidence < self.min_ocr_confidence
+            and not (
+                parsed.name
+                and parsed.hp_current is not None
+                and parsed.hp_max
+                and entity_type is not EntityType.UNKNOWN
+                and confidence >= self.min_classification_confidence
+                and reading.confidence >= 0.35
+            )
+        ):
+            reasons.append("battle_ocr_low_confidence")
         if entity_type is EntityType.UNKNOWN:
             reasons.append("unclassified_battle_entity")
         elif confidence < self.min_classification_confidence:
@@ -379,6 +401,46 @@ class BattleDetector:
         ):
             return EntityType.MONSTER, 0.90
         return EntityType.UNKNOWN, 0.35
+
+    @staticmethod
+    def _classify_repeated_names(entities, per_entity_reasons):
+        """Identical name repeated in one list => monster cards.
+
+        Player names are unique, so the same name appearing two or
+        more times with HP numbers and no level/vocation line
+        cannot be distinct players (observed: three "Wasp 35/35"
+        cards).  Known NPC/summon/creature classification already
+        ran per row and wins; a single unknown name stays UNKNOWN
+        and degrades (fail closed).
+        """
+        from dataclasses import replace
+
+        counts: Dict[str, int] = {}
+        for entity in entities:
+            key = _normalize(entity.name)
+            if key and entity.name != "Unknown entity":
+                counts[key] = counts.get(key, 0) + 1
+        result, result_reasons = [], []
+        for entity, reasons in zip(entities, per_entity_reasons):
+            if (
+                entity.entity_type is EntityType.UNKNOWN
+                and counts.get(_normalize(entity.name), 0) >= 2
+                and entity.level is None
+                and entity.hp_max
+            ):
+                entity = replace(
+                    entity,
+                    entity_type=EntityType.MONSTER,
+                    classification_confidence=0.80,
+                )
+                reasons = [
+                    r for r in reasons
+                    if r not in ("unclassified_battle_entity",
+                                 "battle_ocr_low_confidence")
+                ]
+            result.append(entity)
+            result_reasons.append(reasons)
+        return result, result_reasons
 
     @staticmethod
     def _assign_stable_ids(
@@ -459,10 +521,17 @@ class BattleDetector:
     # -- visual helpers ----------------------------------------------------
     @staticmethod
     def _is_entity_row(row_pixels) -> bool:
+        # Empty panel below the cards is ~78 grey in the fullscreen
+        # client; a real card always has a bright name and HP bar.
+        # Require a small cluster of bright pixels so empty panel
+        # rows do not become phantom entities.
+        bright = 0
         for row in row_pixels:
             for px in row:
-                if px[0] > 50 or px[1] > 50 or px[2] > 50:
-                    return True
+                if max(px) >= 110:
+                    bright += 1
+                    if bright >= 4:
+                        return True
         return False
 
     @staticmethod

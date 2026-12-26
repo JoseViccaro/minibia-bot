@@ -1,0 +1,213 @@
+"""Fullscreen perception fixes from Jose's 2026-12-26 capture.
+
+Game fullscreen on his Mac (logical 1470x956): battle list showed
+three "Wasp 35 / 35" monster cards (no LVL/vocation line) and chat
+with Default active, yet OBSERVATION SUMMARY reported 0 good ticks:
+battle_ocr_low_confidence;unclassified_battle_entity and
+active_channel_unknown.  Root causes measured on the real capture:
+the windowed web_desktop preset put the battle ROI on the cards
+without the header (112/56 geometry vs real 44px cards under a 26px
+header), chat tab centres were shifted by one tab, "Wasp" was not a
+known creature, and empty panel rows became phantom entities.
+"""
+from __future__ import annotations
+
+import unittest
+
+from app.config import BotConfig
+from core.models import EntityType, PerceptionStatus
+from perception.battle_detector import BattleDetector, parse_battle_row_text
+from perception.ocr import OCRReading
+
+try:
+    from PIL import Image, ImageDraw
+except ImportError:  # pragma: no cover
+    Image = None
+
+
+class FakeOCR:
+    available = True
+    unavailable_reason = None
+
+    def __init__(self, readings, confidence=0.42):
+        self.readings = list(readings)
+        self.confidence = confidence
+
+    def read(self, image, *, psm=None):
+        text = self.readings.pop(0) if self.readings else ""
+        return OCRReading(text=text, confidence=self.confidence)
+
+
+def wasp_battle_crop(cards=3):
+    """224x295 fullscreen battle ROI: 26px header, 44px cards."""
+    img = Image.new("RGB", (224, 295), (30, 30, 34))
+    draw = ImageDraw.Draw(img)
+    draw.text((12, 6), "Battle", fill=(230, 230, 230))
+    for idx in range(cards):
+        y0 = 26 + idx * 44
+        draw.rectangle([2, y0 + 1, 220, y0 + 41], fill=(24, 24, 28))
+        draw.text((8, y0 + 4), "Wasp", fill=(60, 220, 80))
+        draw.rectangle([8, y0 + 24, 200, y0 + 34], fill=(0, 220, 0))
+    # Empty panel below the cards (~78 grey in the real client).
+    draw.rectangle([0, 26 + cards * 44, 224, 295], fill=(78, 78, 78))
+    return img
+
+
+@unittest.skipIf(Image is None, "Pillow not installed")
+class TestFullscreenBattle(unittest.TestCase):
+    def test_geometry_and_roi(self):
+        config = BotConfig(perception_layout="web_desktop_fullscreen")
+        detector = config.make_battle_detector()
+        self.assertEqual(detector.effective_geometry(224), (44, 26))
+        rois = config.roi_definitions
+        self.assertAlmostEqual(rois["battle_list"].top_ratio, 474 / 956)
+        self.assertAlmostEqual(rois["chat"].left_ratio, 178 / 1470)
+
+    def test_three_wasp_cards_classify_monster_despite_low_ocr_conf(self):
+        detector = BotConfig(
+            perception_layout="web_desktop_fullscreen"
+        ).make_battle_detector()
+        detector.ocr_reader = FakeOCR(
+            ["Battle"] + ["Wasp\n35 / 35"] * 3, confidence=0.42
+        )
+        result = detector.detect(wasp_battle_crop())
+        self.assertEqual(len(result.entities), 3)
+        self.assertTrue(all(e.entity_type is EntityType.MONSTER
+                            for e in result.entities))
+        self.assertEqual([e.hp_current for e in result.entities], [35] * 3)
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+    def test_empty_panel_rows_are_not_phantom_entities(self):
+        detector = BotConfig(
+            perception_layout="web_desktop_fullscreen"
+        ).make_battle_detector()
+        detector.ocr_reader = FakeOCR(["Battle"], confidence=0.9)
+        result = detector.detect(wasp_battle_crop(cards=0))
+        self.assertEqual(result.entities, [])
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+    def test_repeated_unknown_name_is_monster_single_is_not(self):
+        detector = BattleDetector(row_height=44, header_height=26)
+        detector.ocr_reader = FakeOCR(
+            ["Battle"] + ["Zzq Beast\n50 / 50"] * 3, confidence=0.9
+        )
+        result = detector.detect(wasp_battle_crop())
+        self.assertTrue(all(e.entity_type is EntityType.MONSTER
+                            for e in result.entities))
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+        detector.ocr_reader = FakeOCR(
+            ["Battle", "Zzq Beast\n50 / 50"], confidence=0.9
+        )
+        result = detector.detect(wasp_battle_crop(cards=1))
+        self.assertEqual(result.entities[0].entity_type, EntityType.UNKNOWN)
+        self.assertEqual(result.quality.status, PerceptionStatus.DEGRADED)
+
+    def test_player_level_vocation_still_wins_over_creature_name(self):
+        parsed = parse_battle_row_text("Wasp\nLVL 32 [MS]\n305 / 305")
+        detector = BattleDetector()
+        entity_type, _ = detector._classify(parsed)
+        self.assertIs(entity_type, EntityType.PLAYER)
+
+    def test_low_ocr_confidence_still_degrades_incomplete_parse(self):
+        detector = BattleDetector(row_height=44, header_height=26)
+        detector.ocr_reader = FakeOCR(["Battle", "Wasp"], confidence=0.42)
+        result = detector.detect(wasp_battle_crop(cards=1))
+        self.assertEqual(result.quality.status, PerceptionStatus.DEGRADED)
+        self.assertIn("battle_ocr_low_confidence", result.quality.reason)
+
+
+@unittest.skipIf(Image is None, "Pillow not installed")
+class TestFullscreenChat(unittest.TestCase):
+    def test_default_tab_detected_at_fullscreen_centres(self):
+        # Chat ROI 1049x146; tab centres measured 2026-12-26.
+        img = Image.new("RGB", (1049, 146), (20, 20, 24))
+        draw = ImageDraw.Draw(img)
+        channels = ["Default", "Console", "Loot", "World",
+                    "Trade", "Help", "Team"]
+        centres = (0.088, 0.150, 0.197, 0.255, 0.312, 0.364, 0.421)
+        for idx, (name, ratio) in enumerate(zip(channels, centres)):
+            cx = int(ratio * 1049)
+            fill = (240, 240, 240) if name in ("Default", "Loot") \
+                else (240, 150, 40)
+            draw.text((cx - 20, 7), name, fill=fill)
+            if idx == 0:
+                draw.rectangle([cx - 35, 1, cx + 35, 25],
+                               outline=(240, 210, 40), width=2)
+        draw.text((10, 45), "11:22 Impulso [86] says: utani gran hur",
+                  fill=(240, 150, 40))
+        draw.text((10, 120), "Press Enter to unlock.",
+                  fill=(150, 150, 150))
+        detector = BotConfig(
+            perception_layout="web_desktop_fullscreen"
+        ).make_chat_detector()
+        detector.ocr_reader = FakeOCR([
+            "Default Console Loot World Trade Help Team\n"
+            "11:22 Impulso [86] says: utani gran hur\n"
+            "Press Enter to unlock."
+        ], confidence=0.9)
+        result = detector.detect(img, timestamp=1000.0)
+        self.assertEqual(result.active_channel, "Default")
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+@unittest.skipIf(Image is None, "Pillow not installed")
+class TestSafariLayout(unittest.TestCase):
+    """Safari maximised (toolbar visible), Tritenks capture 2026-12-26."""
+
+    def test_geometry_and_rois(self):
+        config = BotConfig(perception_layout="web_desktop_safari")
+        self.assertEqual(config.make_battle_detector().effective_geometry(225), (44, 26))
+        rois = config.roi_definitions
+        self.assertAlmostEqual(rois["battle_list"].left_ratio, 1245 / 1470)
+        self.assertAlmostEqual(rois["battle_list"].top_ratio, 520 / 956)
+        self.assertAlmostEqual(rois["chat"].left_ratio, 215 / 1470)
+        self.assertAlmostEqual(rois["chat"].top_ratio, 803 / 956)
+        self.assertAlmostEqual(rois["vitals"].width_ratio, 213 / 1470)
+
+    def test_empty_battle_ok_and_dwarf_known(self):
+        config = BotConfig(perception_layout="web_desktop_safari")
+        detector = config.make_battle_detector()
+        detector.ocr_reader = FakeOCR(["Battle"], confidence=0.9)
+        result = detector.detect(wasp_battle_crop(cards=0))
+        self.assertEqual(result.entities, [])
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+        self.assertIn("Rotworm", config.known_creature_names)
+        self.assertIn("Dwarf", config.known_creature_names)
+        parsed = parse_battle_row_text("Dwarf\n90 / 90")
+        entity_type, _ = detector._classify(parsed)
+        self.assertIs(entity_type, EntityType.MONSTER)
+
+    def test_default_tab_detected_at_safari_centres(self):
+        img = Image.new("RGB", (1030, 139), (20, 20, 24))
+        draw = ImageDraw.Draw(img)
+        channels = ["Default", "Console", "Loot", "World",
+                    "Trade", "Help", "Team"]
+        centres = (0.087, 0.166, 0.227, 0.282, 0.340, 0.403, 0.466)
+        for idx, (name, ratio) in enumerate(zip(channels, centres)):
+            cx = int(ratio * 1030)
+            fill = (240, 240, 240) if name in ("Default", "Loot") \
+                else (240, 150, 40)
+            draw.text((cx - 20, 6), name, fill=fill)
+            if idx == 0:
+                draw.rectangle([cx - 35, 1, cx + 35, 23],
+                               outline=(240, 210, 40), width=2)
+        draw.text((10, 60), "No messages in channel Default.",
+                  fill=(240, 240, 240))
+        draw.text((10, 118), "Press Enter to unlock.",
+                  fill=(150, 150, 150))
+        detector = BotConfig(
+            perception_layout="web_desktop_safari"
+        ).make_chat_detector()
+        detector.ocr_reader = FakeOCR([
+            "Default Console Loot World Trade Help Team\n"
+            "No messages in channel Default.\n"
+            "Press Enter to unlock."
+        ], confidence=0.9)
+        result = detector.detect(img, timestamp=1000.0)
+        self.assertEqual(result.active_channel, "Default")
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
