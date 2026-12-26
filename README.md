@@ -154,7 +154,7 @@ Set the starting mode with `BOT_MODE` in `.env`, or switch it from the
 dashboard. Movement uses WASD by default (`MOVE_KEYS=wasd`, W/A/S/D =
 north/west/south/east, as in the Minibia web client); set
 `MOVE_KEYS=arrows` for an arrow-key client. `MOVE_PRESS_MS` (default
-30) is how long each movement key is held for one tile step.
+150) is how long each movement key is held for one tile step.
 
 ## Perception reliability (fail closed)
 

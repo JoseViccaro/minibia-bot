@@ -98,7 +98,7 @@ class MacOSGameInterface(GameInterface):
         cooldown_ms: int = 200,
         attack_hotkey: str = "SPACE",
         move_keys: str = "wasd",
-        move_press_ms: int = 30,
+        move_press_ms: int = 150,
         poster: Optional[Callable[..., bool]] = None,
         trusted: Optional[Callable[[], bool]] = None,
     ) -> None:

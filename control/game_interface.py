@@ -158,7 +158,7 @@ def create_game_interface(
     window_locator_factory: Optional[Callable[[], object]] = None,
     attack_hotkey: str = "SPACE",
     move_keys: str = "wasd",
-    move_press_ms: int = 30,
+    move_press_ms: int = 150,
 ) -> ControlSelection:
     """Central factory: build the GameInterface for ``mode``/platform.
 

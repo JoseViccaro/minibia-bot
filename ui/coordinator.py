@@ -76,6 +76,8 @@ class AgentCoordinator:
         self._current_route_name: Optional[str] = None
         self.route_recorder: Optional[RouteRecorder] = None
         self._record_origin_calibrated = False
+        self._pending_route_origin = None
+        self._last_foreground_reliable = False
         self._perception_degraded_since: Dict[str, float] = {}
         self._fps: float = 0.0
         self._last_tick_time: float = 0.0
@@ -279,10 +281,21 @@ class AgentCoordinator:
                     # at their first waypoint: calibrate there so the
                     # bot repeats the walk from the recording start.
                     if route is not None and route.waypoints and "relative_origin" in (route.tags or []):
-                        calibrate = getattr(getattr(self.agent, "perception", None), "calibrate_position", None)
-                        if callable(calibrate):
-                            calibrate(route.waypoints[0].position, source="route_relative_origin")
-                            logger.info("Calibrated relative route origin at %s", route.waypoints[0].position)
+                        # Do NOT calibrate at LOAD time: the operator
+                        # loads from the dashboard, then walks to the
+                        # recording start. Calibrating here anchors the
+                        # origin wherever they happened to stand and
+                        # every waypoint is offset by that walk. Align
+                        # on the first foreground tick in a moving mode
+                        # instead (see _maybe_align_route_origin).
+                        self._pending_route_origin = route.waypoints[0].position
+                        logger.info(
+                            "Route origin pending: stand on the recording "
+                            "start tile, apply CAVEBOT and bring the game "
+                            "to the front to align"
+                        )
+                    else:
+                        self._pending_route_origin = None
                     self.agent.load_route(route)
                     with self._state_lock:
                         self._current_route_name = route.name if route else None
@@ -292,6 +305,30 @@ class AgentCoordinator:
                 break
             except Exception as exc:
                 logger.error(f"Error processing command {cmd_type}: {exc}")
+
+
+    def _maybe_align_route_origin(self) -> None:
+        """Align a relative route origin where the character stands.
+
+        Runs before capture, gated on the previous tick having seen
+        the game in the foreground (capture+vitals reliable) and a
+        mode that can move, so LOAD order no longer matters: load,
+        walk to the start tile, apply CAVEBOT, bring the game front.
+        """
+        if self._pending_route_origin is None:
+            return
+        if self.effective_mode not in (BotMode.CAVEBOT, BotMode.AUTONOMOUS):
+            return
+        if not self._last_foreground_reliable:
+            return
+        calibrate = getattr(getattr(self.agent, "perception", None), "calibrate_position", None)
+        if callable(calibrate):
+            calibrate(self._pending_route_origin, source="route_relative_origin")
+            logger.info(
+                "Route origin aligned here at %s; following the route",
+                self._pending_route_origin,
+            )
+        self._pending_route_origin = None
 
 
     def _feed_route_recorder(self, perception_tick: Optional[PerceptionTick]) -> None:
@@ -358,6 +395,7 @@ class AgentCoordinator:
 
             # 1. Process queued commands
             self._process_commands()
+            self._maybe_align_route_origin()
 
             # 2. Execute tick step: ONE capture shared by decision,
             # telemetry and the JPEG stream (same frame/timestamp).
@@ -377,6 +415,12 @@ class AgentCoordinator:
                 logger.exception(f"Error in coordinator loop tick {tick_count}: {e}")
 
             self._feed_route_recorder(perception_tick)
+            _gs = perception_tick.game_state if perception_tick else None
+            self._last_foreground_reliable = bool(
+                _gs is not None
+                and _gs.perception_quality.capture.is_reliable
+                and _gs.perception_quality.vitals.is_reliable
+            )
 
             # 3. Publish Telemetry & Frames from the same tick
             self._publish_telemetry_and_frames(perception_tick)

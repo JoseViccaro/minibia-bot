@@ -132,7 +132,7 @@ class TestMovementConfigAndFactory(unittest.TestCase):
     def test_config_defaults_wasd_30ms(self):
         config = BotConfig()
         self.assertEqual(config.move_keys, "wasd")
-        self.assertEqual(config.move_press_ms, 30)
+        self.assertEqual(config.move_press_ms, 150)
 
     def test_config_env_and_normalization(self):
         with patch.dict(os.environ, {
