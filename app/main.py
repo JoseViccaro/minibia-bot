@@ -436,9 +436,11 @@ class MiniBiaAgent:
             return perception_tick
 
         # Fail-closed gate: with any critical subsystem unreliable
-        # (capture/vitals/battle/tiles) there is no healing, attacking,
-        # recovery or route following on this tick. Actuation resumes
-        # automatically on the first reliable tick.
+        # (capture/vitals/battle) there is no healing, attacking,
+        # recovery or route following on this tick. Degraded tiles
+        # alone do not block heal/attack (they gate movement via
+        # quality.can_move). Actuation resumes automatically on the
+        # first reliable tick.
         if not quality.is_reliable_for_actuation:
             # Freeze targeting: an unreliable battle reading confirms
             # no deaths and drops no queued attackers.

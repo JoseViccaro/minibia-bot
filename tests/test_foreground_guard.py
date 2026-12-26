@@ -156,19 +156,21 @@ class TestObservationTracker(unittest.TestCase):
                 "3_tiles_low_confidence", confidence=0.9)),
             hp=85, mana=70, battle=1, channel="Default",
         ))
+        # Tiles gate movement only: that tick counts good for
+        # heal/attack actuation.
         self.assertEqual(
             tracker.counts,
-            {"good": 3, "degraded": 1, "foreground_lost": 5},
+            {"good": 4, "degraded": 0, "foreground_lost": 5},
         )
         line = tracker.summary_line()
         self.assertIn("OBSERVATION SUMMARY:", line)
-        self.assertIn("ticks buenos 3, degradados 1, sin juego al frente 5", line)
+        self.assertIn("ticks buenos 4, degradados 0, sin juego al frente 5", line)
         # Last reliable vitals/battle come from the degraded tick,
         # whose vitals and battle subsystems were reliable.
         self.assertIn("último HP/maná bueno 85.0%/70.0%", line)
         self.assertIn("battle 1 entidad", line)
         self.assertIn("canal chat Default", line)
-        self.assertIn("última degradación: tiles=DEGRADED", line)
+        self.assertNotIn("última degradación", line)
 
     def test_summary_without_any_good_reading_is_honest(self):
         tracker = ObservationTracker()
@@ -265,7 +267,7 @@ class TestAgentForegroundLogging(unittest.TestCase):
 
     def test_repeated_degraded_ticks_log_once(self):
         degraded = make_state(quality_with(
-            tiles=SubsystemQuality.degraded("3_tiles_low_confidence")))
+            battle=SubsystemQuality.degraded("battle_ocr_low_confidence")))
         messages = self._run([degraded] * 4 + [make_state()])
         warnings = [m for m in messages if "Perception degraded" in m]
         recovered = [m for m in messages if "Perception reliable again" in m]

@@ -395,13 +395,15 @@ class PerceptionQuality:
 
     Actuation policy (fail closed, granular by action):
 
-    - ``capture``, ``vitals``, ``battle`` and ``tiles`` are *critical*: if any
+    - ``capture``, ``vitals`` and ``battle`` are *critical*: if any
       of them is not ``OK`` the agent must not move, attack, follow a route
       or heal on that tick.
-    - ``position`` additionally gates every movement (route following,
-      recovery, combat approach) because steering needs real coordinates.
-      Healing and attacking do not need coordinates, so they are not blocked
-      by unknown position alone.
+    - ``tiles`` and ``position`` gate every movement (route following,
+      recovery, combat approach) because steering needs real terrain and
+      coordinates.  Healing and attacking need neither -- a dark cave
+      degrades tile classification (78 low-confidence tiles on Jose's
+      live run) while battle/vitals read fine, and blocking attack/heal
+      on tiles left the target alive mid-kill.
     - ``inventory`` is non-critical for now: no actuation consumes it yet,
       but its failure is still surfaced instead of defaulted silently.
     - ``chat`` is non-critical: unreadable chat blocks no actuation, it
@@ -416,7 +418,7 @@ class PerceptionQuality:
     position: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
     chat: SubsystemQuality = field(default_factory=SubsystemQuality.ok)
 
-    CRITICAL_SUBSYSTEMS: Tuple[str, ...] = ("capture", "vitals", "battle", "tiles")
+    CRITICAL_SUBSYSTEMS: Tuple[str, ...] = ("capture", "vitals", "battle")
     SUBSYSTEMS: Tuple[str, ...] = (
         "capture",
         "vitals",
@@ -491,6 +493,7 @@ class PerceptionQuality:
     def can_move(self) -> bool:
         return (
             self.is_reliable_for_actuation
+            and self.tiles.is_reliable
             and self.position.is_reliable
         )
 
