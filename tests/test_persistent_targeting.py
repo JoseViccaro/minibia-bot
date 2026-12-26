@@ -307,7 +307,7 @@ class TestTargetingAgentIntegration(unittest.TestCase):
 
         agent, control = self._agent(
             BotMode.CAVEBOT, [battle_monster("m1")],
-            unreachable_no_hp_progress_seconds=5.0,
+            unreachable_no_hp_progress_seconds=12.0,
             unreachable_min_attacks=3,
         )
         agent.load_route(Route(
@@ -315,14 +315,18 @@ class TestTargetingAgentIntegration(unittest.TestCase):
             waypoints=[Waypoint(position=Position(110, 100, 7),
                                 action=WaypointAction.WALK)],
         ))
-        for tick, t in enumerate((1000.0, 1002.0, 1004.0), start=1):
+        # Toggle semantics: one press on acquire, then spaced
+        # retries only because HP never progresses (5s default).
+        for tick, t in enumerate(
+            (1000.0, 1002.0, 1005.0, 1007.0, 1010.0), start=1
+        ):
             self._set_state(agent, [battle_monster("m1")], timestamp=t)
             agent._step(tick)
         self.assertEqual(control.attack.call_count, 3)
         control.move.assert_not_called()
         # No HP progress past the window: m1 ignored, route steering.
-        self._set_state(agent, [battle_monster("m1")], timestamp=1006.0)
-        agent._step(4)
+        self._set_state(agent, [battle_monster("m1")], timestamp=1013.0)
+        agent._step(6)
         control.move.assert_called_once()
         telemetry = agent.targeting_telemetry()
         self.assertEqual(telemetry["unreachable"][0]["id"], "m1")

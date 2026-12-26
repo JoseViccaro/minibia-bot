@@ -376,6 +376,9 @@ class MiniBiaAgent:
             logger.exception("stop_actions failed during mode switch")
         selection = self._control_factory(mode)
         self._apply_control_selection(selection)
+        # Toggle state is unknown across a mode switch: press the
+        # attack key once again on the next reliable combat tick.
+        self.combat_manager.reset_attack_engagement()
         self.config = replace(self.config, bot_mode=mode)
         if hasattr(self.perception, "mode"):
             self.perception.mode = mode
@@ -532,16 +535,25 @@ class MiniBiaAgent:
                     vitals.spell_or_item or "default"
                 ):
                     self.vitals_policy.record_action(vitals)
+                    logger.info(
+                        "Heal press: %s (HP %.1f%%, battle degraded)",
+                        vitals.spell_or_item,
+                        game_state.player.hp_percentage,
+                    )
                 self.route_controller.note_interruption(now)
                 self._log_tick(tick, game_state)
                 return perception_tick
             if self._battle_grace_applies(game_state, now):
-                active = self.combat_manager.active_target
-                if active is not None and self.combat_manager.can_attack(now):
-                    if self.control.attack(active.id):
-                        self.combat_manager.record_attack(
-                            now, target_id=active.id
-                        )
+                # Grace = do nothing: the attack toggle is already
+                # on for this target.  Re-pressing here (the old
+                # behaviour) toggled it OFF on degraded ticks and
+                # back on at the next reliable tick: the live
+                # attack/stop loop.  A first press is never made
+                # blind on a degraded tick either.
+                logger.debug(
+                    "Battle grace: holding attack toggle on %s",
+                    self.combat_manager.engaged_target_id,
+                )
                 self.route_controller.note_interruption(now)
                 self._log_tick(tick, game_state)
                 return perception_tick
@@ -578,6 +590,11 @@ class MiniBiaAgent:
             if vitals.executable:
                 if self.control.heal(vitals.spell_or_item or "default"):
                     self.vitals_policy.record_action(vitals)
+                    logger.info(
+                        "Heal press: %s (HP %.1f%%)",
+                        vitals.spell_or_item,
+                        game_state.player.hp_percentage,
+                    )
             # Healing need owns the tick (even on cooldown / observe
             # recommendation): no combat, recovery or route movement
             # while HP is at/below the heal threshold. Targeting only
@@ -610,10 +627,25 @@ class MiniBiaAgent:
                 if active_target is not None:
                     now = game_state.timestamp or time.time()
                     if engagement_status == EngagementStatus.ATTACKING:
-                        if self.permissions.can_attack and self.combat_manager.can_attack(now):
+                        # The attack hotkey toggles targeting: press
+                        # once per target, or as a spaced retry when
+                        # target HP makes no progress.  Never every
+                        # tick (that toggled the attack on/off live).
+                        reason = (
+                            self.combat_manager.attack_press_reason(now)
+                            if self.permissions.can_attack else None
+                        )
+                        if reason is not None:
                             if self.control.attack(active_target.id):
                                 self.combat_manager.record_attack(
                                     now, target_id=active_target.id
+                                )
+                                logger.info(
+                                    "Attack press: %s target=%s "
+                                    "reason=%s target_hp=%.1f%%",
+                                    self.config.attack_hotkey,
+                                    active_target.id, reason,
+                                    active_target.hp_percentage,
                                 )
                     elif engagement_status == EngagementStatus.APPROACHING and quality.can_move and self.permissions.can_move and active_target.position is not None:
                         dx = _sign(active_target.position.x - player_pos.x)
@@ -638,6 +670,11 @@ class MiniBiaAgent:
         if vitals.action is VitalsAction.BURN_MANA and vitals.executable:
             if self.control.cast_spell(vitals.spell_or_item or ""):
                 self.vitals_policy.record_action(vitals)
+                logger.info(
+                    "Mana burn press: %s (mana %.1f%%)",
+                    vitals.spell_or_item,
+                    game_state.player.mana_percentage,
+                )
 
         # 6. Step 5: Cave route (waypoints + bounded stuck recovery).
         # Only reached with no healing need and no reachable attacker.

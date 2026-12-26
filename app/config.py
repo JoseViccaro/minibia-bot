@@ -197,6 +197,9 @@ class BotConfig:
     routes_directory: str = "data/routes"
 
     combat_attack_cooldown_ms: int = 1000
+    # Attack hotkey toggles targeting: press once per target,
+    # re-press only after this long with no target HP progress.
+    attack_retry_no_progress_seconds: float = 5.0
     combat_target_strategy: str = "CLOSEST"
     combat_max_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -277,6 +280,9 @@ class BotConfig:
         check("grid_default_danger", self.grid_default_danger, 0.0, 1000.0)
         check("danger_decay_rate", self.danger_decay_rate, 0.0, 1.0, lo_exclusive=True)
         check("combat_attack_cooldown_ms", self.combat_attack_cooldown_ms, 0, 60000)
+        check("attack_retry_no_progress_seconds",
+              self.attack_retry_no_progress_seconds, 0.0, 3600.0,
+              lo_exclusive=True)
         check("combat_max_range", self.combat_max_range, 0.0, 100.0, lo_exclusive=True)
         check("switch_target_hp_diff", self.switch_target_hp_diff, 0.0, 100.0)
         check("unreachable_no_hp_progress_seconds",
@@ -435,6 +441,9 @@ class BotConfig:
             strategy = TargetStrategy.CLOSEST
         return CombatConfig(
             attack_cooldown_ms=self.combat_attack_cooldown_ms,
+            attack_retry_no_progress_seconds=(
+                self.attack_retry_no_progress_seconds
+            ),
             target_strategy=strategy,
             max_combat_range=self.combat_max_range,
             switch_target_hp_diff=self.switch_target_hp_diff,
@@ -729,6 +738,8 @@ class BotConfig:
             database_path=os.getenv("DATABASE_PATH", "data/minibia.db"),
             routes_directory=os.getenv("ROUTES_DIRECTORY", "data/routes"),
             combat_attack_cooldown_ms=_env_int("COMBAT_ATTACK_COOLDOWN_MS", "1000"),
+            attack_retry_no_progress_seconds=_env_float(
+                "ATTACK_RETRY_NO_PROGRESS_SECONDS", "5.0"),
             combat_target_strategy=os.getenv("COMBAT_TARGET_STRATEGY", "CLOSEST").upper(),
             combat_max_range=_env_float("COMBAT_MAX_RANGE", "7.0"),
             switch_target_hp_diff=_env_float("SWITCH_TARGET_HP_DIFF", "30.0"),

@@ -86,6 +86,11 @@ class UnreachableReason(str, Enum):
 class CombatConfig:
     """Configuration parameters for combat logic."""
     attack_cooldown_ms: int = 1000
+    # The attack hotkey TOGGLES targeting in the client (live
+    # 2026-12-26: pressing F1 every tick turned the attack on and
+    # off in a loop).  Press once per target; only re-press when
+    # the target HP has made no progress for this long.
+    attack_retry_no_progress_seconds: float = 5.0
     target_strategy: TargetStrategy = TargetStrategy.CLOSEST
     max_combat_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -102,6 +107,10 @@ class CombatConfig:
     def __post_init__(self) -> None:
         if self.attack_cooldown_ms < 0:
             raise ValueError("attack_cooldown_ms must be >= 0")
+        if self.attack_retry_no_progress_seconds <= 0:
+            raise ValueError(
+                "attack_retry_no_progress_seconds must be > 0"
+            )
         if self.max_combat_range <= 0:
             raise ValueError("max_combat_range must be > 0")
         for name in (
@@ -166,6 +175,12 @@ class CombatManager:
         self._active_target: Optional[Entity] = None
         self._status: EngagementStatus = EngagementStatus.IDLE
         self._last_attack_time: float = 0.0
+        # Toggle-hotkey engagement: which target the attack key was
+        # last pressed for, and when.  While engaged on the same
+        # target with HP dropping, the key must NOT be pressed
+        # again (that would toggle the attack off).
+        self._engaged_target_id: Optional[str] = None
+        self._last_press_at: Optional[float] = None
         self._records: Dict[str, TargetRecord] = {}
         self._history: List[TargetRecord] = []  # resolved, newest last
         self._events: List[Dict[str, Any]] = []
@@ -207,14 +222,63 @@ class CombatManager:
         cooldown_sec = self.config.attack_cooldown_ms / 1000.0
         return (now - self._last_attack_time) >= cooldown_sec
 
+    @property
+    def engaged_target_id(self) -> Optional[str]:
+        return self._engaged_target_id
+
+    def reset_attack_engagement(self) -> None:
+        """Forget the toggle state (mode switch, pause, stop).
+
+        The next reliable tick presses the attack key once again
+        instead of assuming a toggle state we no longer know.
+        """
+        self._engaged_target_id = None
+        self._last_press_at = None
+
+    def attack_press_reason(
+        self, timestamp: Optional[float] = None
+    ) -> Optional[str]:
+        """Why the attack hotkey should be pressed now, or None.
+
+        The hotkey toggles targeting, so pressing it every tick
+        (the old behaviour: 1s cooldown, ~1.3s ticks) switched the
+        attack on/off in a loop live.  Press only when acquiring
+        or switching target, or as a spaced retry when the target
+        HP has made no progress since the last press.  While HP
+        is dropping, never press.
+        """
+        record = self.active_record
+        if record is None or self._status is not EngagementStatus.ATTACKING:
+            return None
+        now = time.time() if timestamp is None else timestamp
+        if not self.can_attack(now):
+            return None
+        if self._engaged_target_id != record.entity.id:
+            return "new_target"
+        if self._last_press_at is None:
+            return "new_target"
+        if now - self._last_press_at < (
+            self.config.attack_retry_no_progress_seconds
+        ):
+            return None
+        if record.last_hp_progress_at > self._last_press_at:
+            # HP dropped since the press: the toggle is on and
+            # working.  Re-anchor the retry clock on the progress
+            # so a later stall is measured from the last drop.
+            self._last_press_at = record.last_hp_progress_at
+            return None
+        return "no_hp_progress_retry"
+
     def record_attack(
         self,
         timestamp: Optional[float] = None,
         target_id: Optional[str] = None,
     ) -> None:
-        """Record a *dispatched* attack (cooldown + progress evidence)."""
+        """Record a *dispatched* attack press (toggle engagement)."""
         now = time.time() if timestamp is None else timestamp
         self._last_attack_time = now
+        self._engaged_target_id = target_id or self._active_target_id
+        self._last_press_at = now
         record = self._records.get(target_id or self._active_target_id or "")
         if record is not None:
             if record.attacks_dispatched == 0:
@@ -248,6 +312,7 @@ class CombatManager:
         self._active_target_id = None
         self._active_target = None
         self._status = EngagementStatus.IDLE
+        self.reset_attack_engagement()
 
     # -- selection -----------------------------------------------------
     def select_target(self, player_pos: Position, hostiles: List[Entity]) -> Optional[Entity]:
@@ -402,6 +467,7 @@ class CombatManager:
             self._active_target_id = None
             self._active_target = None
             self._status = EngagementStatus.IDLE
+            self.reset_attack_engagement()
         self._event(
             "target_lost" if state is TargetState.LOST else "target_confirmed_dead_or_gone",
             record, now,
@@ -480,6 +546,7 @@ class CombatManager:
             self._active_target_id = None
             self._active_target = None
             self._status = EngagementStatus.IDLE
+            self.reset_attack_engagement()
         self._event("unreachable_marked", record, now, reason=reason.value)
 
     def _evaluate_unreachable_evidence(
@@ -568,6 +635,7 @@ class CombatManager:
             self._active_target_id = None
             self._active_target = None
             self._status = EngagementStatus.IDLE
+            self.reset_attack_engagement()
             return
 
         target = record.entity
@@ -629,6 +697,7 @@ class CombatManager:
         return {
             "engagement_status": self._status.value,
             "battle_reliable": self._battle_reliable,
+            "engaged_target_id": self._engaged_target_id,
             "queue_priority": self.config.target_queue_priority.value,
             "active_target": active.to_dict() if active else None,
             "queue": queue,

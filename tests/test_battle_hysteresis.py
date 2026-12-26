@@ -188,12 +188,14 @@ class TestBattleGrace(unittest.TestCase):
 
     def test_grace_keeps_attacking_through_degraded_ticks(self):
         self.engage()
-        # Alternating degraded ticks within the grace window.
+        # The attack hotkey toggles targeting: grace means holding
+        # the toggle on, NOT re-pressing (re-pressing on degraded
+        # ticks toggled the attack off live).  No press, no stop.
         for tick, ts in ((2, 1001.5), (3, 1003.0)):
             self.step(tick, make_state(
                 ts, battle_degraded=True, entities=[UNKNOWN_ROW],
             ))
-            self.control.attack.assert_called_with("monster:rotworm")
+            self.control.attack.assert_not_called()
             self.control.stop_actions.assert_not_called()
             self.control.reset_mock()
             self.control.attack.return_value = True
@@ -238,18 +240,21 @@ class TestBattleGrace(unittest.TestCase):
         self.step(2, make_state(
             1003.0, battle_degraded=True, entities=[UNKNOWN_ROW],
         ))
-        self.control.attack.assert_called()
+        self.control.attack.assert_not_called()
+        self.control.stop_actions.assert_not_called()
         self.control.reset_mock()
         self.control.attack.return_value = True
         # Reliable again well past the first window, then degraded
-        # shortly after: grace runs from the new reliable tick.
+        # shortly after: grace runs from the new reliable tick, so
+        # still no stop (and no toggle re-press).
         self.step(3, make_state(1010.0, entities=[ROTWORM]))
         self.control.reset_mock()
         self.control.attack.return_value = True
         self.step(4, make_state(
             1012.0, battle_degraded=True, entities=[UNKNOWN_ROW],
         ))
-        self.control.attack.assert_called_with("monster:rotworm")
+        self.control.attack.assert_not_called()
+        self.control.stop_actions.assert_not_called()
 
 
 if __name__ == "__main__":
