@@ -9,9 +9,11 @@ without getting permanently stuck.
 
 Rules enforced here:
 
-* Arrival is only ever confirmed from a *reliable* position reading.
-  With unreliable position the route pauses: no waypoint advance, no
-  steering, no stuck evidence, timers frozen.
+* Arrival is only ever confirmed from a *reliable* position reading
+  (strict, or bounded drift tolerated while clear odometry shifts
+  keep landing; arrival recalibrates drift away).  With unreliable
+  position the route pauses: no waypoint advance, no steering, no
+  stuck evidence, timers frozen.
 * Stuck is evidence-based, never assumed from an order: a dispatched
   step that leaves the reliable position unchanged is a blocked step;
   distance to the waypoint not improving for ``no_progress_seconds``,

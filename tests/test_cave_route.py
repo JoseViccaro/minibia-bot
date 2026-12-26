@@ -362,6 +362,16 @@ class TestAgentRouteIntegration(unittest.TestCase):
         self.assertEqual(telemetry["status"], "NAVIGATING")
         self.assertEqual(telemetry["waypoint_index"], 0)
 
+    def test_waypoint_arrival_recalibrates_odometry(self):
+        agent, perception = self._agent(self._state(1000.0))
+        agent.load_route(route_of((100, 100), (108, 100)))
+        calibrated = []
+        perception.calibrate_position = (
+            lambda pos, source="manual": calibrated.append((pos, source)))
+        agent._step(1)  # standing on waypoint 0: arrival recalibrates
+        self.assertEqual(
+            calibrated, [(Position(100, 100, Z), "waypoint_reached")])
+
     def test_route_failure_alerts_and_stops_moving(self):
         enclosed = Position(108, 100, Z)
         agent, perception = self._agent(self._state(1000.0))

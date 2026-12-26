@@ -126,6 +126,14 @@ class TestTrackerWalking(unittest.TestCase):
         tracker = PositionTracker(initial_position=Position(0, 0, 7))
         for _ in range(60):
             tracker.observe_displacement(DisplacementEstimate(1, 0, 0.85))
+        # Drift ~1.35 but clear shifts keep landing: tolerated, the
+        # estimate is the measured route (waypoint arrival resets).
+        self.assertTrue(tracker.estimate().drift_tolerated)
+        self.assertTrue(tracker.is_reliable)
+        # Past the tolerance cap it fails closed even with clear shifts.
+        for _ in range(140):
+            tracker.observe_displacement(DisplacementEstimate(1, 0, 0.85))
+        self.assertGreaterEqual(tracker.estimate().drift_tiles, 4.0)
         self.assertFalse(tracker.is_reliable)
 
 
