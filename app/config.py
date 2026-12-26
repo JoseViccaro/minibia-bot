@@ -172,6 +172,14 @@ class BotConfig:
     move_keys: str = "wasd"
     # How long each movement key is held for one tile step.
     move_press_ms: int = 150
+    # Route navigation: "click" lets the game client pathfind to a
+    # clicked tile toward the waypoint (Tibia-style click-to-move);
+    # "wasd" is the previous held-key steering. Click falls back to
+    # WASD when unsupported or when clicks stop moving the character.
+    route_navigation: str = "click"
+    viewport_center_x: int = 730
+    viewport_center_y: int = 442
+    viewport_tile_px: float = 58.7
     heal_cooldown_ms: int = 1000
     # Mana burn (e.g. utani hur at near-full mana). Only ever executes
     # in CAVEBOT/AUTONOMOUS with reliable vitals and safe HP.
@@ -747,6 +755,11 @@ class BotConfig:
             attack_hotkey=os.getenv("ATTACK_HOTKEY", "SPACE"),
             move_keys=os.getenv("MOVE_KEYS", "wasd"),
             move_press_ms=_env_int("MOVE_PRESS_MS", "150"),
+            route_navigation=os.getenv(
+                "ROUTE_NAVIGATION", "click").strip().lower(),
+            viewport_center_x=_env_int("VIEWPORT_CENTER_X", "730"),
+            viewport_center_y=_env_int("VIEWPORT_CENTER_Y", "442"),
+            viewport_tile_px=_env_float("VIEWPORT_TILE_PX", "58.7"),
             heal_cooldown_ms=_env_int("HEAL_COOLDOWN_MS", "1000"),
             mana_burn_enabled=_env_bool("MANA_BURN_ENABLED", True),
             mana_burn_threshold_percent=_env_float("MANA_BURN_THRESHOLD_PERCENT", "95.0"),

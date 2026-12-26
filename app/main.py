@@ -191,6 +191,10 @@ class MiniBiaAgent:
         self.alert_pause_requested = False
         self.alert_stop_requested = False
         self._alert_paused = False
+        self._last_route_click_at = 0.0
+        self._last_route_click_pos = None
+        self._route_click_no_move = 0
+        self._route_click_fallback_until = 0.0
 
         self._running = False
         # Tick accounting for transition-only perception logging and
@@ -633,7 +637,53 @@ class MiniBiaAgent:
             )
             dispatched = False
             held = False
-            if (distance > 2
+            clicked = False
+            # Click-to-move first: the client pathfinds around rocks
+            # instead of cardinal steering into them. Click the tile
+            # toward the waypoint (clamped to the visible viewport),
+            # at most every 2.5s; if clicks stop moving the character
+            # (unsupported / blocked), fall back to WASD for a while.
+            if (getattr(self.config, "route_navigation", "wasd") == "click"
+                    and waypoint is not None and distance > 1
+                    and decision.status is not RouteStatus.RECOVERING
+                    and now >= self._route_click_fallback_until
+                    and getattr(self.control,
+                                "supports_click_navigation", False) is True):
+                if now - self._last_route_click_at >= 2.5:
+                    if (self._last_route_click_pos is not None
+                            and player_pos == self._last_route_click_pos):
+                        self._route_click_no_move += 1
+                    else:
+                        self._route_click_no_move = 0
+                    if self._route_click_no_move >= 2:
+                        self._route_click_fallback_until = now + 15.0
+                        self._route_click_no_move = 0
+                        logger.info(
+                            "Route click navigation not moving the "
+                            "character; WASD fallback for 15s")
+                    else:
+                        dx = max(-5, min(5, waypoint.x - player_pos.x))
+                        dy = max(-4, min(4, waypoint.y - player_pos.y))
+                        tile = float(getattr(
+                            self.config, "viewport_tile_px", 58.7))
+                        cx = int(getattr(
+                            self.config, "viewport_center_x", 730)
+                            + dx * tile)
+                        cy = int(getattr(
+                            self.config, "viewport_center_y", 442)
+                            + dy * tile)
+                        click = getattr(self.control, "click_at", None)
+                        if callable(click) and click(cx, cy):
+                            dispatched = True
+                            clicked = True
+                            self._last_route_click_at = now
+                            self._last_route_click_pos = player_pos
+                else:
+                    # Between clicks the client is walking; do not
+                    # fight it with WASD presses.
+                    dispatched = True
+                    clicked = True
+            if not dispatched and (distance > 2
                     and decision.status is not RouteStatus.RECOVERING
                     and getattr(self.control, "supports_held_movement", False) is True):
                 hold = getattr(self.control, "hold_move", None)
@@ -650,7 +700,7 @@ class MiniBiaAgent:
                     "Route step: %s waypoint=%s%s%s",
                     decision.direction.value,
                     decision.waypoint_index,
-                    " (held)" if held else "",
+                    " (click)" if clicked else (" (held)" if held else ""),
                     " (battle degraded)" if degraded_battle else "",
                 )
             return

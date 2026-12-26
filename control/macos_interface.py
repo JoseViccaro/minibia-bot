@@ -83,6 +83,15 @@ def _load_frameworks():
         ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool,
     ]
     quartz.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+
+    class _CGPoint(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    quartz._CGPoint = _CGPoint
+    quartz.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+    quartz.CGEventCreateMouseEvent.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32,
+    ]
     quartz.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
     quartz.CFRelease.argtypes = [ctypes.c_void_p]
     app_services.AXIsProcessTrusted.restype = ctypes.c_bool
@@ -91,6 +100,7 @@ def _load_frameworks():
 
 class MacOSGameInterface(GameInterface):
     supports_held_movement = True
+    supports_click_navigation = True
     """Keyboard-only actuator for macOS (hotkeys + movement keys)."""
 
     def __init__(
@@ -101,6 +111,7 @@ class MacOSGameInterface(GameInterface):
         move_keys: str = "wasd",
         move_press_ms: int = 150,
         poster: Optional[Callable[..., bool]] = None,
+        mouse_poster: Optional[Callable[..., bool]] = None,
         trusted: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.cooldown_ms = cooldown_ms
@@ -111,8 +122,26 @@ class MacOSGameInterface(GameInterface):
         self.move_press_ms = move_press_ms
         self._last_dispatch: Dict[str, float] = {}
         self._held_move_keycodes: list = []
+        self._mouse_poster = mouse_poster
         if poster is None or trusted is None:
             quartz, app_services = _load_frameworks()
+            if mouse_poster is None:
+                def mouse_poster(x: float, y: float, down: bool) -> bool:
+                    # kCGEventLeftMouseDown=1, LeftMouseUp=2,
+                    # kCGMouseButtonLeft=0. Coordinates are logical
+                    # points, same space as the 1470x956 capture.
+                    event = quartz.CGEventCreateMouseEvent(
+                        None, 1 if down else 2,
+                        quartz._CGPoint(float(x), float(y)), 0,
+                    )
+                    if not event:
+                        return False
+                    try:
+                        quartz.CGEventPost(_KCG_HID_EVENT_TAP, event)
+                    finally:
+                        quartz.CFRelease(event)
+                    return True
+                self._mouse_poster = mouse_poster
             if trusted is None:
                 trusted = lambda: bool(app_services.AXIsProcessTrusted())
             if poster is None:
@@ -270,6 +299,17 @@ class MacOSGameInterface(GameInterface):
         for keycode in reversed(self._held_move_keycodes):
             self._post(keycode, False)
         self._held_move_keycodes = []
+
+    def click_at(self, client_x: int, client_y: int,
+                 button: str = "left") -> bool:
+        """Left-click at logical screen points (click-to-move)."""
+        if button != "left" or self._mouse_poster is None:
+            return False
+        self.release_move()
+        if not self._mouse_poster(client_x, client_y, True):
+            return False
+        time.sleep(0.05)
+        return bool(self._mouse_poster(client_x, client_y, False))
 
     def stop_actions(self) -> None:
         self.release_move()

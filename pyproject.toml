@@ -39,6 +39,9 @@ perception = [
     # Optional OCR for battle-list/chat names. Also needs the system
     # tesseract binary; without either, perception degrades honestly.
     "pytesseract>=0.3.10",
+    # Apple Vision OCR on macOS (faster/more accurate than tesseract
+    # on small UI text); default_ocr_reader prefers it when present.
+    "ocrmac>=1.0; sys_platform == 'darwin'",
 ]
 dashboard = [
     "fastapi>=0.100.0",

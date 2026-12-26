@@ -253,8 +253,100 @@ def _channel_max(a, b):
     return ImageChops.lighter(a, b)
 
 
+class VisionOCRReader:
+    """Apple Vision OCR via the optional ``ocrmac`` package (macOS).
+
+    Native Vision is far faster and more accurate on small coloured
+    UI text than Tesseract, which was the tick bottleneck live
+    (battle degraded on most ticks). Same OCRReader contract; any
+    failure degrades honestly.
+    """
+
+    def __init__(self, *, enabled: bool = True) -> None:
+        self.enabled = enabled
+        self._available: Optional[bool] = None
+        self._reason: Optional[str] = None
+
+    @property
+    def available(self) -> bool:
+        if self._available is None:
+            self._probe()
+        return bool(self._available)
+
+    @property
+    def unavailable_reason(self) -> Optional[str]:
+        if self._available is None:
+            self._probe()
+        return self._reason
+
+    def _probe(self) -> None:
+        if not self.enabled:
+            self._available = False
+            self._reason = "ocr_disabled"
+            return
+        try:
+            import ocrmac  # noqa: F401
+        except Exception:
+            self._available = False
+            self._reason = "ocr_unavailable:ocrmac_not_installed"
+            return
+        self._available = True
+        self._reason = None
+
+    def read(self, image: Any, *, psm: Optional[int] = None) -> OCRReading:
+        if not self.available:
+            return OCRReading.unavailable(self._reason or "ocr_unavailable")
+        pil = to_pil_image(image)
+        if pil is None:
+            return OCRReading(text="", confidence=0.0, available=True,
+                              reason="ocr_unsupported_image")
+        try:
+            from ocrmac import ocrmac as _ocrmac
+
+            if pil.mode != "RGB":
+                pil = pil.convert("RGB")
+            # Vision wants dark-on-light less than Tesseract; feed the
+            # crop as-is but upscaled so small rows read reliably.
+            if pil.height > 0 and pil.height < 160:
+                factor = min(4, -(-160 // pil.height))
+                pil = pil.resize(
+                    (pil.width * factor, pil.height * factor))
+            annotations = _ocrmac.OCR(pil).recognize()
+            lines = []
+            confidences = []
+            for item in annotations or []:
+                # ocrmac: (text, confidence, bbox)
+                text = str(item[0]).strip()
+                if text:
+                    lines.append(text)
+                try:
+                    confidences.append(float(item[1]))
+                except Exception:
+                    pass
+            confidence = (
+                sum(confidences) / len(confidences) if confidences else None
+            )
+            return OCRReading(
+                text="\n".join(lines), confidence=confidence, available=True)
+        except Exception as exc:
+            return OCRReading(
+                text="", confidence=0.0, available=True,
+                reason=f"ocr_error:{type(exc).__name__}",
+            )
+
+
 def default_ocr_reader(
     *, enabled: bool = True, language: str = "eng"
 ) -> OCRReader:
-    """Production OCR reader (may report itself unavailable)."""
+    """Production OCR reader: Apple Vision on macOS when available.
+
+    Falls back to Tesseract elsewhere / when ocrmac is not installed,
+    so behaviour never regresses below the previous engine.
+    """
+    import sys
+
+    if enabled and sys.platform == "darwin":
+        vision = VisionOCRReader(enabled=enabled)
+        if vision.available:
+            return vision
     return TesseractOCRReader(enabled=enabled, language=language)
