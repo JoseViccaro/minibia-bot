@@ -6,14 +6,21 @@ the screen capture already assumes. Requires Accessibility
 permission for the process running the bot (Terminal / the Python
 interpreter): without it CGEventPost silently drops events, so the
 constructor checks AXIsProcessTrusted and refuses to pretend.
-Function keys are posted as real F-key keycodes; whether F3 means
-"F3" or a media action depends on the user's macOS keyboard setting
-("Use F1, F2, etc. as standard function keys" / fn key), which is
-documented for the supervised test instead of guessed here.
+Function keys are posted as real F-key keycodes WITH the
+kCGEventFlagMaskSecondaryFn flag -- the same flag a physical
+fn+F6 press carries. Without it macOS treats the bare keycode as
+the media/system key printed on the keycap (F5 = Dictation,
+F6 = Do Not Disturb, F3 = Mission Control) and can pop the
+"enable Dictation?" dialog even with Dictation switched off,
+because the system shortcut layer sees a microphone-key press.
+With the fn flag the event is a standard F1..F12 press for the
+focused app regardless of the "Use F1, F2, etc. as standard
+function keys" setting, and no system function fires.
 """
 from __future__ import annotations
 
 import ctypes
+import inspect
 import time
 from typing import Callable, Dict, Optional
 
@@ -42,6 +49,22 @@ KEY_CODES: Dict[str, int] = {
 
 _KCG_HID_EVENT_TAP = 0
 
+# kCGEventFlagMaskSecondaryFn: the fn modifier. Required on F-key
+# events so macOS delivers a standard function key instead of the
+# media/system action (Dictation on F5, Do Not Disturb on F6...).
+EVENT_FLAG_SECONDARY_FN = 1 << 23
+
+FUNCTION_KEY_CODES = frozenset(
+    KEY_CODES[f"F{i}"] for i in range(1, 13)
+)
+
+
+def event_flags_for_keycode(keycode: int) -> int:
+    """Quartz flags for a keycode: fn flag for F1..F12, else none."""
+    if keycode in FUNCTION_KEY_CODES:
+        return EVENT_FLAG_SECONDARY_FN
+    return 0
+
 
 class MacOSControlUnavailable(RuntimeError):
     """Raised when Quartz posting cannot work (no Accessibility)."""
@@ -60,6 +83,7 @@ def _load_frameworks():
         ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool,
     ]
     quartz.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    quartz.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
     quartz.CFRelease.argtypes = [ctypes.c_void_p]
     app_services.AXIsProcessTrusted.restype = ctypes.c_bool
     return quartz, app_services
@@ -75,7 +99,7 @@ class MacOSGameInterface(GameInterface):
         attack_hotkey: str = "SPACE",
         move_keys: str = "wasd",
         move_press_ms: int = 30,
-        poster: Optional[Callable[[int, bool], bool]] = None,
+        poster: Optional[Callable[..., bool]] = None,
         trusted: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.cooldown_ms = cooldown_ms
@@ -90,13 +114,16 @@ class MacOSGameInterface(GameInterface):
             if trusted is None:
                 trusted = lambda: bool(app_services.AXIsProcessTrusted())
             if poster is None:
-                def poster(keycode: int, key_down: bool) -> bool:
+                def poster(keycode: int, key_down: bool,
+                           flags: int = 0) -> bool:
                     event = quartz.CGEventCreateKeyboardEvent(
                         None, keycode, key_down
                     )
                     if not event:
                         return False
                     try:
+                        if flags:
+                            quartz.CGEventSetFlags(event, flags)
                         quartz.CGEventPost(_KCG_HID_EVENT_TAP, event)
                     finally:
                         quartz.CFRelease(event)
@@ -108,6 +135,25 @@ class MacOSGameInterface(GameInterface):
                 "Security > Accessibility, then restart the bot"
             )
         self._poster = poster
+        try:
+            params = inspect.signature(poster).parameters.values()
+            self._poster_takes_flags = any(
+                q.kind == inspect.Parameter.VAR_POSITIONAL
+                for q in params
+            ) or sum(
+                1 for q in params
+                if q.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                              inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ) >= 3
+        except (TypeError, ValueError):
+            self._poster_takes_flags = True
+
+    def _post(self, keycode: int, key_down: bool) -> bool:
+        flags = event_flags_for_keycode(keycode)
+        if self._poster_takes_flags:
+            return bool(self._poster(keycode, key_down, flags))
+        # Injected 2-arg posters (older tests/fakes).
+        return bool(self._poster(keycode, key_down))
 
     def _check_cooldown(self, channel: str) -> bool:
         now = time.monotonic()
@@ -130,11 +176,11 @@ class MacOSGameInterface(GameInterface):
             return False
         if not self._check_cooldown(channel):
             return False
-        if not self._poster(keycode, True):
+        if not self._post(keycode, True):
             return False
         if hold_duration > 0:
             time.sleep(hold_duration)
-        return bool(self._poster(keycode, False))
+        return self._post(keycode, False)
 
     @staticmethod
     def _hotkey_action(action: str) -> Optional[str]:
@@ -161,7 +207,7 @@ class MacOSGameInterface(GameInterface):
         released = True
         try:
             for keycode in keycodes:
-                if not self._poster(keycode, True):
+                if not self._post(keycode, True):
                     dispatched = False
                     break
                 pressed.append(keycode)
@@ -169,7 +215,7 @@ class MacOSGameInterface(GameInterface):
                 time.sleep(self.move_press_ms / 1000.0)
         finally:
             for keycode in reversed(pressed):
-                released = bool(self._poster(keycode, False)) and released
+                released = self._post(keycode, False) and released
         return dispatched and released
 
     def attack(self, target_id: str) -> bool:

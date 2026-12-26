@@ -3,6 +3,7 @@ import unittest
 
 from control.game_interface import ObserveOnlyGameInterface, create_game_interface
 from control.macos_interface import (
+    EVENT_FLAG_SECONDARY_FN,
     KEY_CODES,
     MacOSControlUnavailable,
     MacOSGameInterface,
@@ -14,7 +15,9 @@ def make_interface(**kwargs):
     events = []
     iface = MacOSGameInterface(
         cooldown_ms=0,
-        poster=lambda code, down: events.append((code, down)) or True,
+        poster=lambda code, down, flags=0: (
+            events.append((code, down, flags)) or True
+        ),
         trusted=lambda: True,
         **kwargs,
     )
@@ -25,39 +28,57 @@ class TestMacOSInterface(unittest.TestCase):
     def test_heal_uses_configured_f3(self):
         iface, events = make_interface()
         self.assertTrue(iface.heal("F3"))
-        self.assertEqual(events, [(KEY_CODES["F3"], True),
-                                  (KEY_CODES["F3"], False)])
+        self.assertEqual(events, [
+            (KEY_CODES["F3"], True, EVENT_FLAG_SECONDARY_FN),
+            (KEY_CODES["F3"], False, EVENT_FLAG_SECONDARY_FN),
+        ])
 
     def test_heal_default_falls_back_to_f1(self):
         iface, events = make_interface()
         self.assertTrue(iface.heal("default"))
-        self.assertEqual(events[0], (KEY_CODES["F1"], True))
+        self.assertEqual(events[0], (KEY_CODES["F1"], True, EVENT_FLAG_SECONDARY_FN))
 
     def test_cast_spell_f6_and_name_rejected(self):
         iface, events = make_interface()
         self.assertTrue(iface.cast_spell("F6"))
-        self.assertEqual(events[0], (KEY_CODES["F6"], True))
+        self.assertEqual(events[0], (KEY_CODES["F6"], True, EVENT_FLAG_SECONDARY_FN))
         self.assertFalse(iface.cast_spell("utani hur"))
 
     def test_attack_uses_configured_hotkey(self):
         iface, events = make_interface(attack_hotkey="F1")
         self.assertTrue(iface.attack("rotworm-1"))
-        self.assertEqual(events[0], (KEY_CODES["F1"], True))
+        self.assertEqual(events[0], (KEY_CODES["F1"], True, EVENT_FLAG_SECONDARY_FN))
 
     def test_move_defaults_to_wasd(self):
         iface, events = make_interface()
         self.assertTrue(iface.move(Direction.NORTH))
-        self.assertEqual(events[0], (KEY_CODES["W"], True))
+        self.assertEqual(events[0], (KEY_CODES["W"], True, 0))
 
     def test_move_arrows_when_configured(self):
         iface, events = make_interface(move_keys="arrows")
         self.assertTrue(iface.move(Direction.NORTH))
-        self.assertEqual(events[0], (KEY_CODES["UP"], True))
+        self.assertEqual(events[0], (KEY_CODES["UP"], True, 0))
 
     def test_missing_accessibility_refuses(self):
         with self.assertRaises(MacOSControlUnavailable):
             MacOSGameInterface(poster=lambda c, d: True,
                                trusted=lambda: False)
+
+    def test_all_f_keys_carry_fn_flag_wasd_do_not(self):
+        # Bare F5/F6 keycodes are the Dictation / Do Not Disturb
+        # system keys on a MacBook; the fn flag makes them standard
+        # function keys for the game instead.
+        iface, events = make_interface()
+        for i in range(1, 13):
+            self.assertTrue(iface.press_key(f"F{i}"))
+        self.assertTrue(all(
+            flags == EVENT_FLAG_SECONDARY_FN
+            for _code, _down, flags in events
+        ))
+        events.clear()
+        for key in ("W", "A", "S", "D"):
+            self.assertTrue(iface.press_key(key))
+        self.assertTrue(all(flags == 0 for _c, _d, flags in events))
 
     def test_unknown_key_rejected(self):
         iface, events = make_interface()
