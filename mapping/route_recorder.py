@@ -39,6 +39,9 @@ class RouteRecorder(RouteRecorderProtocol):
         self._start_time = 0.0
         self._waypoints: List[Waypoint] = []
         self._last_position: Optional[Position] = None
+        # Last observed estimate, waypoint or not: stop_recording
+        # closes the route where the walk actually ended.
+        self._last_observed_position: Optional[Position] = None
         self._last_heading_vector: Optional[tuple[float, float]] = None
         self._is_cyclic = False
 
@@ -62,6 +65,7 @@ class RouteRecorder(RouteRecorderProtocol):
             self._start_time = time.time()
             self._waypoints = []
             self._last_position = None
+            self._last_observed_position = None
             self._last_heading_vector = None
             self._is_cyclic = False
             self.state = RecorderState.RECORDING
@@ -79,8 +83,36 @@ class RouteRecorder(RouteRecorderProtocol):
                 self.state = RecorderState.RECORDING
 
     def stop_recording(self) -> Route:
-        """Stop recording and compile the recorded Route."""
+        """Stop recording and compile the recorded Route.
+
+        The final observed position closes the route when it sits at
+        least the jitter threshold past the last waypoint, so a walk
+        whose last segment met neither the turn nor the straight
+        distance threshold still saves where it ended (and a short
+        two-point walk saves at all instead of failing stop).
+        """
         with self._lock:
+            if (
+                self.state == RecorderState.RECORDING
+                and self._waypoints
+                and self._last_observed_position is not None
+                and self._last_position is not None
+                and (
+                    self._last_observed_position.z != self._last_position.z
+                    or self._last_observed_position.euclidean_distance(
+                        self._last_position
+                    ) >= self.config.min_distance_threshold
+                )
+            ):
+                self._waypoints.append(
+                    Waypoint(
+                        position=self._last_observed_position,
+                        action=WaypointAction.WALK,
+                        description="Recording end",
+                    )
+                )
+                self._last_position = self._last_observed_position
+                self._check_loop_closure(self._last_observed_position)
             self.state = RecorderState.IDLE
             now = time.time()
             route_id = str(uuid.uuid4())
@@ -101,6 +133,7 @@ class RouteRecorder(RouteRecorderProtocol):
         with self._lock:
             if self.state != RecorderState.RECORDING:
                 return None
+            self._last_observed_position = position
 
             if not self._waypoints or self._last_position is None:
                 # First point in recording
@@ -188,6 +221,7 @@ class RouteRecorder(RouteRecorderProtocol):
             )
             self._waypoints.append(wp)
             self._last_position = pos
+            self._last_observed_position = pos
             self._check_loop_closure(pos)
             return wp
 

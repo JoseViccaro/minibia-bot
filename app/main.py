@@ -882,6 +882,8 @@ class MiniBiaAgent:
             for event in decision.events:
                 log = logger.critical if event.kind == "route_failed" else logger.info
                 log("Route %s: %s", event.kind, event.message)
+                if event.kind == "waypoint_reached":
+                    self._recalibrate_at_waypoint(event.waypoint_index)
                 if event.kind == "route_failed":
                     alerts = self.alert_engine.emit_route_failure(
                         subject=self.route_controller.route.name,
@@ -913,6 +915,30 @@ class MiniBiaAgent:
 
         self._log_tick(tick, game_state)
         return perception_tick
+
+    def _recalibrate_at_waypoint(self, waypoint_index: Optional[int]) -> None:
+        """Snap odometry to a reached waypoint, clearing admitted drift.
+
+        Waypoints are landmarks: arrival (estimate within tolerance)
+        corroborates the position, so recalibrating there bounds
+        drift to one leg of the route instead of the whole cave.
+        This is what makes the bounded drift tolerance safe while
+        following: clear shifts steer, each arrival resets.
+        """
+        route = self.route_controller.route
+        if route is None or waypoint_index is None:
+            return
+        if not 0 <= waypoint_index < len(route.waypoints):
+            return
+        calibrate = getattr(self.perception, "calibrate_position", None)
+        if not callable(calibrate):
+            return
+        position = route.waypoints[waypoint_index].position
+        calibrate(position, source="waypoint_reached")
+        logger.info(
+            "Position recalibrated at waypoint %d %s (drift reset)",
+            waypoint_index, position,
+        )
 
     def _log_perception_quality(self, tick: int, game_state: GameState) -> None:
         """Count the tick; log perception transitions (not every tick).

@@ -86,12 +86,50 @@ class TestOdometry(unittest.TestCase):
 
     def test_confidence_decays_and_recalibration_recovers(self):
         tracker = PositionTracker(initial_position=Position(100, 100, 7))
-        for _ in range(60):
-            tracker.observe_displacement(DisplacementEstimate(1, 0, 0.85))
+        # Stale timestamps: no *recent* clear shift, so admitted
+        # drift is not tolerated and movement fails closed.
+        for i in range(60):
+            tracker.observe_displacement(
+                DisplacementEstimate(1, 0, 0.85), timestamp=1_000_000.0 + i)
         self.assertFalse(tracker.is_reliable)
         self.assertFalse(
             PerceptionQuality(position=tracker.quality()).can_move)
         tracker.calibrate(Position(160, 100, 7))
+        self.assertTrue(tracker.is_reliable)
+        self.assertEqual(tracker.estimate().drift_tiles, 0.0)
+
+    def test_high_drift_tolerated_while_clear_shifts_land(self):
+        # Live 2026-12-26: drift 2.25 with clear measured shifts
+        # tracking the walk; that estimate must steer/record, not
+        # be discarded.  Stale evidence or drift past the cap
+        # still fails closed.
+        import time as _time
+        tracker = PositionTracker(initial_position=Position(0, 0, 7))
+        for _ in range(13):  # sustained uncertain: drift 2.5, conf ~0.43
+            tracker.observe_displacement(DisplacementEstimate(1, 0, 0.2))
+        self.assertGreaterEqual(tracker.estimate().drift_tiles, 2.25)
+        self.assertFalse(tracker.is_reliable)  # no clear shift yet
+        tracker.observe_displacement(
+            DisplacementEstimate(-1, 0, 0.8), timestamp=_time.time())
+        self.assertEqual(tracker.position, Position(-1, 0, 7))
+        self.assertTrue(tracker.estimate().drift_tolerated)
+        self.assertTrue(tracker.is_reliable)
+        self.assertTrue(tracker.quality().is_reliable)
+        self.assertTrue(
+            PerceptionQuality(position=tracker.quality()).can_move)
+        # Evidence goes stale: fail closed again.
+        tracker._last_clear_shift_at -= 60.0
+        self.assertFalse(tracker.is_reliable)
+        self.assertEqual(tracker.quality().reason, "position_drift_too_high")
+        # Drift past the tolerance cap: even a fresh clear shift
+        # does not tolerate it; recalibration (waypoint) recovers.
+        for _ in range(10):
+            tracker.observe_displacement(DisplacementEstimate(1, 0, 0.2))
+        tracker.observe_displacement(
+            DisplacementEstimate(1, 0, 0.9), timestamp=_time.time())
+        self.assertGreaterEqual(tracker.estimate().drift_tiles, 4.0)
+        self.assertFalse(tracker.is_reliable)
+        tracker.calibrate(Position(0, 8, 7), source="waypoint_reached")
         self.assertTrue(tracker.is_reliable)
         self.assertEqual(tracker.estimate().drift_tiles, 0.0)
 

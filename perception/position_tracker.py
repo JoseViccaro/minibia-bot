@@ -11,6 +11,10 @@ Confidence decays with every odometry step and with uncertain readings;
 when it falls below the reliability floor the position is reported as
 not reliable through :class:`SubsystemQuality`, which keeps movement
 blocked (fail closed) until the user recalibrates or a correction lands.
+One bounded exception: admitted drift with recent clear measured shifts
+still reports reliable (the estimate is the measured route; waypoint
+arrival recalibrates), while stale evidence or drift past the cap
+fails closed as before.
 """
 from __future__ import annotations
 
@@ -60,11 +64,21 @@ class PositionEstimate:
     steps_since_correction: int
     last_correction_at: Optional[float]
     source: Optional[str]
+    # True when drift/confidence alone would degrade the estimate but
+    # a clear measured shift landed recently (see PositionTracker):
+    # the estimate is still the measured route, just with admitted
+    # uncertainty that the next waypoint arrival recalibrates away.
+    drift_tolerated: bool = False
+    last_clear_shift_at: Optional[float] = None
+    last_clear_shift_confidence: float = 0.0
 
     @property
     def is_reliable(self) -> bool:
-        return self.position is not None and self.confidence >= RELIABILITY_FLOOR \
-            and self.drift_tiles < MAX_DRIFT_TILES
+        return self.position is not None and (
+            self.drift_tolerated
+            or (self.confidence >= RELIABILITY_FLOOR
+                and self.drift_tiles < MAX_DRIFT_TILES)
+        )
 
 
 RELIABILITY_FLOOR = 0.70
@@ -73,6 +87,18 @@ MIN_STEP_CONFIDENCE = 0.60
 # Uncertain ticks tolerated before drift is admitted (reference frame
 # is retained meanwhile, so no displacement is lost).
 UNCERTAIN_TICKS_TOLERATED = 3
+# Drift tolerance: live route recording (2026-12-26) tracked the walk
+# correctly (0,0) -> (-7,-2) -> (-10,6) -> (10,8) on clear measured
+# shifts, yet admitted drift reached 2.25 tiles and every consumer
+# gated on strict reliability discarded the route.  Admitted drift is
+# uncertainty bookkeeping, not evidence the estimate is wrong: while
+# clear shifts keep landing, the estimate is the best measured
+# position and step-by-step steering re-measures every tick, with
+# waypoint arrival recalibrating.  Tolerance is bounded both ways:
+# the last clear shift must be recent, and drift beyond the cap (or
+# no clear shift at all) still fails closed.
+RECENT_CLEAR_SHIFT_SECONDS = 15.0
+MAX_TOLERATED_DRIFT_TILES = 4.0
 
 
 def _to_gray(frame: Any) -> Optional[Any]:
@@ -220,6 +246,8 @@ class PositionTracker:
         self._source: Optional[str] = None
         self._previous_frame: Any = None
         self._uncertain_streak = 0
+        self._last_clear_shift_at: Optional[float] = None
+        self._last_clear_shift_confidence = 0.0
         if initial_position is not None:
             self.calibrate(initial_position, source="config")
 
@@ -237,6 +265,8 @@ class PositionTracker:
         self._drift_tiles = 0.0
         self._steps_since_correction = 0
         self._uncertain_streak = 0
+        self._last_clear_shift_at = None
+        self._last_clear_shift_confidence = 0.0
         self._last_correction_at = time.time() if timestamp is None else timestamp
         self._source = source
         self._previous_frame = None  # avoid a phantom jump on next frame
@@ -272,6 +302,11 @@ class PositionTracker:
             )
             return self.estimate()
         self._uncertain_streak = 0
+        # Clear measurement (move or standstill): fresh evidence the
+        # estimate tracks the character, which is what tolerates
+        # admitted drift in is_reliable()/quality().
+        self._last_clear_shift_at = time.time() if timestamp is None else timestamp
+        self._last_clear_shift_confidence = estimate.confidence
         if estimate.moved:
             self._position = self._position.offset(estimate.dx, estimate.dy)
             self._steps_since_correction += 1
@@ -339,6 +374,25 @@ class PositionTracker:
         return result
 
     # -- reporting ------------------------------------------------------
+    def _drift_tolerated(self, now: Optional[float] = None) -> bool:
+        """Admitted drift, but clear shifts are still landing.
+
+        Bounded: calibrated estimate, drift under the tolerance cap,
+        and a clear measured shift within the recency window.  No
+        recent clear shift (scene unmeasurable, game not foreground)
+        or drift past the cap still fails closed.
+        """
+        if self._position is None:
+            return False
+        if self._drift_tiles >= MAX_TOLERATED_DRIFT_TILES:
+            return False
+        if self._last_clear_shift_at is None:
+            return False
+        if self._last_clear_shift_confidence < self._min_step_confidence:
+            return False
+        ts = time.time() if now is None else now
+        return ts - self._last_clear_shift_at <= RECENT_CLEAR_SHIFT_SECONDS
+
     def estimate(self) -> PositionEstimate:
         return PositionEstimate(
             position=self._position,
@@ -347,6 +401,9 @@ class PositionTracker:
             steps_since_correction=self._steps_since_correction,
             last_correction_at=self._last_correction_at,
             source=self._source,
+            drift_tolerated=self._drift_tolerated(),
+            last_clear_shift_at=self._last_clear_shift_at,
+            last_clear_shift_confidence=self._last_clear_shift_confidence,
         )
 
     @property
@@ -355,19 +412,32 @@ class PositionTracker:
 
     @property
     def is_reliable(self) -> bool:
-        est = self.estimate()
-        return (
-            est.position is not None
-            and est.confidence >= self._reliability_floor
-            and est.drift_tiles < MAX_DRIFT_TILES
-        )
+        if self._position is None:
+            return False
+        if (
+            self._confidence >= self._reliability_floor
+            and self._drift_tiles < MAX_DRIFT_TILES
+        ):
+            return True
+        return self._drift_tolerated()
 
     def quality(self) -> SubsystemQuality:
-        """Perception-quality view: only a reliable estimate allows movement."""
+        """Perception-quality view: only a reliable estimate allows movement.
+
+        Reliable includes the bounded drift tolerance: admitted
+        drift with recent clear shifts reports OK (the measured
+        estimate steers, waypoint arrival recalibrates), while
+        uncalibrated, stale-evidence or over-cap drift stays
+        UNKNOWN/DEGRADED and movement remains fail-closed.
+        """
         if self._position is None:
             return SubsystemQuality.unknown("position_not_calibrated")
         if self.is_reliable:
-            return SubsystemQuality.ok(confidence=self._confidence)
+            return SubsystemQuality.ok(
+                confidence=max(
+                    self._confidence, self._last_clear_shift_confidence
+                )
+            )
         reason = (
             "position_drift_too_high"
             if self._drift_tiles >= MAX_DRIFT_TILES

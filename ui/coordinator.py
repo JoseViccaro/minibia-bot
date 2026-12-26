@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 from app.config import BotConfig, get_config
 from app.logger import get_logger
 from app.main import MiniBiaAgent
-from core.models import BotMode, GameState, Position
+from core.models import BotMode, GameState, PerceptionStatus, Position
 from decision.states import BotState
 from mapping.route_models import Route
 from mapping.route_recorder import RecorderState, RouteRecorder
@@ -295,12 +295,22 @@ class AgentCoordinator:
 
 
     def _feed_route_recorder(self, perception_tick: Optional[PerceptionTick]) -> None:
-        """Feed reliable player positions to the dashboard route recorder.
+        """Feed the best position estimate to the dashboard route recorder.
 
         Recording while walking needs a position origin: if the tracker
-        is uncalibrated, anchor a relative origin (0,0,7) at the first
-        recording tick so odometry waypoints are repeatable from the
-        same start tile. Unreliable positions are never recorded.
+        is uncalibrated (position UNKNOWN), anchor a relative origin
+        (0,0,7) at the first recording tick so odometry waypoints are
+        repeatable from the same start tile.
+
+        A calibrated estimate is recorded even when DEGRADED by
+        admitted drift / low confidence: live (2026-12-26) odometry
+        tracked the cave walk correctly on clear measured shifts
+        while drift reached 2.25, and gating the recorder on strict
+        reliability kept 1 waypoint and stop returned 422.  The
+        measured displacements *are* the route; recording is
+        observation, not actuation, so the movement fail-closed
+        policy is untouched.  Only UNKNOWN (no estimate exists) and
+        FAILED (no reading at all) are never recorded.
         """
         rec = self.route_recorder
         if rec is None or rec.state != RecorderState.RECORDING:
@@ -310,7 +320,7 @@ class AgentCoordinator:
             return
         state = perception_tick.game_state
         quality = state.perception_quality.position
-        if not quality.is_reliable:
+        if quality.status is PerceptionStatus.UNKNOWN:
             if not self._record_origin_calibrated:
                 calibrate = getattr(getattr(self.agent, "perception", None), "calibrate_position", None)
                 if callable(calibrate):
@@ -318,9 +328,15 @@ class AgentCoordinator:
                     self._record_origin_calibrated = True
                     logger.info("Route recording: relative origin (0,0,7) calibrated; walk the cave now")
             return
+        if quality.status is PerceptionStatus.FAILED:
+            return
         wp = rec.update_position(state.player.position)
         if wp is not None:
-            logger.info("Route recording waypoint %d at %s", len(rec.waypoints), wp.position)
+            logger.info(
+                "Route recording waypoint %d at %s (position %s%s)",
+                len(rec.waypoints), wp.position, quality.status.value,
+                f": {quality.reason}" if quality.reason else "",
+            )
 
     def _run_loop(self) -> None:
         """Worker thread loop executing agent steps and publishing telemetry/frames."""

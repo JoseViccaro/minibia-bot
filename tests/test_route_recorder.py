@@ -76,6 +76,16 @@ class TestRouteRecorder(unittest.TestCase):
         self.assertIsNotNone(wp_step)
         self.assertEqual(wp_step.position, Position(115, 100, 7))
 
+    def test_stop_closes_route_at_final_observed_position(self):
+        """Last segment under both thresholds still saves where it ended."""
+        self.recorder.start_recording("Short Walk")
+        self.recorder.update_position(Position(100, 100, 7))
+        # 5 tiles straight: under the 10-tile straight threshold, no turn.
+        self.assertIsNone(self.recorder.update_position(Position(105, 100, 7)))
+        route = self.recorder.stop_recording()
+        self.assertEqual(len(route.waypoints), 2)
+        self.assertEqual(route.waypoints[-1].position, Position(105, 100, 7))
+
     def test_floor_transition_detection(self):
         """Test automatic waypoint creation on Z-level change."""
         self.recorder.start_recording("Floor Transition")
