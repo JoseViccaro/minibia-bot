@@ -90,6 +90,7 @@ def _load_frameworks():
 
 
 class MacOSGameInterface(GameInterface):
+    supports_held_movement = True
     """Keyboard-only actuator for macOS (hotkeys + movement keys)."""
 
     def __init__(
@@ -109,6 +110,7 @@ class MacOSGameInterface(GameInterface):
             raise ValueError("move_press_ms must be between 1 and 2000")
         self.move_press_ms = move_press_ms
         self._last_dispatch: Dict[str, float] = {}
+        self._held_move_keycodes: list = []
         if poster is None or trusted is None:
             quartz, app_services = _load_frameworks()
             if trusted is None:
@@ -176,6 +178,7 @@ class MacOSGameInterface(GameInterface):
             return False
         if not self._check_cooldown(channel):
             return False
+        self.release_move()
         if not self._post(keycode, True):
             return False
         if hold_duration > 0:
@@ -202,6 +205,7 @@ class MacOSGameInterface(GameInterface):
         ]
         if not self._check_cooldown("move"):
             return False
+        self.release_move()
         pressed = []
         dispatched = True
         released = True
@@ -239,6 +243,33 @@ class MacOSGameInterface(GameInterface):
             return False
         return self.press_key(hotkey, channel="cast")
 
+    def hold_move(self, direction: Direction) -> bool:
+        """Keep the movement key down across ticks (fluid walking).
+
+        Same direction again is a no-op; a new direction releases the
+        old key first. No cooldown: holding is state, not a press.
+        """
+        keycodes = [
+            KEY_CODES[name]
+            for name in movement_key_names(direction, self.move_keys)
+        ]
+        if keycodes == self._held_move_keycodes:
+            return True
+        self.release_move()
+        pressed = []
+        for keycode in keycodes:
+            if not self._post(keycode, True):
+                for done in reversed(pressed):
+                    self._post(done, False)
+                return False
+            pressed.append(keycode)
+        self._held_move_keycodes = pressed
+        return True
+
+    def release_move(self) -> None:
+        for keycode in reversed(self._held_move_keycodes):
+            self._post(keycode, False)
+        self._held_move_keycodes = []
+
     def stop_actions(self) -> None:
-        # No held keys: every press releases before returning.
-        return None
+        self.release_move()
