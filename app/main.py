@@ -123,6 +123,7 @@ class MiniBiaAgent:
                     chat_detector=self.config.make_chat_detector(),
                     min_vitals_confidence=self.config.perception_confidence_threshold,
                     initial_position=self.config.initial_position,
+                    on_vitals=self._fast_heal,
                 )
             except Exception as exc:
                 logger.exception(
@@ -850,6 +851,30 @@ class MiniBiaAgent:
             raise
         finally:
             self.stop()
+
+    def _fast_heal(self, vitals) -> None:
+        """Heal as soon as vitals decode, before battle/chat OCR.
+
+        Live: heal reacted ~1.2s late because the full tick (battle
+        OCR) had to finish first. Same gates as the policy: mode
+        allows healing, HP at/below threshold, 1s cooldown shared
+        with the policy via record_action.
+        """
+        if getattr(self, '_alert_paused', False) or not self.permissions.can_heal:
+            return
+        hp = float(getattr(vitals, "hp_percent", 100.0))
+        if hp > self.config.heal_hp_threshold_percent:
+            return
+        now = time.time()
+        if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
+            return
+        spell = self.config.heal_spell_or_item or "default"
+        if self.control.heal(spell):
+            self._last_fast_heal_at = now
+            # Share cooldown with the policy so the same tick does
+            # not heal twice when it reaches vitals evaluation.
+            self.vitals_policy._last_heal_at = now
+            logger.info("Heal press: %s (HP %.1f%%, fast)", spell, hp)
 
     def _step(
         self, tick: int, perception_tick: Optional[PerceptionTick] = None

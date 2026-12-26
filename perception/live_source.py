@@ -62,6 +62,7 @@ class LivePerceptionSource(PerceptionSource):
         min_vitals_confidence: float = 0.85,
         position_tracker: Optional[PositionTracker] = None,
         initial_position: Optional[Position] = None,
+        on_vitals=None,
     ) -> None:
         self.capture = capture
         self.segmenter = segmenter
@@ -78,6 +79,10 @@ class LivePerceptionSource(PerceptionSource):
         self.world_synchronizer = world_synchronizer or WorldModelSynchronizer(world_model=self.world_model)
         self.map_recorder = map_recorder
         self.min_vitals_confidence = min_vitals_confidence
+        # Fast-heal hook: called with the VitalsResult right after
+        # vitals decode, BEFORE battle/chat OCR (~1s), so a heal
+        # does not wait for the full perception tick.
+        self.on_vitals = on_vitals
 
         # Position comes from calibration + visual odometry (phase 5).
         # Uncalibrated => unknown position, movement blocked fail-closed;
@@ -201,6 +206,12 @@ class LivePerceptionSource(PerceptionSource):
         # Decode state using detectors; each reports its own quality.
         player_res = self._detect_player(rois.get("viewport"))
         vitals_res, vitals_quality = self._detect_vitals(rois.get("vitals"))
+        if self.on_vitals is not None and vitals_res is not None \
+                and vitals_quality.is_reliable:
+            try:
+                self.on_vitals(vitals_res)
+            except Exception:
+                logger.exception("on_vitals hook failed")
         battle_entities_res, battle_quality = self._detect_battle(rois.get("battle_list"))
         chat_res, chat_quality = self._detect_chat(
             rois.get("chat"), timestamp=timestamp
