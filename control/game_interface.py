@@ -58,6 +58,7 @@ class GameInterface(abc.ABC, GameInterfaceProtocol):
     """Abstract base class for all game input actuators."""
 
     supports_held_movement = False
+    supports_click_navigation = False
 
     @abc.abstractmethod
     def move(self, direction: Direction) -> bool:
