@@ -14,11 +14,14 @@ Rules enforced here:
   keep landing; arrival recalibrates drift away).  With unreliable
   position the route pauses: no waypoint advance, no steering, no
   stuck evidence, timers frozen.
-* Stuck is evidence-based, never assumed from an order: a dispatched
-  step that leaves the reliable position unchanged is a blocked step;
-  distance to the waypoint not improving for ``no_progress_seconds``,
-  oscillation, no path, or a waypoint not reached within
-  ``waypoint_timeout_seconds`` also count.
+* Stuck is evidence-based, never assumed from an order: only
+  repeated dispatched steps that leave the reliable position
+  unchanged (real blocked steps) enter recovery.  A dense recorded
+  route is followed by cardinal major-axis steering toward the
+  waypoint, so "no A* path over known tiles", imperfect cardinal
+  alignment, elapsed time, oscillation or slow distance progress
+  never skip/fail a waypoint by themselves -- Jose may have moved
+  manually far from the recorded origin, with an empty world model.
 * Recovery is a bounded escalation ladder, per waypoint:
   ``RETRY`` (re-plan and re-order) -> ``LATERAL`` (one sidestep onto a
   *known* walkable tile; never into unknown terrain) -> ``REROUTE``
@@ -374,6 +377,12 @@ class RouteController:
             steering = self.follower.get_steering(position)
             rec_direction = steering.direction if steering else None
             rec_target = steering.target if steering else None
+            if rec_direction is None and not (
+                steering is not None and steering.target is not None
+            ):
+                cardinal = self._cardinal_toward_waypoint(position)
+                if cardinal is not None:
+                    rec_direction, rec_target = cardinal
             if rec_direction is not None and rec_target is not None:
                 rec_direction, rec_target = self._cardinalize(
                     rec_direction, rec_target, position)
@@ -395,18 +404,9 @@ class RouteController:
             reason = self._stuck_reason(distance, ts, stuck_reason, blocked_now)
             if reason is not None:
                 self._enter_ladder(reason, ts, events)
-        elif self._stage_timed_out(ts):
-            events.append(self._event(
-                "recovery_stage_timeout",
-                f"Recovery stage {self._stage.value} timed out; escalating",
-                ts,
-            ))
-            if self._stage is RecoveryStage.REROUTE:
-                # Give the recovery controller its next sub-strategy
-                # (backtracking) before skipping the waypoint.
-                self._recovery_no_progress(position, ts, events)
-            else:
-                self._advance_stage(position, ts, events)
+        # No timeout escalation: recovery advances only on repeated
+        # real blocked-step evidence (see _consume_pending_evidence),
+        # never because a stage merely lasted a while.
 
         # 4. Produce this tick's step.
         direction, target = self._next_step(position, ts, events, direct_steering=direct_steering)
@@ -650,23 +650,37 @@ class RouteController:
         detector_reason: StuckReason,
         blocked_now: bool,
     ) -> Optional[str]:
+        # Only repeated real blocked steps are stuck evidence for a
+        # dense recorded route.  No-path, oscillation, waypoint
+        # timeout and slow progress used to skip/fail live waypoints
+        # while cardinal steering could still walk toward them.
         if self._blocked_steps >= self.config.blocked_step_limit:
             return f"{self._blocked_steps} blocked steps"
-        if detector_reason is StuckReason.STUCK_OSCILLATION:
-            return "oscillation between tiles"
-        if (
-            self._waypoint_started_at is not None
-            and ts - self._waypoint_started_at
-            >= self.config.waypoint_timeout_seconds
-        ):
-            return "waypoint timeout"
-        if (
-            self._last_progress_at is not None
-            and ts - self._last_progress_at >= self.config.no_progress_seconds
-            and distance > 0
-        ):
-            return "no distance progress"
         return None
+
+    def _cardinal_toward_waypoint(
+        self, position: Position
+    ) -> Optional[Tuple[Direction, Position]]:
+        """One cardinal WASD step toward the active waypoint.
+
+        Major axis first (larger remaining distance), re-evaluated
+        every tick, so the path staircases cardinally without ever
+        dispatching a diagonal.  No A* path over known tiles and no
+        perfect cardinal alignment are required: the recorded dense
+        waypoints themselves are the map.
+        """
+        waypoint = self.follower.active_waypoint
+        if waypoint is None or waypoint.position.z != position.z:
+            return None
+        dx = waypoint.position.x - position.x
+        dy = waypoint.position.y - position.y
+        if dx == 0 and dy == 0:
+            return None
+        if abs(dx) >= abs(dy) and dx != 0:
+            delta = (_sign(dx), 0)
+        else:
+            delta = (0, _sign(dy))
+        return _DELTA_TO_DIRECTION[delta], position.offset(delta[0], delta[1])
 
     # ------------------------------------------------------------------ #
     # Escalation ladder                                                   #
@@ -819,45 +833,38 @@ class RouteController:
                 steering = self.follower.get_steering(position)
                 if steering is not None and steering.direction is not None:
                     return steering.direction, steering.target
-                if steering is not None:
+                if steering is not None and steering.target is not None:
                     return None, steering.target  # floor transition
-                if direct_steering:
-                    # Bounded degraded-battle exception (agent-gated):
-                    # one step straight toward the active waypoint
-                    # when no A* path over known tiles exists (e.g.
-                    # route loaded after restart, world model empty).
-                    # Blocked-step evidence still feeds the ladder on
-                    # later ticks if the step does not move us.
-                    waypoint = self.follower.active_waypoint
-                    if waypoint is not None:
-                        dx = _sign(waypoint.position.x - position.x)
-                        dy = _sign(waypoint.position.y - position.y)
-                        if (dx, dy) != (0, 0) and (dx == 0 or dy == 0):
-                            # Cardinal-aligned only: a diagonal
-                            # direct step cuts corners and can fall
-                            # through a hole/stair the recorded
-                            # walk went around.
-                            return (
-                                _DELTA_TO_DIRECTION[(dx, dy)],
-                                position.offset(dx, dy),
-                            )
-                        if dx != 0 and dy != 0:
-                            self._last_block_reason = (
-                                "direct_steering_not_cardinal_aligned"
-                            )
-                    return None, None
-                self._enter_ladder("no path over known tiles", ts, events)
-                continue
+                # Dense recorded route: cardinal major-axis steering
+                # needs no A* path over known tiles and no perfect
+                # alignment.  "No path" is not stuck evidence and
+                # must not skip/fail the waypoint; only repeated
+                # real blocked steps enter recovery.
+                cardinal = self._cardinal_toward_waypoint(position)
+                if cardinal is not None:
+                    return cardinal
+                return None, None
             if self._stage is RecoveryStage.RETRY:
                 steering = self.follower.get_steering(position)
                 if steering is not None and steering.direction is not None:
                     return steering.direction, steering.target
+                cardinal = self._cardinal_toward_waypoint(position)
+                if cardinal is not None:
+                    return cardinal
                 self._advance_stage(position, ts, events)
                 continue
             if self._stage is RecoveryStage.LATERAL:
                 step = self._lateral_step(position)
                 if step is not None:
                     return step
+                # No known-walkable sidestep: try the minor axis
+                # toward the waypoint (still cardinal, still toward
+                # the recorded route) instead of escalating on
+                # missing tile knowledge alone.  Escalation waits
+                # for repeated real blocked steps.
+                minor = self._minor_axis_step(position)
+                if minor is not None:
+                    return minor
                 self._advance_stage(position, ts, events)
                 continue
             if self._stage is RecoveryStage.REROUTE:
@@ -865,13 +872,39 @@ class RouteController:
                 if step is not None:
                     return step
                 if self._stage is RecoveryStage.REROUTE:
-                    # Recovery produced nothing this tick (e.g. it just
-                    # completed); re-evaluate from the top.
+                    # Recovery produced no A*/backtrack step (empty
+                    # world model): cardinal steering toward the
+                    # waypoint keeps walking; repeated blocked
+                    # steps are what escalate from here.
+                    cardinal = self._cardinal_toward_waypoint(position)
+                    if cardinal is not None:
+                        return cardinal
                     continue
                 continue
             # SKIP / FAILED are resolved in _set_stage.
             return None, None
         return None, None
+
+    def _minor_axis_step(
+        self, position: Position
+    ) -> Optional[Tuple[Direction, Position]]:
+        """Cardinal step on the minor axis toward the waypoint."""
+        waypoint = self.follower.active_waypoint
+        if waypoint is None or waypoint.position.z != position.z:
+            return None
+        dx = waypoint.position.x - position.x
+        dy = waypoint.position.y - position.y
+        if dx == 0 or dy == 0:
+            return None
+        if abs(dx) >= abs(dy):
+            delta = (0, _sign(dy))
+        else:
+            delta = (_sign(dx), 0)
+        direction = _DELTA_TO_DIRECTION[delta]
+        if direction in self._lateral_tried:
+            return None
+        self._lateral_tried.add(direction)
+        return direction, position.offset(delta[0], delta[1])
 
     def _lateral_step(
         self, position: Position

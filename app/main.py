@@ -208,6 +208,15 @@ class MiniBiaAgent:
         self.battle_grace_seconds = 4.0
         self._last_reliable_battle_at: Optional[float] = None
         self._grace_target_id: Optional[str] = None
+        # Recent-damage evidence for the degraded route gate: a
+        # classified hostile with no active target and no recent
+        # damage must not freeze the route in IDLE (live: Jose had
+        # moved manually, battle degraded, route blocked forever
+        # while nothing attacked).  Damage = HP% drop between
+        # reliable-vitals ticks.
+        self.recent_damage_seconds = 6.0
+        self._last_hp_percent: Optional[float] = None
+        self._last_damage_at: Optional[float] = None
         # Throttled "why is mana not burning at full mana" logging:
         # reason -> last log time, at most once per interval/reason.
         self.mana_burn_block_log_seconds = 30.0
@@ -431,8 +440,22 @@ class MiniBiaAgent:
         )
 
 
+    def _note_damage_evidence(
+        self, game_state: GameState, now: float
+    ) -> None:
+        """Track HP drops on reliable-vitals ticks as damage."""
+        if not game_state.perception_quality.vitals.is_reliable:
+            return
+        hp = game_state.player.hp_percentage
+        if (
+            self._last_hp_percent is not None
+            and hp < self._last_hp_percent - 0.1
+        ):
+            self._last_damage_at = now
+        self._last_hp_percent = hp
+
     def _degraded_route_block_reason(
-        self, game_state: GameState
+        self, game_state: GameState, now: Optional[float] = None
     ) -> Optional[str]:
         """Why route movement must not run on a battle-degraded tick.
 
@@ -449,9 +472,15 @@ class MiniBiaAgent:
         not FAILED/UNKNOWN), position reliable (steering and
         waypoint arrival need real coordinates; the initial
         waypoint, already reached at the origin, advances in
-        the controller), no classified hostile (combat owns the
-        tick then, via the grace/active target) and no
-        classified player or player/GM alert.  Tiles do not
+        the controller) and no classified player or player/GM
+        alert.  A classified hostile blocks only when combat
+        actually owns the tick: an active target (grace holds
+        the toggle) or recent damage.  With neither -- live,
+        Jose had moved manually and battle stayed degraded --
+        blocking left the bot IDLE forever, neither attacking
+        (targeting is frozen on degraded ticks) nor walking;
+        one route step is the unstick, and the next reliable
+        battle tick engages normally.  Tiles do not
         gate this exception: a dark cave degrades tile
         classification while position odometry stays reliable,
         and direct steering toward the waypoint needs no tile
@@ -470,12 +499,26 @@ class MiniBiaAgent:
             return "position_unreliable"
         if self.state_machine.current_state is BotState.HEALING:
             return "state_healing"
-        if self.combat_manager.active_target is not None or any(
+        classified_hostile = any(
             entity.is_hostile
             or entity.entity_type is EntityType.MONSTER
             for entity in game_state.battle_list
-        ):
-            return "classified_hostile_present"
+        )
+        if classified_hostile:
+            ts = game_state.timestamp or time.time() if now is None else now
+            recent_damage = (
+                self._last_damage_at is not None
+                and ts - self._last_damage_at <= self.recent_damage_seconds
+            )
+            if (
+                self.combat_manager.active_target is not None
+                or recent_damage
+                or self.state_machine.current_state is BotState.COMBAT
+            ):
+                return "classified_hostile_present"
+            # No active target, no recent damage, not in combat:
+            # fall through and walk one route step instead of
+            # idling beside a hostile nobody is engaging.
         if any(
             entity.entity_type is EntityType.PLAYER
             for entity in game_state.battle_list
@@ -539,9 +582,12 @@ class MiniBiaAgent:
         decision = self.route_controller.update(
             player_pos,
             position_reliable=quality.position.is_reliable,
-            can_move=self.permissions.can_move and (
-                degraded_battle or quality.can_move
-            ),
+            # Dense recorded route: cardinal steering needs a
+            # reliable position, not reliable tiles / an A* path
+            # over known tiles (empty world model after restart,
+            # dark cave).  Tiles degraded alone never blocks.
+            can_move=self.permissions.can_move
+            and quality.position.is_reliable,
             now=now,
             direct_steering=degraded_battle,
         )
@@ -583,8 +629,6 @@ class MiniBiaAgent:
             reason = "mode_cannot_move"
         elif not quality.position.is_reliable:
             reason = "position_unreliable"
-        elif not degraded_battle and not quality.tiles.is_reliable:
-            reason = "tiles_unreliable"
         elif decision.direction is None:
             reason = decision.reason or "no_direction"
         else:
@@ -750,6 +794,8 @@ class MiniBiaAgent:
 
         quality = game_state.perception_quality
         self._log_perception_quality(tick, game_state)
+        self._note_damage_evidence(
+            game_state, game_state.timestamp or time.time())
 
         # 2. World Model Update: only from reliable readings. Low-confidence
         # tiles, unknown position and failed battle detection must not
@@ -899,7 +945,7 @@ class MiniBiaAgent:
                 self._log_tick(tick, game_state)
                 return perception_tick
             if self.route_controller.route is not None:
-                route_block = self._degraded_route_block_reason(game_state)
+                route_block = self._degraded_route_block_reason(game_state, now)
                 if route_block is None:
                     self._run_route_tick(
                         game_state, now, degraded_battle=True)
