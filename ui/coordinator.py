@@ -179,6 +179,7 @@ class AgentCoordinator:
             self._pause_event.clear()
             self._status = CoordinatorStatus.PAUSED
             # Stop active movement/actions while paused
+            self.agent.actuation_paused = True
             if hasattr(self.agent, "control"):
                 self.agent.control.stop_actions()
             logger.info("AgentCoordinator paused.")
@@ -198,6 +199,7 @@ class AgentCoordinator:
                 return False
             self._pause_event.set()
             self._status = CoordinatorStatus.RUNNING
+            self.agent.actuation_paused = False
             if hasattr(self.agent, "resume_from_alert_pause"):
                 self.agent.resume_from_alert_pause()
             logger.info("AgentCoordinator resumed.")
@@ -226,6 +228,7 @@ class AgentCoordinator:
         with self._state_lock:
             if hasattr(self.agent, "state_machine"):
                 self.agent.state_machine.emergency_stop(reason="Emergency stop triggered via UI coordinator")
+            self.agent.actuation_paused = True
             if hasattr(self.agent, "control"):
                 self.agent.control.stop_actions()
             return self.stop()

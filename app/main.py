@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import signal
 import sys
+import threading
 import time
 from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
@@ -860,7 +861,7 @@ class MiniBiaAgent:
         allows healing, HP at/below threshold, 1s cooldown shared
         with the policy via record_action.
         """
-        if getattr(self, '_alert_paused', False) or not self.permissions.can_heal:
+        if getattr(self, '_alert_paused', False) or getattr(self, 'actuation_paused', False) or not self.permissions.can_heal:
             return
         hp = float(getattr(vitals, "hp_percent", 100.0))
         if hp > self.config.heal_hp_threshold_percent:
@@ -876,6 +877,47 @@ class MiniBiaAgent:
             self.vitals_policy._last_heal_at = now
             logger.info("Heal press: %s (HP %.1f%%, fast)", spell, hp)
 
+    def _ensure_fast_heal_thread(self) -> None:
+        """Vitals-only thread (~5 Hz) so healing never waits for OCR.
+
+        The full tick blocks ~1s in battle/chat OCR; between ticks
+        HP can drop unnoticed. This thread captures, reads only the
+        vitals bars and fast-heals. Paused/alert/mode gates live in
+        _fast_heal.
+        """
+        if getattr(self, "_fast_heal_thread", None) is not None:
+            return
+        if not hasattr(self.perception, "capture"):
+            return
+        self._fast_heal_stop = threading.Event()
+
+        def loop() -> None:
+            from perception.health_detector import HealthDetector
+            from perception.screen_capture import CaptureBackend, ScreenCapture
+            capture = ScreenCapture(
+                bounds=self.perception.capture.bounds,
+                backend=CaptureBackend.MSS, fallback_to_mock=False,
+            )
+            detector = HealthDetector()
+            while not self._fast_heal_stop.wait(0.2):
+                if getattr(self, "actuation_paused", False):
+                    continue
+                try:
+                    frame = capture.capture_frame()
+                    if frame is None:
+                        continue
+                    rois = self.perception.segmenter.segment(frame)
+                    vitals = detector.detect(rois.get("vitals"))
+                    if vitals.confidence >= 0.85:
+                        self._fast_heal(vitals)
+                except Exception:
+                    logger.debug("fast heal loop error", exc_info=True)
+
+        self._fast_heal_thread = threading.Thread(
+            target=loop, name="fast-heal", daemon=True)
+        self._fast_heal_thread.start()
+        logger.info("Fast heal thread started (vitals ~5 Hz)")
+
     def _step(
         self, tick: int, perception_tick: Optional[PerceptionTick] = None
     ) -> PerceptionTick:
@@ -887,6 +929,7 @@ class MiniBiaAgent:
         A perception failure is a no-actuation tick, not a crash and
         never a reason to act on stale/invented state.
         """
+        self._ensure_fast_heal_thread()
         if perception_tick is None:
             perception_tick = capture_tick_from(self.perception)
         if not perception_tick.ok:
@@ -1328,6 +1371,8 @@ class MiniBiaAgent:
     def stop(self) -> None:
         """Halt agent loop and ensure all actions are safely stopped."""
         self._running = False
+        if getattr(self, "_fast_heal_stop", None) is not None:
+            self._fast_heal_stop.set()
         self.control.stop_actions()
         # Final pasteable line for observation tests (no-op pre-tick).
         self.log_observation_summary()
