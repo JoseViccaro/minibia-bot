@@ -184,7 +184,19 @@ class TestAgentOrchestration(unittest.TestCase):
             mode=BotMode.AUTONOMOUS,
         )
 
-        # Tick 2: Resumes navigation
+        # Combat ends only after several reliable empty battle
+        # readings confirm it (one empty reading parked the bot
+        # IDLE beside live rotworms); then navigation resumes.
         agent._step(2)
+        self.assertEqual(agent.state_machine.current_state, BotState.COMBAT)
+        for tick, ts in ((3, 1003.0), (4, 1004.0)):
+            agent.perception.state = GameState(
+                timestamp=ts,
+                player=moved_player,
+                visible_tiles=self.walkable_tiles,
+                visible_entities=[],
+                mode=BotMode.AUTONOMOUS,
+            )
+            agent._step(tick)
         self.assertEqual(agent.state_machine.current_state, BotState.TRAVELLING)
         self.mock_game_interface.move.assert_called()
