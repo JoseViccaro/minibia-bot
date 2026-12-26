@@ -142,7 +142,11 @@ class BotConfig:
     battle_max_rows: int = 15
     known_creature_names: Tuple[str, ...] = (
         "Rat", "Cave Rat", "Rotworm", "Troll", "Snake", "Spider",
-        "Orc", "Skeleton", "Ghoul", "Dragon",
+        "Orc", "Skeleton", "Ghoul", "Dragon", "Wasp", "Bug", "Fly",
+        "Poison Spider", "Orc Spearman", "Orc Warrior",
+        "Skeleton Warrior", "Minotaur", "Cyclops", "Scorpion",
+        "Larva", "Scarab", "Mummy", "Ghost", "Demon Skeleton", "Dwarf", "Dwarfs",
+        "Dwarf Soldier", "Dwarf Guard", "Dwarf Geomancer",
     )
     known_npc_names: Tuple[str, ...] = ()
     known_summon_names: Tuple[str, ...] = ()
@@ -307,10 +311,14 @@ class BotConfig:
                 f"target_queue_priority={self.target_queue_priority!r} invalid; "
                 "expected FIRST_SEEN, LOWEST_HP or CLOSEST"
             )
-        if self.perception_layout not in ("default", "web_vertical", "web_desktop"):
+        if self.perception_layout not in (
+            "default", "web_vertical", "web_desktop",
+            "web_desktop_fullscreen", "web_desktop_safari",
+        ):
             raise ConfigError(
                 f"perception_layout={self.perception_layout!r} invalid; "
-                "expected 'default', 'web_vertical' or 'web_desktop'"
+                "expected 'default', 'web_vertical', 'web_desktop', "
+                "'web_desktop_fullscreen' or 'web_desktop_safari'"
             )
         check("ocr_min_confidence", self.ocr_min_confidence, 0.0, 1.0)
         check("battle_row_height", self.battle_row_height, 12, 400)
@@ -509,7 +517,9 @@ class BotConfig:
         from perception.roi_segmenter import (
             DEFAULT_ROIS,
             ROIDefinition,
+            web_client_desktop_fullscreen_rois,
             web_client_desktop_rois,
+            web_client_desktop_safari_rois,
             web_client_vertical_rois,
         )
 
@@ -517,6 +527,10 @@ class BotConfig:
             rois = web_client_vertical_rois()
         elif self.perception_layout == "web_desktop":
             rois = web_client_desktop_rois()
+        elif self.perception_layout == "web_desktop_fullscreen":
+            rois = web_client_desktop_fullscreen_rois()
+        elif self.perception_layout == "web_desktop_safari":
+            rois = web_client_desktop_safari_rois()
         else:
             rois = dict(DEFAULT_ROIS)
         for panel, roi_name in (("battle", "battle_list"), ("chat", "chat")):
@@ -550,6 +564,17 @@ class BotConfig:
             scale_header = header_height == 56
             if scale_row:
                 row_height = 112
+        elif self.perception_layout in (
+                "web_desktop_fullscreen", "web_desktop_safari"):
+            # 44px monster cards under a 26px header on a 224px-wide
+            # battle ROI (1470x956 logical, measured 2026-12-26).
+            reference_width = 225 if self.perception_layout == "web_desktop_safari" else 224
+            scale_row = row_height == 72
+            scale_header = header_height == 56
+            if scale_row:
+                row_height = 44
+            if scale_header:
+                header_height = 26
         return BattleDetector(
             row_height=row_height,
             max_rows=self.battle_max_rows,
@@ -570,6 +595,11 @@ class BotConfig:
         from perception.chat_detector import ChatDetector
         from perception.ocr import default_ocr_reader
 
+        desktop = self.perception_layout in (
+            "web_desktop", "web_desktop_fullscreen",
+            "web_desktop_safari")
+        fullscreen = self.perception_layout == "web_desktop_fullscreen"
+        safari = self.perception_layout == "web_desktop_safari"
         return ChatDetector(
             ocr_reader=default_ocr_reader(
                 enabled=self.ocr_enabled, language=self.ocr_language
@@ -578,19 +608,25 @@ class BotConfig:
             assume_default_channel=self.chat_assume_default_channel,
             min_ocr_confidence=self.ocr_min_confidence,
             dedup_seconds=self.chat_dedup_seconds,
-            # Desktop chat tabs sit at the top, spanning ~62% width.
-            tab_position="top" if self.perception_layout == "web_desktop" else "bottom",
-            tab_strip_height=48 if self.perception_layout == "web_desktop" else 56,
-            tab_strip_width_ratio=0.62 if self.perception_layout == "web_desktop" else 1.0,
-            # 48px strip measured on a 1650x260 chat ROI; scale down
-            # for Retina logical captures.
-            reference_width=1650 if self.perception_layout == "web_desktop" else None,
-            reference_height=260 if self.perception_layout == "web_desktop" else None,
-            # Tab centres measured on the 1650px chat ROI (lock and
-            # scroll buttons precede Default; tabs are unequal).
+            # Desktop chat tabs sit at the top of the chat panel.
+            tab_position="top" if desktop else "bottom",
+            # Fullscreen: 27px strip on a 1049x146 chat ROI; windowed
+            # desktop: 48px strip on 1650x260, scaled to the crop.
+            tab_strip_height=24 if safari else 27 if fullscreen else 48 if desktop else 56,
+            tab_strip_width_ratio=0.52 if safari else 0.45 if fullscreen else 0.62 if desktop else 1.0,
+            reference_width=1030 if safari else 1049 if fullscreen else 1650 if desktop else None,
+            reference_height=139 if safari else 146 if fullscreen else 260 if desktop else None,
+            # Tab centres measured per layout (lock/scroll buttons
+            # precede Default; tabs are unequal).  Fullscreen
+            # centres from the 2026-12-26 capture: Default's gold
+            # border is the first tab, not the second.
             tab_centers_ratio=(
+                (0.087, 0.166, 0.227, 0.282, 0.340, 0.403, 0.466)
+                if safari else
+                (0.088, 0.150, 0.197, 0.255, 0.312, 0.364, 0.421)
+                if fullscreen else
                 (0.127, 0.203, 0.279, 0.355, 0.431, 0.508, 0.584)
-                if self.perception_layout == "web_desktop" else None
+                if desktop else None
             ),
         )
 
@@ -640,7 +676,12 @@ class BotConfig:
             known_creature_names=_env_list(
                 "KNOWN_CREATURE_NAMES",
                 ("Rat", "Cave Rat", "Rotworm", "Troll", "Snake",
-                 "Spider", "Orc", "Skeleton", "Ghoul", "Dragon"),
+                 "Spider", "Orc", "Skeleton", "Ghoul", "Dragon",
+                 "Wasp", "Bug", "Fly", "Poison Spider", "Orc Spearman",
+                 "Orc Warrior", "Skeleton Warrior", "Minotaur",
+                 "Cyclops", "Scorpion", "Larva", "Scarab", "Mummy",
+                 "Ghost", "Demon Skeleton", "Dwarf", "Dwarfs",
+                 "Dwarf Soldier", "Dwarf Guard", "Dwarf Geomancer"),
             ),
             known_npc_names=_env_list("KNOWN_NPC_NAMES"),
             known_summon_names=_env_list("KNOWN_SUMMON_NAMES"),

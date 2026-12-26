@@ -132,6 +132,54 @@ def web_client_desktop_rois() -> Dict[str, ROIDefinition]:
     return rois
 
 
+def web_client_desktop_fullscreen_rois() -> Dict[str, ROIDefinition]:
+    """Preset measured from Jose's fullscreen Mac capture 2026-12-26.
+
+    Logical frame 1470x956 (screenshot 2932x1866): left panels end
+    ~x178, chat starts there with tabs on top, right column battle
+    panel header at y474 with 44px monster cards under a 26px
+    header, backpack below at y769.  The windowed web_desktop
+    preset misaligns here (battle ROI fell on the cards without
+    the header; chat tab centres shifted by one tab), so fullscreen
+    is its own layout: keep the game fullscreen with Battle open.
+    """
+    W, H = 1470, 956
+    def roi(name, x, y, w, h):
+        return ROIDefinition(name=name, left_ratio=x / W, top_ratio=y / H,
+                             width_ratio=w / W, height_ratio=h / H)
+    rois = web_client_desktop_rois()
+    rois[ROIType.VIEWPORT.value] = roi(ROIType.VIEWPORT.value, 178, 39, 1049, 707)
+    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1227, 474, 224, 295)
+    rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 1227, 769, 224, 183)
+    rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 178, 806, 1049, 146)
+    return rois
+
+
+def web_client_desktop_safari_rois() -> Dict[str, ROIDefinition]:
+    """Preset for Safari maximised (not fullscreen) on Jose's Mac.
+
+    Measured 2026-12-26 from Tritenks' capture: Safari toolbar/tabs
+    stay visible, Battle panel open on the right, chat Default.
+    Reference is the bot's full-monitor logical frame 1470x956;
+    the 1470x917 window screenshot sits 25px below the menu bar,
+    so measured window coordinates carry that offset.  Keep Safari
+    maximised with Battle open in the same place; no fullscreen
+    needed.
+    """
+    W, H = 1470, 956
+    def roi(name, x, y, w, h):
+        return ROIDefinition(name=name, left_ratio=x / W, top_ratio=y / H,
+                             width_ratio=w / W, height_ratio=h / H)
+    rois = web_client_desktop_rois()
+    rois[ROIType.VIEWPORT.value] = roi(ROIType.VIEWPORT.value, 285, 111, 880, 649)
+    rois[ROIType.VITALS.value] = roi(ROIType.VITALS.value, 1245, 283, 213, 44)
+    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1245, 520, 225, 311)
+    rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 1245, 831, 225, 111)
+    rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 215, 803, 1030, 139)
+    rois[ROIType.MINIMAP.value] = roi(ROIType.MINIMAP.value, 1245, 111, 225, 166)
+    return rois
+
+
 class ROISegmenter:
     """Slices frames into named sub-regions based on proportional coordinates."""
 
