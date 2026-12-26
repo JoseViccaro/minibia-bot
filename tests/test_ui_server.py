@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock
 
@@ -121,6 +123,41 @@ class TestUiServer(unittest.TestCase):
         # Invalid mode
         res = self.client.post("/api/control/mode", json={"mode": "INVALID_MODE_99"})
         self.assertEqual(res.status_code, 400)
+
+    def test_mode_switch_endpoint_accepts_every_bot_mode(self) -> None:
+        """TARGETING_ONLY/CAVEBOT (attack/cavebot tests) must apply too."""
+        for mode in BotMode:
+            with self.subTest(mode=mode.value):
+                res = self.client.post(
+                    "/api/control/mode", json={"mode": mode.value}
+                )
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json()["requested_mode"], mode.value)
+                # Effective mode is reported, never faked.
+                self.assertIn(res.json()["mode"], [m.value for m in BotMode])
+
+    def test_dashboard_mode_select_offers_every_bot_mode(self) -> None:
+        """The Active Bot Mode selector lists all five modes."""
+        html = (
+            Path(__file__).resolve().parent.parent
+            / "ui" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+        select = re.search(
+            r'<select id="mode-select".*?</select>', html, re.S
+        )
+        self.assertIsNotNone(select)
+        options = re.findall(r'<option value="([^"]+)">', select.group(0))
+        self.assertEqual(
+            options,
+            [
+                "OBSERVE_ONLY",
+                "MANUAL_ASSIST",
+                "TARGETING_ONLY",
+                "CAVEBOT",
+                "AUTONOMOUS",
+            ],
+        )
+        self.assertEqual(set(options), {m.value for m in BotMode})
 
     def test_routes_crud_and_load(self) -> None:
         """Route listing, recording, and hot-loading endpoints."""
