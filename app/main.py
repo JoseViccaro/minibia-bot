@@ -167,7 +167,8 @@ class MiniBiaAgent:
                 reason=f"Effective mode OBSERVE_ONLY ({self._control_degraded_reason})",
             )
 
-        self.pathfinder = AStarPathfinder(self.world_model)
+        # Cardinal-only paths: WASD steps never cut corners diagonally.
+        self.pathfinder = AStarPathfinder(self.world_model, allow_diagonals=False)
         self.route_follower = route_follower or RouteFollower(self.world_model, self.pathfinder)
         self.stuck_detector = stuck_detector or StuckDetector(standstill_ticks=self.config.max_stuck_ticks)
         self.recovery_controller = recovery_controller or RecoveryController(

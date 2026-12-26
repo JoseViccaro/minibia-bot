@@ -109,7 +109,7 @@ class TestRouteDegradedMovement(unittest.TestCase):
             is_cyclic=True,
             waypoints=[
                 Waypoint(position=Position(0, 0, 7)),
-                Waypoint(position=Position(3, -2, 7)),
+                Waypoint(position=Position(3, 0, 7)),
                 Waypoint(position=Position(3, 3, 7)),
             ],
         ))
@@ -122,33 +122,33 @@ class TestRouteDegradedMovement(unittest.TestCase):
         # Exact live shape: (0,0,7), IDLE, battle DEGRADED
         # (unclassified), tiles degraded, inventory FAILED.
         # Initial waypoint (origin) advances; one WASD step
-        # toward (3,-2) is dispatched despite the empty world
+        # toward (3,0) is dispatched despite the empty world
         # model (no A* path over known tiles).
         with self.assertLogs("minibia.agent", level="INFO") as logs:
             self.step(1, make_state(
                 1000.0, entities=[UNKNOWN_ROW], tiles_ok=False))
-        self.control.move.assert_called_once_with(Direction.NORTH_EAST)
+        self.control.move.assert_called_once_with(Direction.EAST)
         self.assertEqual(
             self.agent.route_controller.follower.current_waypoint_index, 1)
         self.assertTrue(any(
-            "Route step: NORTH_EAST waypoint=1 (battle degraded)" in m
+            "Route step: EAST waypoint=1 (battle degraded)" in m
             for m in logs.output))
 
     def test_one_step_per_tick(self):
         self.step(1, make_state(1000.0, entities=[UNKNOWN_ROW]))
         self.step(2, make_state(
-            1001.0, pos=(1, -1), entities=[UNKNOWN_ROW]))
+            1001.0, pos=(1, 0), entities=[UNKNOWN_ROW]))
         self.assertEqual(self.control.move.call_count, 2)
         self.assertEqual(
             [c.args[0] for c in self.control.move.call_args_list],
-            [Direction.NORTH_EAST, Direction.NORTH_EAST],
+            [Direction.EAST, Direction.EAST],
         )
 
     def test_mana_burn_and_route_step_same_tick(self):
         self.step(1, make_state(
             1000.0, mana=100, entities=[UNKNOWN_ROW]))
         self.control.cast_spell.assert_called_once_with("F6")
-        self.control.move.assert_called_once_with(Direction.NORTH_EAST)
+        self.control.move.assert_called_once_with(Direction.EAST)
 
     def test_heal_outranks_route_step(self):
         self.step(1, make_state(

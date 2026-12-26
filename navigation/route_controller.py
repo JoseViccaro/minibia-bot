@@ -103,6 +103,11 @@ class RouteConfig:
     recovery_stage_timeout_seconds: float = 15.0
     max_consecutive_skips: int = 2
     skip_cooldown_seconds: float = 300.0
+    # A reliable-position jump larger than this between consecutive
+    # ticks is not walking (odometry measures <=6 tiles/tick): it is
+    # a fall/teleport to another area. Stop and alert instead of
+    # steering from a place the route never recorded.
+    max_position_jump_tiles: float = 8.0
 
     def __post_init__(self) -> None:
         if self.loop_mode not in ("route", "loop", "stop"):
@@ -241,6 +246,8 @@ class RouteController:
         self._last_seen_at: Optional[float] = None
         self._interrupted = False
         self._failed_reason: Optional[str] = None
+        self._last_reliable_position: Optional[Position] = None
+        self._last_block_reason: Optional[str] = None
 
     @property
     def route(self) -> Optional[Route]:
@@ -270,6 +277,8 @@ class RouteController:
         self._shift_timers(ts)
         self._pending = None
         self._interrupted = True
+        # Position may legitimately differ after combat/healing.
+        self._last_reliable_position = None
 
     def _shift_timers(self, now: float) -> None:
         if self._last_seen_at is None:
@@ -330,6 +339,14 @@ class RouteController:
             self._best_distance = None
             self._last_progress_at = ts
         self._last_seen_at = ts
+        self._last_block_reason = None
+
+        # 0. Floor-change / teleport guard: falling through a hole
+        # or down stairs the route never recorded must stop the
+        # route with an alert, never steer on in another cave.
+        if self._floor_or_jump_violation(position, ts, events):
+            return self._decision(position, ts, events, can_move)
+        self._last_reliable_position = position
 
         # 1. Evidence from the previously dispatched step.
         blocked_now = self._consume_pending_evidence(position, ts, events)
@@ -355,11 +372,16 @@ class RouteController:
             # evidence, never escalate.
             self._status = RouteStatus.NAVIGATING
             steering = self.follower.get_steering(position)
+            rec_direction = steering.direction if steering else None
+            rec_target = steering.target if steering else None
+            if rec_direction is not None and rec_target is not None:
+                rec_direction, rec_target = self._cardinalize(
+                    rec_direction, rec_target, position)
             self._record(events)
             return RouteDecision(
                 status=RouteStatus.NAVIGATING,
-                direction=steering.direction if steering else None,
-                target=steering.target if steering else None,
+                direction=rec_direction,
+                target=rec_target,
                 waypoint_index=self.follower.current_waypoint_index,
                 distance=distance,
                 stage=self._stage,
@@ -388,6 +410,11 @@ class RouteController:
 
         # 4. Produce this tick's step.
         direction, target = self._next_step(position, ts, events, direct_steering=direct_steering)
+        if direction is not None and target is not None:
+            # WASD movement is cardinal only: never dispatch a
+            # diagonal (two keys) that cuts a corner past a hole,
+            # stair or wall edge.
+            direction, target = self._cardinalize(direction, target, position)
         if self._status is RouteStatus.FAILED:
             return self._decision(position, ts, events, can_move)
         if direction is not None and target is not None:
@@ -410,7 +437,9 @@ class RouteController:
             stage=self._stage,
             executable=direction is not None,
             reason=(
-                self._stage.value.lower()
+                self._last_block_reason
+                if direction is None and self._last_block_reason
+                else self._stage.value.lower()
                 if self._stage is not RecoveryStage.NONE
                 else "direct_steering" if direct_steering else "navigating"
             ),
@@ -420,6 +449,69 @@ class RouteController:
     # ------------------------------------------------------------------ #
     # Evidence / progression                                              #
     # ------------------------------------------------------------------ #
+
+    def _cardinalize(
+        self, direction: Direction, target: Position, position: Position
+    ) -> Tuple[Direction, Position]:
+        """Reduce any diagonal step to one cardinal WASD step.
+
+        Chooses the axis with more distance remaining to the active
+        waypoint; the next tick re-evaluates, so the path staircases
+        cardinally instead of cutting the corner diagonally.
+        """
+        dx, dy = direction.delta
+        if dx == 0 or dy == 0:
+            return direction, target
+        waypoint = self.follower.active_waypoint
+        if waypoint is not None:
+            rem_x = abs(waypoint.position.x - position.x)
+            rem_y = abs(waypoint.position.y - position.y)
+        else:
+            rem_x, rem_y = abs(dx), abs(dy)
+        if rem_x >= rem_y:
+            delta = (dx, 0)
+        else:
+            delta = (0, dy)
+        return _DELTA_TO_DIRECTION[delta], position.offset(delta[0], delta[1])
+
+    def _floor_or_jump_violation(
+        self, position: Position, ts: float, events: List[RouteEvent]
+    ) -> bool:
+        """Stop+alert on unexpected floor change or teleport jump."""
+        last = self._last_reliable_position
+        if last is None:
+            return False
+        if position.z != last.z:
+            waypoint = self.follower.active_waypoint
+            route = self.follower.route
+            recorded_floors = (
+                {wp.position.z for wp in route.waypoints} if route else set()
+            )
+            expected = (
+                waypoint is not None
+                and waypoint.position.z == position.z
+                and position.z in recorded_floors
+            )
+            if not expected:
+                self._fail(
+                    f"unexpected floor change z={last.z} -> z={position.z} "
+                    f"at {position.as_tuple()}; route stopped, "
+                    "operator attention needed",
+                    ts, events,
+                )
+                return True
+            return False
+        jump = position.euclidean_distance(last)
+        if jump > self.config.max_position_jump_tiles:
+            self._fail(
+                f"unexpected position jump of {jump:.1f} tiles "
+                f"{last.as_tuple()} -> {position.as_tuple()} "
+                "(fall/teleport?); route stopped, operator "
+                "attention needed",
+                ts, events,
+            )
+            return True
+        return False
 
     def _consume_pending_evidence(
         self, position: Position, ts: float, events: List[RouteEvent]
@@ -740,10 +832,18 @@ class RouteController:
                     if waypoint is not None:
                         dx = _sign(waypoint.position.x - position.x)
                         dy = _sign(waypoint.position.y - position.y)
-                        if (dx, dy) != (0, 0):
+                        if (dx, dy) != (0, 0) and (dx == 0 or dy == 0):
+                            # Cardinal-aligned only: a diagonal
+                            # direct step cuts corners and can fall
+                            # through a hole/stair the recorded
+                            # walk went around.
                             return (
                                 _DELTA_TO_DIRECTION[(dx, dy)],
                                 position.offset(dx, dy),
+                            )
+                        if dx != 0 and dy != 0:
+                            self._last_block_reason = (
+                                "direct_steering_not_cardinal_aligned"
                             )
                     return None, None
                 self._enter_ladder("no path over known tiles", ts, events)

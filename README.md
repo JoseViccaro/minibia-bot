@@ -294,6 +294,15 @@ is never assumed walkable) and recovery controller:
   critical `route_failed` alert. A successful recovery raises the
   ladder floor for that waypoint, so repeated stalls escalate instead
   of looping; reaching a waypoint resets it.
+- **Dense recording, cardinal steps**: recording emits a waypoint
+  every 3 tiles or on a turn (interpolating multi-tile ticks), and
+  following dispatches cardinal WASD steps only — never diagonals
+  that cut corners past holes/stairs. Direct steering without an
+  A* path is allowed only when cardinal-aligned with the waypoint
+  (`Route blocked: reason=direct_steering_not_cardinal_aligned`
+  otherwise). An unexpected floor change or a >8-tile position
+  jump (fall/teleport into another cave) stops the route with a
+  critical `route_failed` alert instead of steering on.
 - **Interruptions**: healing and combat own their ticks and pause the
   route (timers frozen, stale step evidence discarded); it resumes
   from the real position once no reachable attacker remains.
