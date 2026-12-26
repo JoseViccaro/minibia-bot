@@ -162,9 +162,12 @@ def web_client_desktop_safari_rois() -> Dict[str, ROIDefinition]:
     stay visible, Battle panel open on the right, chat Default.
     Reference is the bot's full-monitor logical frame 1470x956;
     the 1470x917 window screenshot sits 25px below the menu bar,
-    so measured window coordinates carry that offset.  Keep Safari
-    maximised with Battle open in the same place; no fullscreen
-    needed.
+    so measured window coordinates carry that offset.  Battle/chat
+    ROIs are taller than the panels: with the macOS menu bar
+    visible the window sits ~25px lower (2026-12-26 11:43 capture,
+    1 Rotworm, Console active) than without it (11:31 capture);
+    detectors anchor on the HP bar / scan tab-strip offsets so
+    both variants read.  Keep Safari maximised, Battle open.
     """
     W, H = 1470, 956
     def roi(name, x, y, w, h):
@@ -173,9 +176,9 @@ def web_client_desktop_safari_rois() -> Dict[str, ROIDefinition]:
     rois = web_client_desktop_rois()
     rois[ROIType.VIEWPORT.value] = roi(ROIType.VIEWPORT.value, 285, 111, 880, 649)
     rois[ROIType.VITALS.value] = roi(ROIType.VITALS.value, 1245, 283, 213, 44)
-    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1245, 520, 225, 311)
+    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1245, 520, 225, 340)
     rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 1245, 831, 225, 111)
-    rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 215, 803, 1030, 139)
+    rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 215, 803, 1030, 165)
     rois[ROIType.MINIMAP.value] = roi(ROIType.MINIMAP.value, 1245, 111, 225, 166)
     return rois
 

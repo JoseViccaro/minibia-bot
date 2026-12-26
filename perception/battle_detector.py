@@ -464,10 +464,15 @@ class BattleDetector:
         return result
 
     def _confirm_panel(self, crop, pixels, header_h: int) -> bool:
-        """Confirm the crop really is the battle panel (for empty=OK)."""
+        """Confirm the crop really is the battle panel (for empty=OK).
+
+        Probe beyond the nominal header: macOS menu-bar visibility
+        shifts the whole Safari window by ~25px, so the "Battle"
+        header can sit below the first header_h rows of the ROI.
+        """
         if not self.ocr_reader.available:
             return False
-        probe_h = header_h if header_h > 0 else min(56, len(pixels))
+        probe_h = min(len(pixels), max(header_h, 80) if header_h else 80)
         reading = self.ocr_reader.read(_slice(crop, 0, probe_h), psm=6)
         if not reading.available:
             return False
@@ -478,6 +483,9 @@ class BattleDetector:
     def _segment_rows(self, pixels, header_h: int, row_height: Optional[int] = None) -> List[Tuple[int, int]]:
         height = len(pixels)
         row_height = row_height or self.row_height
+        anchored = self._hp_bar_anchored_rows(pixels, row_height)
+        if anchored:
+            return anchored[: self.max_rows]
         body = pixels[header_h:]
         separators = self._separator_rows(body, row_height)
         spans: List[Tuple[int, int]] = []
@@ -493,6 +501,46 @@ class BattleDetector:
         while y + row_height <= height and len(spans) < self.max_rows:
             spans.append((y, y + row_height))
             y += row_height
+        return spans
+
+    @staticmethod
+    def _hp_bar_anchored_rows(pixels, row_height):
+        """Card spans anchored on bright-green HP bars.
+
+        Menu-bar visibility shifts the Safari window ~25px inside
+        the fixed ROI, splitting one card across two grid rows
+        (name in one, HP bar in the next, plus a phantom entity).
+        The HP bar sits ~55-65% down a monster card, so anchor
+        each span on a cluster of HP-green rows instead of the
+        nominal header grid; works at either vertical offset.
+        """
+        if not pixels or not pixels[0] or row_height < 40:
+            return []
+        width = len(pixels[0])
+        bar_rows = []
+        for y, row in enumerate(pixels):
+            green = sum(
+                1 for px in row
+                if px[1] > 150 and px[0] < 140 and px[2] < 140
+            )
+            if green >= max(30, width // 4):
+                bar_rows.append(y)
+        if not bar_rows:
+            return []
+        clusters = [[bar_rows[0]]]
+        for y in bar_rows[1:]:
+            if y - clusters[-1][-1] <= 3:
+                clusters[-1].append(y)
+            else:
+                clusters.append([y])
+        spans = []
+        for cluster in clusters:
+            bar_top = cluster[0]
+            y0 = max(0, bar_top - round(row_height * 0.55))
+            y1 = min(len(pixels), y0 + row_height)
+            if spans and y0 < spans[-1][1]:
+                continue
+            spans.append((y0, y1))
         return spans
 
     @staticmethod

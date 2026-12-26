@@ -211,3 +211,61 @@ class TestSafariLayout(unittest.TestCase):
         result = detector.detect(img, timestamp=1000.0)
         self.assertEqual(result.active_channel, "Default")
         self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+
+@unittest.skipIf(Image is None, "Pillow not installed")
+class TestSafariMenuBarOffset(unittest.TestCase):
+    """11:43 capture: menu bar visible shifts window ~25px down."""
+
+    def test_single_rotworm_card_split_by_grid_still_monster_ok(self):
+        # ROI 225x340; header at y25, one 44px card at y51, HP bar
+        # at y75 (real: ROI y520, header 545, card 571, bar 588).
+        img = Image.new("RGB", (225, 340), (30, 30, 34))
+        draw = ImageDraw.Draw(img)
+        draw.text((40, 31), "Battle", fill=(230, 230, 230))
+        draw.rectangle([2, 52, 220, 92], fill=(24, 24, 28))
+        draw.text((8, 55), "Rotworm", fill=(60, 220, 80))
+        draw.rectangle([8, 75, 200, 85], fill=(0, 220, 0))
+        draw.rectangle([0, 95, 225, 340], fill=(78, 78, 78))
+        detector = BotConfig(
+            perception_layout="web_desktop_safari"
+        ).make_battle_detector()
+        detector.ocr_reader = FakeOCR(
+            ["Battle", "Rotworm\n65 / 65"], confidence=0.42
+        )
+        result = detector.detect(img)
+        self.assertEqual(len(result.entities), 1)
+        self.assertIs(result.entities[0].entity_type, EntityType.MONSTER)
+        self.assertEqual(result.entities[0].hp_current, 65)
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+    def test_console_tab_below_roi_top_detected(self):
+        # Chat ROI 1030x165; tab strip at y25, Console active.
+        img = Image.new("RGB", (1030, 165), (20, 20, 24))
+        draw = ImageDraw.Draw(img)
+        channels = ["Default", "Console", "Loot", "World",
+                    "Trade", "Help", "Team"]
+        centres = (0.087, 0.166, 0.227, 0.282, 0.340, 0.403, 0.466)
+        for idx, (name, ratio) in enumerate(zip(channels, centres)):
+            cx = int(ratio * 1030)
+            fill = (240, 240, 240) if name in ("Default", "Console", "Loot") \
+                else (240, 150, 40)
+            draw.text((cx - 20, 31), name, fill=fill)
+            if name == "Console":
+                draw.rectangle([cx - 35, 26, cx + 35, 48],
+                               outline=(240, 210, 40), width=2)
+        draw.text((10, 80), "11:41 You lose 1 hitpoints",
+                  fill=(240, 240, 240))
+        draw.text((10, 140), "Press Enter to unlock.",
+                  fill=(150, 150, 150))
+        detector = BotConfig(
+            perception_layout="web_desktop_safari"
+        ).make_chat_detector()
+        detector.ocr_reader = FakeOCR([
+            "Default Console Loot World Trade Help Team\n"
+            "11:41 You lose 1 hitpoints\n"
+            "Press Enter to unlock."
+        ], confidence=0.9)
+        result = detector.detect(img, timestamp=1000.0)
+        self.assertEqual(result.active_channel, "Console")
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)

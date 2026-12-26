@@ -231,7 +231,32 @@ class ChatDetector:
         strip_h = min(max(8, round(self.tab_strip_height * scale_h)), height)
         if strip_h <= 0 or width <= 0 or not self.channels:
             return None, ()
-        strip = pixels[:strip_h] if self.tab_position == "top" else pixels[height - strip_h:]
+        # Menu-bar visibility shifts the Safari window ~25px inside
+        # the fixed ROI, so the tab strip is not always at the ROI
+        # top.  Scan candidate strip offsets and keep the clearest
+        # winner; bottom-tab layouts keep the single legacy offset.
+        if self.tab_position == "top":
+            offsets = range(0, min(49, height - strip_h + 1), 4)
+        else:
+            offsets = (height - strip_h,)
+        best_result = (None, ())
+        best_key = None
+        for offset in offsets:
+            strip = pixels[offset:offset + strip_h]
+            active, unread, scores = self._score_tab_strip(
+                strip, width, scale_h, scale_w
+            )
+            if active is None:
+                continue
+            ranked = sorted(scores, reverse=True)
+            key = (ranked[0] / (ranked[1] + 1) if len(ranked) > 1 else 99,
+                   ranked[0])
+            if best_key is None or key > best_key:
+                best_key = key
+                best_result = (active, unread)
+        return best_result
+
+    def _score_tab_strip(self, strip, width, scale_h, scale_w):
         cell_w = (width * self.tab_strip_width_ratio) / len(self.channels)
         highlight_scores: List[int] = []
         unread: List[str] = []
@@ -250,11 +275,6 @@ class ChatDetector:
             red = 0
             strip_len = len(strip)
             for row_idx, row in enumerate(strip):
-                # Gold border lines span the strip height; orange
-                # label text sits in the middle rows.  Counting gold
-                # only in the outer rows separates the active tab's
-                # border from inactive orange labels (Default and
-                # Loot labels are both white, so white alone ties).
                 edge_row = (
                     row_idx < strip_len * 0.3
                     or row_idx >= strip_len * 0.7
@@ -267,7 +287,6 @@ class ChatDetector:
                         highlight += 3
                     elif edge_row and g > 150 and r < 120 and b < 120:
                         highlight += 3
-                    # Unread badge: saturated red disc.
                     if r > 170 and g < 80 and b < 80:
                         red += 1
             highlight_scores.append(highlight)
@@ -277,10 +296,9 @@ class ChatDetector:
         active = None
         if best >= max(8, round(20 * scale_h * scale_w)):
             ranked = sorted(highlight_scores, reverse=True)
-            # Require a clear winner, not a tie across tabs.
             if len(ranked) == 1 or best >= ranked[1] * 1.35:
                 active = self.channels[highlight_scores.index(best)]
-        return active, tuple(unread)
+        return active, tuple(unread), highlight_scores
 
     def _prune_seen(self, now: float) -> None:
         if len(self._seen) <= 500:
