@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from app.config import BotConfig, get_config
 from app.logger import get_logger, setup_logging
+from app.observation import ObservationTracker, TickKind
 from control.game_interface import ControlSelection, GameInterface, create_game_interface
 from core.models import BotMode, Direction, GameState, ModePermissions, Position
 from decision.alerts import AlertEngine, AlertEvent, AlertReaction
@@ -185,7 +186,9 @@ class MiniBiaAgent:
         self._alert_paused = False
 
         self._running = False
-        self._last_perception_signature: str = ""
+        # Tick accounting for transition-only perception logging and
+        # the pasteable OBSERVATION SUMMARY (see app/observation.py).
+        self.observation = ObservationTracker()
         # (target_id, player position) of a dispatched approach move,
         # checked next tick for blocked-step evidence.
         self._pending_approach: Optional[tuple] = None
@@ -376,10 +379,13 @@ class MiniBiaAgent:
         if perception_tick is None:
             perception_tick = capture_tick_from(self.perception)
         if not perception_tick.ok:
-            logger.error(
-                "Perception failed on tick %s (%s); skipping actuation",
-                tick, perception_tick.error,
-            )
+            # Log a repeated identical failure once, not every tick;
+            # actuation is skipped on every such tick regardless.
+            if self.observation.observe_error(perception_tick.error):
+                logger.error(
+                    "Perception failed on tick %s (%s); skipping actuation",
+                    tick, perception_tick.error,
+                )
             self.control.stop_actions()
             return perception_tick
         game_state: GameState = perception_tick.game_state  # type: ignore[assignment]
@@ -587,19 +593,60 @@ class MiniBiaAgent:
         return perception_tick
 
     def _log_perception_quality(self, tick: int, game_state: GameState) -> None:
-        """Log perception degradation/recovery transitions (not every tick)."""
+        """Count the tick; log perception transitions (not every tick).
+
+        Losing the game foreground (dashboard/other window in front of
+        the full-screen capture) logs once, regaining it logs once
+        plus the OBSERVATION SUMMARY, and generic degradation logs
+        once per change in the unreliable-subsystem set. Repeated
+        identical ticks stay silent so good ticks are not buried.
+        """
         quality = game_state.perception_quality
-        signature = quality.describe_failures()
-        if signature == self._last_perception_signature:
+        event = self.observation.observe(game_state)
+        if event.kind is TickKind.FOREGROUND_LOST:
+            if event.transitioned:
+                logger.warning(
+                    "Game not in foreground on tick %s (panels unreadable: "
+                    "%s); actuation blocked, foreground ticks will not be "
+                    "logged again until the game returns",
+                    tick, event.signature,
+                )
             return
-        self._last_perception_signature = signature
-        if signature:
+        if event.previous_kind is TickKind.FOREGROUND_LOST:
+            logger.info("Game in foreground again on tick %s", tick)
+            self.log_observation_summary()
+            # Fall through: a still-degraded (or non-critically
+            # degraded) tick logs its degradation once below.
+        if event.kind is TickKind.DEGRADED:
+            if event.signature_changed or event.transitioned:
+                logger.warning(
+                    "Perception degraded on tick %s: %s (actuation blocked: %s)",
+                    tick, event.signature,
+                    not quality.is_reliable_for_actuation,
+                )
+        elif event.previous_kind is TickKind.DEGRADED:
+            logger.info("Perception reliable again on tick %s", tick)
+        elif event.signature and event.signature_changed:
+            # Reliable for actuation but a non-critical subsystem is
+            # down (e.g. inventory panel, uncalibrated position):
+            # surface it once per change, as before.
             logger.warning(
                 "Perception degraded on tick %s: %s (actuation blocked: %s)",
-                tick, signature, not quality.is_reliable_for_actuation,
+                tick, event.signature,
+                not quality.is_reliable_for_actuation,
             )
-        else:
-            logger.info("Perception reliable again on tick %s", tick)
+
+    def observation_summary(self) -> str:
+        """Pasteable one-line summary of ticks seen so far."""
+        return self.observation.summary_line()
+
+    def log_observation_summary(self) -> Optional[str]:
+        """Log the OBSERVATION SUMMARY once; None before any tick."""
+        if self.observation.total_ticks == 0:
+            return None
+        line = self.observation.summary_line()
+        logger.info(line)
+        return line
 
     def _log_tick(self, tick: int, game_state: GameState) -> None:
         """Log state telemetry periodically."""
@@ -626,6 +673,8 @@ class MiniBiaAgent:
         """Halt agent loop and ensure all actions are safely stopped."""
         self._running = False
         self.control.stop_actions()
+        # Final pasteable line for observation tests (no-op pre-tick).
+        self.log_observation_summary()
         logger.info("MiniBia Agent stopped safely.")
 
 
