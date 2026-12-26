@@ -72,7 +72,14 @@ class TestOdometry(unittest.TestCase):
 
     def test_uncertain_reading_never_moves_estimate(self):
         tracker = PositionTracker(initial_position=Position(100, 100, 7))
+        # A few uncertain ticks are tolerated (reference retained);
+        # only a sustained unmeasurable streak admits drift.
         for _ in range(3):
+            tracker.observe_displacement(DisplacementEstimate(1, 0, 0.2))
+        self.assertEqual(tracker.position, Position(100, 100, 7))
+        self.assertEqual(tracker.estimate().drift_tiles, 0)
+        self.assertTrue(tracker.is_reliable)
+        for _ in range(4):
             tracker.observe_displacement(DisplacementEstimate(1, 0, 0.2))
         self.assertEqual(tracker.position, Position(100, 100, 7))
         self.assertGreater(tracker.estimate().drift_tiles, 0)
