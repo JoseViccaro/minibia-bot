@@ -316,8 +316,8 @@ class TestTargetingAgentIntegration(unittest.TestCase):
                                 action=WaypointAction.WALK)],
         ))
         # Toggle semantics: one press on acquire, then spaced
-        # retries only because HP never progresses (12s default
-        # window, doubling per retry: presses at 0/12/36s).
+        # retries only because HP never progresses (fixed 12s
+        # window: presses at 0/12/36s on this tick schedule).
         for tick, t in enumerate(
             (1000.0, 1002.0, 1012.0, 1020.0, 1036.0), start=1
         ):

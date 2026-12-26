@@ -202,8 +202,9 @@ and keeps vitals ahead of everything else:
   `EMERGENCY_HP_THRESHOLD_PERCENT`) outranks combat, recovery, route
   following and mana burn. Mana burn (`MANA_BURN_SPELL`, default
   `utani hur`) fires only at/above `MANA_BURN_THRESHOLD_PERCENT` mana
-  with HP at/above `MANA_BURN_MIN_HP_PERCENT`, never in combat, never
-  on unreliable vitals, and only in `CAVEBOT`/`AUTONOMOUS`
+  with HP at/above `MANA_BURN_MIN_HP_PERCENT` -- in combat too, as
+  long as no heal is due -- never on unreliable vitals, and only in
+  `CAVEBOT`/`AUTONOMOUS`
   (`can_cast_spells` permission). In `OBSERVE_ONLY` the decision is a
   telemetry recommendation only. On Windows, bind the spell to a
   hotkey and configure that hotkey (e.g. `MANA_BURN_SPELL=F5`); spell

@@ -256,13 +256,15 @@ class TestVitalsPolicy(unittest.TestCase):
         d = policy.evaluate(make_player(), perms, PerceptionQuality(), now=2005.0)
         self.assertEqual(d.blocked_reason, "mana_burn_cooldown")
 
-    def test_mana_burn_blocked_in_combat(self):
+    def test_mana_burn_allowed_in_combat_when_hp_safe(self):
+        # Jose 2026-12-26: burn at full mana also while fighting,
+        # as long as HP is safe and no heal is due.
         policy = VitalsPolicy()
         d = policy.evaluate(make_player(), BotMode.CAVEBOT.permissions,
                             PerceptionQuality(), now=1000.0, in_combat=True)
         self.assertEqual(d.action, VitalsAction.BURN_MANA)
-        self.assertFalse(d.executable)
-        self.assertEqual(d.blocked_reason, "in_combat")
+        self.assertTrue(d.executable)
+        self.assertIsNone(d.blocked_reason)
 
 
 class RecordingControl(GameInterface):

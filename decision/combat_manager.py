@@ -39,7 +39,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from collections import Counter
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.models import Entity, PlayerState, Position
 
@@ -183,7 +184,15 @@ class CombatManager:
         self._last_press_at: Optional[float] = None
         self._retry_count = 0
         self._prev_present_ids: Optional[set] = None
+        self._prev_battle_signature: Optional[Tuple[Tuple[str, int], ...]] = None
         self._last_battle_change_at: Optional[float] = None
+        # Set when a reliable tick shows a death / composition
+        # shrink: the individual behind the active stable id may
+        # be a different creature now (battle-list ids are
+        # name+order, so survivors shift into the dead one's id),
+        # and the client target died with it.  The next active
+        # target deserves its own press.
+        self._press_for_new_incarnation = False
         self._records: Dict[str, TargetRecord] = {}
         self._history: List[TargetRecord] = []  # resolved, newest last
         self._events: List[Dict[str, Any]] = []
@@ -255,10 +264,19 @@ class CombatManager:
         target_hp=94.1% constant (bar measurement pinned), so
         the 5s retry kept toggling a working attack off/on and
         delayed the next kill.  A retry now needs stronger
-        evidence: a 12s default window, doubling per retry, and
-        any battle-list change (entity died/arrived) since the
-        press counts as combat progress and re-anchors the
-        clock -- a mis-measured HP alone must not toggle F1.
+        evidence: a 12s default window, and any battle-list
+        change (entity died/arrived) since the press counts as
+        combat progress and re-anchors the clock -- a
+        mis-measured HP alone must not toggle F1.
+
+        Live 2026-12-26 CAVEBOT: three kills, then the bot sat
+        idle beside three full-HP rotworms.  The retry window
+        doubled per retry (12/24/48s), so a retry that toggled
+        a valid attack OFF (or a death the degraded ticks hid)
+        left the toggle off for up to 48s with hostiles present.
+        The window is now fixed: while hostiles remain and no
+        progress is seen, a press is retried every window, so
+        the attack always recovers instead of parking.
         """
         record = self.active_record
         if record is None or self._status is not EngagementStatus.ATTACKING:
@@ -280,9 +298,7 @@ class CombatManager:
             # later stall is measured from the last progress.
             self._last_press_at = progress_at
             return None
-        window = self.config.attack_retry_no_progress_seconds * (
-            2 ** min(self._retry_count, 2)
-        )
+        window = self.config.attack_retry_no_progress_seconds
         if now - self._last_press_at < window:
             return None
         return "no_hp_progress_retry"
@@ -410,10 +426,35 @@ class CombatManager:
             return self._status
 
         present = {h.id: h for h in hostiles}
-        if self._prev_present_ids is not None and (
-            set(present) != self._prev_present_ids
+        # Composition signature by creature name+count, not id:
+        # battle-list ids are name+order, so when one of three
+        # rotworms dies and another arrives the id set is
+        # identical ({rotworm, #2, #3}) although the individuals
+        # behind those ids all shifted.  Name counts catch real
+        # deaths/arrivals that the id set hides.
+        signature = tuple(sorted(Counter(
+            h.name.lower() for h in hostiles
+        ).items()))
+        composition_changed = (
+            self._prev_battle_signature is not None
+            and signature != self._prev_battle_signature
+        )
+        if composition_changed or (
+            self._prev_present_ids is not None
+            and set(present) != self._prev_present_ids
         ):
             self._last_battle_change_at = now
+        if composition_changed and self._prev_battle_signature is not None:
+            prev_total = sum(c for _, c in self._prev_battle_signature)
+            # A shrink (or a same-size composition swap) means
+            # something died: the active stable id may now be a
+            # different individual and the client-side target is
+            # gone, so the next active target gets its own press.
+            # A pure arrival does not press (that would toggle a
+            # working attack off); it only re-anchors progress.
+            if len(hostiles) <= prev_total and hostiles:
+                self._press_for_new_incarnation = True
+        self._prev_battle_signature = signature
         self._prev_present_ids = set(present)
         player_damaged = (
             self._prev_player_hp_percent is not None
@@ -429,6 +470,21 @@ class CombatManager:
                 player, now, can_move, position_reliable
             )
         self._pick_active(player, now, position_reliable)
+        if self._press_for_new_incarnation:
+            self._press_for_new_incarnation = False
+            if self._active_target_id is not None:
+                # Death/composition change: forget the toggle
+                # state so attack_press_reason() returns
+                # new_target for whoever is active now, even if
+                # it reuses the dead creature's stable id.  Also
+                # restart its unreachable evidence: attacks and
+                # HP progress belonged to the previous individual.
+                self.reset_attack_engagement()
+                record = self.active_record
+                if record is not None:
+                    record.attacks_dispatched = 0
+                    record.best_hp_percent = record.entity.hp_percentage
+                    record.last_hp_progress_at = now
         return self._status
 
     def _ingest(
@@ -447,6 +503,32 @@ class CombatManager:
                     last_hp_progress_at=now,
                 )
                 self._records[hostile.id] = record
+            # HP jumping back up under the same stable id means
+            # a different individual shifted into this slot (the
+            # previous one died while battle was degraded, or a
+            # survivor took its id).  Evidence gathered against
+            # the old individual -- attacks dispatched, best HP,
+            # unreachable marks -- must not condemn the new one:
+            # live, cumulative attacks across reused rotworm ids
+            # marked fresh full-HP rotworms unreachable and the
+            # bot parked beside them.
+            if (
+                hostile.hp_percentage
+                >= record.best_hp_percent + 15.0
+                and record.state is not TargetState.CONFIRMED_DEAD_OR_GONE
+            ):
+                record.best_hp_percent = hostile.hp_percentage
+                record.last_hp_progress_at = now
+                record.attacks_dispatched = 0
+                record.blocked_steps = 0
+                if record.state is TargetState.UNREACHABLE:
+                    record.state = TargetState.ACQUIRED
+                    record.unreachable_reason = None
+                    record.unreachable_since = None
+                    record.unreachable_until = None
+                    record.damaging_while_unreachable = False
+                if self._active_target_id == hostile.id:
+                    self._press_for_new_incarnation = True
             record.entity = hostile
             record.last_seen_at = now
             if hostile.hp_percentage < record.best_hp_percent:
@@ -514,6 +596,29 @@ class CombatManager:
         now: float,
         player_damaged: bool,
     ) -> None:
+        if player_damaged and present:
+            # Never park idle while hostiles are hurting the
+            # player: if every present hostile is marked
+            # unreachable, retry the longest-ignored one now.
+            # (The sole-hostile case below is the same rule for
+            # one; live there were three full-HP rotworms beside
+            # Tritenks and none was ever re-engaged.)
+            present_records = [
+                self._records[h_id] for h_id in present
+                if h_id in self._records
+            ]
+            if present_records and all(
+                r.state is TargetState.UNREACHABLE
+                for r in present_records
+            ):
+                oldest = min(
+                    present_records,
+                    key=lambda r: (
+                        r.unreachable_since
+                        if r.unreachable_since is not None else now
+                    ),
+                )
+                self._clear_unreachable(oldest, now, "damaging_retry")
         for record in list(self._records.values()):
             if record.state is not TargetState.UNREACHABLE:
                 continue
@@ -588,8 +693,18 @@ class CombatManager:
             return
         cfg = self.config
         if record.state is TargetState.ATTACKING:
+            # Deaths/arrivals are combat progress: a changing
+            # battle list must not let stale evidence mark the
+            # (possibly brand-new) individual behind this id
+            # unreachable.
+            battle_quiet = (
+                self._last_battle_change_at is None
+                or now - self._last_battle_change_at
+                >= cfg.unreachable_no_hp_progress_seconds
+            )
             if (
-                record.attacks_dispatched >= cfg.unreachable_min_attacks
+                battle_quiet
+                and record.attacks_dispatched >= cfg.unreachable_min_attacks
                 and now - record.last_hp_progress_at
                 >= cfg.unreachable_no_hp_progress_seconds
             ):

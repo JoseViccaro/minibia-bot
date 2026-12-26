@@ -1,11 +1,13 @@
-"""Mana burn through battle degradation.
+"""Mana burn through battle degradation, and in combat.
 
 Live CAVEBOT without a route (2026-12-26): HP/mana 100/100, IDLE,
 but F6 never burned because battle DEGRADED(unclassified entity)
 blocked all actuation.  Burning does not need a perfect battle
-reading; it needs capture+vitals reliable, safe HP, full mana, no
-classified hostile in combat, no COMBAT/HEALING state and no
-player/GM classified or alerted.
+reading; it needs capture+vitals reliable, safe HP and full mana.
+Jose then asked to burn at full mana also in combat (F6 is utani
+gran hur) as long as HP is safe and no heal is due; healing
+outranks it, and a classified player/GM still blocks on degraded
+ticks.
 """
 from __future__ import annotations
 
@@ -100,26 +102,38 @@ class TestManaBurnDegradedBattle(unittest.TestCase):
         self.step(1, make_state(1000.0, entities=[UNKNOWN_ROW]))
         self.control.cast_spell.assert_called_once_with("F6")
 
-    def test_no_burn_with_classified_hostile(self):
+    def test_burns_with_classified_hostile_degraded_battle(self):
+        # In combat, battle degraded, HP/mana full: burn F6.
         self.step(1, make_state(
             1000.0, entities=[UNKNOWN_ROW, ROTWORM]))
+        self.control.cast_spell.assert_called_once_with("F6")
+
+    def test_burns_in_combat_state_but_not_healing_state(self):
+        self.agent.state_machine.transition_to(BotState.COMBAT)
+        self.step(1, make_state(1000.0, entities=[UNKNOWN_ROW]))
+        self.control.cast_spell.assert_called_once_with("F6")
+        self.setUp()
+        self.agent.state_machine.transition_to(BotState.HEALING)
+        self.step(1, make_state(1000.0, entities=[UNKNOWN_ROW]))
         self.control.cast_spell.assert_not_called()
         self.assertEqual(
             self.agent.vitals_telemetry()["blocked_reason"],
-            "classified_hostile_present",
+            "state_healing",
         )
 
-    def test_no_burn_in_combat_or_healing_state(self):
-        for state in (BotState.COMBAT, BotState.HEALING):
-            with self.subTest(state=state):
-                self.setUp()
-                self.agent.state_machine.transition_to(state)
-                self.step(1, make_state(1000.0, entities=[UNKNOWN_ROW]))
-                self.control.cast_spell.assert_not_called()
-                self.assertEqual(
-                    self.agent.vitals_telemetry()["blocked_reason"],
-                    f"state_{state.value.lower()}",
-                )
+    def test_burns_in_reliable_combat_and_heal_outranks(self):
+        # Reliable battle, rotworm present, full mana: attack
+        # press and F6 burn on the same tick.
+        self.step(1, make_state(
+            1000.0, battle="ok", entities=[ROTWORM]))
+        self.control.attack.assert_called_once()
+        self.control.cast_spell.assert_called_once_with("F6")
+        # HP at heal threshold: heal owns the tick, no burn.
+        self.setUp()
+        self.step(1, make_state(
+            1000.0, battle="ok", hp=70, entities=[ROTWORM]))
+        self.control.heal.assert_called_once()
+        self.control.cast_spell.assert_not_called()
 
     def test_no_burn_with_classified_player(self):
         self.step(1, make_state(
@@ -161,16 +175,16 @@ class TestManaBurnDegradedBattle(unittest.TestCase):
         with self.assertLogs("minibia.agent", level="INFO") as logs:
             for tick, ts in ((1, 1000.0), (2, 1005.0), (3, 1010.0)):
                 self.step(tick, make_state(
-                    ts, entities=[UNKNOWN_ROW, ROTWORM]))
+                    ts, entities=[UNKNOWN_ROW, PLAYER_ROW]))
             # Same reason inside the throttle window: one line.
             blocked = [m for m in logs.output
                        if "Mana burn blocked" in m]
             self.assertEqual(len(blocked), 1)
-            self.assertIn("classified_hostile_present", blocked[0])
+            self.assertIn("classified_player_present", blocked[0])
             # After the window it logs again.
             self.step(4, make_state(
                 1000.0 + self.agent.mana_burn_block_log_seconds + 1.0,
-                entities=[UNKNOWN_ROW, ROTWORM]))
+                entities=[UNKNOWN_ROW, PLAYER_ROW]))
             blocked = [m for m in logs.output
                        if "Mana burn blocked" in m]
             self.assertEqual(len(blocked), 2)
