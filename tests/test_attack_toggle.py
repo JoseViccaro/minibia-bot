@@ -91,6 +91,61 @@ class TestAttackPressReason(unittest.TestCase):
             "no_hp_progress_retry",
         )
 
+    def test_constant_mismeasured_hp_no_retry_at_5s(self):
+        # Live after PR #26: target_hp=94.1% constant on every
+        # press, 5s retry toggling a working attack off/on.
+        mgr = CombatManager(CombatConfig(attack_cooldown_ms=1000))
+        mgr.update(PLAYER, [rotworm(94.1)], timestamp=1000.0)
+        mgr.record_attack(1000.0, target_id="monster:rotworm")
+        for ts in (1005.0, 1011.0):
+            mgr.update(PLAYER, [rotworm(94.1)], timestamp=ts)
+            self.assertIsNone(mgr.attack_press_reason(ts), ts)
+        mgr.update(PLAYER, [rotworm(94.1)], timestamp=1012.5)
+        self.assertEqual(
+            mgr.attack_press_reason(1012.5), "no_hp_progress_retry")
+
+    def test_battle_change_counts_as_progress(self):
+        # Another entity dying while target HP reads constant is
+        # combat progress: re-anchor, do not toggle F1.
+        mgr = CombatManager(CombatConfig(attack_cooldown_ms=1000))
+        mgr.update(
+            PLAYER, [rotworm(94.1), rotworm(94.1, "#2")],
+            timestamp=1000.0,
+        )
+        first = mgr.active_target.id
+        mgr.record_attack(1000.0, target_id=first)
+        # The other one dies at +8s; target HP still reads 94.1.
+        mgr.update(
+            PLAYER,
+            [rotworm(94.1, "" if first == "monster:rotworm" else "#2")],
+            timestamp=1008.0,
+        )
+        self.assertEqual(mgr.active_target.id, first)
+        mgr.update(
+            PLAYER,
+            [rotworm(94.1, "" if first == "monster:rotworm" else "#2")],
+            timestamp=1013.0,
+        )
+        self.assertIsNone(mgr.attack_press_reason(1013.0))
+
+    def test_retry_backoff_doubles(self):
+        self.update(1000.0, [rotworm(100.0)])
+        self.mgr.record_attack(1000.0, target_id="monster:rotworm")
+        self.update(1005.5, [rotworm(100.0)])
+        self.assertEqual(
+            self.mgr.attack_press_reason(1005.5),
+            "no_hp_progress_retry",
+        )
+        self.mgr.record_attack(1005.5, target_id="monster:rotworm")
+        # Second retry needs 2x the window (10s), not 5s.
+        self.update(1011.0, [rotworm(100.0)])
+        self.assertIsNone(self.mgr.attack_press_reason(1011.0))
+        self.update(1016.0, [rotworm(100.0)])
+        self.assertEqual(
+            self.mgr.attack_press_reason(1016.0),
+            "no_hp_progress_retry",
+        )
+
     def test_switching_target_presses_again(self):
         self.update(1000.0, [rotworm(100.0), rotworm(100.0, "#2")])
         first = self.mgr.active_target.id

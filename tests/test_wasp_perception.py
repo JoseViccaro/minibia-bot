@@ -350,16 +350,23 @@ def coloured_battle_crop(fill, name_fill, fill_width=40):
     """225x340 Safari battle ROI, one card shifted by menu bar.
 
     Measured on Jose's 12:49 capture (Rotworm 16/65): header at
-    y~25, red name, red bar fill 40px of a ~178px dark track.
+    y~25, red name, red bar fill 40px of a 161px gradient track
+    (x10..170), card background beyond it uniform grey ~33.
     """
-    img = Image.new("RGB", (225, 340), (30, 30, 34))
+    img = Image.new("RGB", (225, 340), (33, 33, 34))
     draw = ImageDraw.Draw(img)
     draw.text((30, 8), "Battle", fill=(230, 230, 230))
     y0 = 25
-    draw.rectangle([2, y0, 222, y0 + 43], fill=(24, 24, 28))
+    draw.rectangle([2, y0, 222, y0 + 43], fill=(33, 33, 34))
     draw.text((8, y0 + 4), "Rotworm", fill=name_fill)
-    draw.rectangle([8, y0 + 24, 186, y0 + 36], fill=(34, 34, 34))
-    draw.rectangle([8, y0 + 24, 8 + fill_width, y0 + 36], fill=fill)
+    for row, level in enumerate(
+        (20, 20, 34, 34, 34, 34, 34, 34, 34, 24, 24, 24, 24)
+    ):
+        draw.line(
+            [10, y0 + 24 + row, 170, y0 + 24 + row],
+            fill=(level, level, level),
+        )
+    draw.rectangle([10, y0 + 24, 10 + fill_width, y0 + 36], fill=fill)
     draw.text((95, y0 + 25), "16 / 65", fill=(255, 255, 255))
     draw.rectangle([190, y0 + 24, 202, y0 + 36], fill=(207, 142, 84))
     return img
@@ -389,6 +396,50 @@ class TestLowHpColouredBar(unittest.TestCase):
         # 40/178 fill, not inflated by red name/orange icon.
         self.assertGreater(entity.hp_percent, 15.0)
         self.assertLess(entity.hp_percent, 35.0)
+
+    def test_bar_levels_with_real_gradient_track(self):
+        # Measured Safari geometry: bar x10..170 (161px) in the
+        # 225px ROI, track gradient dark-top/mid/bottom, card
+        # background beyond the bar uniform grey ~33.  Live the
+        # level scan ran into that background, the 75% cap
+        # pinned the total at ~170 and every press logged
+        # target_hp=94.1% constant.
+        for percent in (100, 75, 50, 25, 10):
+            img = Image.new("RGB", (225, 340), (33, 33, 34))
+            draw = ImageDraw.Draw(img)
+            draw.text((30, 8), "Battle", fill=(230, 230, 230))
+            y0 = 25
+            draw.rectangle([2, y0, 222, y0 + 43], fill=(33, 33, 34))
+            draw.text((8, y0 + 4), "Rotworm", fill=(60, 220, 80))
+            for row, level in enumerate(
+                (20, 20, 34, 34, 34, 34, 34, 34, 34, 24, 24, 24, 24)
+            ):
+                draw.line(
+                    [10, y0 + 24 + row, 170, y0 + 24 + row],
+                    fill=(level, level, level),
+                )
+            fill_width = round(161 * percent / 100)
+            draw.rectangle(
+                [10, y0 + 24, 10 + fill_width - 1, y0 + 36],
+                fill=(117, 251, 76),
+            )
+            draw.text((75, y0 + 25), "65 / 65", fill=(255, 255, 255))
+            draw.rectangle([190, y0 + 24, 202, y0 + 36],
+                           fill=(207, 142, 84))
+            detector = BotConfig(
+                perception_layout="web_desktop_safari"
+            ).make_battle_detector()
+            detector.ocr_reader = FakeOCR(
+                ["Battle", "Rotworm\n&"], confidence=0.5
+            )
+            result = detector.detect(img)
+            self.assertEqual(len(result.entities), 1, percent)
+            self.assertAlmostEqual(
+                result.entities[0].hp_percent, percent, delta=4.0,
+                msg=f"bar at {percent}%",
+            )
+            if percent == 100:
+                self.assertGreater(result.entities[0].hp_percent, 98.0)
 
     def test_yellow_and_orange_bars(self):
         for fill in [(230, 200, 40), (240, 140, 30)]:

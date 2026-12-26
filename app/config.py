@@ -199,7 +199,7 @@ class BotConfig:
     combat_attack_cooldown_ms: int = 1000
     # Attack hotkey toggles targeting: press once per target,
     # re-press only after this long with no target HP progress.
-    attack_retry_no_progress_seconds: float = 5.0
+    attack_retry_no_progress_seconds: float = 12.0
     combat_target_strategy: str = "CLOSEST"
     combat_max_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -207,7 +207,7 @@ class BotConfig:
     # Attacker queue order: FIRST_SEEN (default), LOWEST_HP or CLOSEST.
     target_queue_priority: str = "FIRST_SEEN"
     # Unreachable evidence + temporary ignore window (seconds).
-    unreachable_no_hp_progress_seconds: float = 15.0
+    unreachable_no_hp_progress_seconds: float = 30.0
     unreachable_min_attacks: int = 3
     unreachable_approach_timeout_seconds: float = 10.0
     unreachable_blocked_steps: int = 3
@@ -739,14 +739,14 @@ class BotConfig:
             routes_directory=os.getenv("ROUTES_DIRECTORY", "data/routes"),
             combat_attack_cooldown_ms=_env_int("COMBAT_ATTACK_COOLDOWN_MS", "1000"),
             attack_retry_no_progress_seconds=_env_float(
-                "ATTACK_RETRY_NO_PROGRESS_SECONDS", "5.0"),
+                "ATTACK_RETRY_NO_PROGRESS_SECONDS", "12.0"),
             combat_target_strategy=os.getenv("COMBAT_TARGET_STRATEGY", "CLOSEST").upper(),
             combat_max_range=_env_float("COMBAT_MAX_RANGE", "7.0"),
             switch_target_hp_diff=_env_float("SWITCH_TARGET_HP_DIFF", "30.0"),
             target_queue_priority=os.getenv(
                 "TARGET_QUEUE_PRIORITY", "FIRST_SEEN").upper(),
             unreachable_no_hp_progress_seconds=_env_float(
-                "UNREACHABLE_NO_HP_PROGRESS_SECONDS", "15.0"),
+                "UNREACHABLE_NO_HP_PROGRESS_SECONDS", "30.0"),
             unreachable_min_attacks=_env_int("UNREACHABLE_MIN_ATTACKS", "3"),
             unreachable_approach_timeout_seconds=_env_float(
                 "UNREACHABLE_APPROACH_TIMEOUT_SECONDS", "10.0"),
