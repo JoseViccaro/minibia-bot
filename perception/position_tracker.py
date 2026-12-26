@@ -14,11 +14,14 @@ blocked (fail closed) until the user recalibrates or a correction lands.
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
 from core.models import Position, SubsystemQuality
+
+logger = logging.getLogger(__name__)
 
 try:
     import numpy as np
@@ -34,6 +37,13 @@ class DisplacementEstimate:
     dy: int
     confidence: float
     method: str = "frame_shift"
+    # Measured player displacement in pixels (before rounding to
+    # tiles), phase-correlation peak strength, and how far the pixel
+    # shift sits from a whole number of tiles (mid-step animation).
+    pixel_dx: float = 0.0
+    pixel_dy: float = 0.0
+    peak: float = 0.0
+    residual_tiles: float = 0.0
 
     @property
     def moved(self) -> bool:
@@ -60,6 +70,9 @@ class PositionEstimate:
 RELIABILITY_FLOOR = 0.70
 MAX_DRIFT_TILES = 1.0
 MIN_STEP_CONFIDENCE = 0.60
+# Uncertain ticks tolerated before drift is admitted (reference frame
+# is retained meanwhile, so no displacement is lost).
+UNCERTAIN_TICKS_TOLERATED = 3
 
 
 def _to_gray(frame: Any) -> Optional[Any]:
@@ -76,19 +89,76 @@ def _to_gray(frame: Any) -> Optional[Any]:
     return arr
 
 
+def _phase_correlation_shift(prev: Any, curr: Any, tw: int, th: int):
+    """Pixel shift of the player between frames via phase correlation.
+
+    Returns ``(player_px_dx, player_px_dy, peak, peak_ratio)`` or
+    ``None``.  Gradient magnitude makes the match follow walls/edges
+    rather than the cave's large uniform dark areas; a Hann window
+    downweights frame borders (static UI such as the hotbar strip the
+    Safari viewport ROI includes) and the centre tile (player sprite
+    and nameplate) is masked.  Unlike the old whole-tile RMSE search
+    (max 2 tiles), this measures the exact pixel shift, so walking
+    several tiles between ~1.15s ticks and frames caught mid-step
+    (fractional tile) both measure cleanly.  Measured on Jose's real
+    Safari viewport (880x640 logical, tile ~58.7x58.2px): exact
+    shifts up to 4 tiles gave peaks 0.30-0.55 with creature-sized
+    patches changed, unrelated capture pairs peaked below 0.07.
+    """
+    h, w = prev.shape
+    # Crop half a tile of border: static UI / newly revealed edge.
+    mx, my = max(1, tw // 2), max(1, th // 2)
+    if w - 2 * mx < tw * 3 or h - 2 * my < th * 3:
+        mx = my = 0
+    def prep(frame):
+        x = frame[my:h - my or None, mx:w - mx or None].copy()
+        ch, cw = x.shape
+        cy, cx = ch // 2, cw // 2
+        x[max(0, cy - th):cy + th, max(0, cx - tw):cx + tw] = x.mean()
+        grad = np.hypot(np.gradient(x, axis=1), np.gradient(x, axis=0))
+        window = np.outer(np.hanning(ch), np.hanning(cw))
+        return (grad - grad.mean()) * window
+    a, b = prep(prev), prep(curr)
+    fa, fb = np.fft.rfft2(a), np.fft.rfft2(b)
+    cross = fa * np.conj(fb)
+    cross /= np.abs(cross) + 1e-9
+    corr = np.fft.irfft2(cross, s=a.shape)
+    iy, ix = np.unravel_index(int(np.argmax(corr)), corr.shape)
+    peak = float(corr[iy, ix])
+    ch, cw = corr.shape
+    # Runner-up outside the peak neighbourhood, for the margin.
+    masked = corr.copy()
+    r = max(4, min(tw, th) // 4)
+    for yy in range(iy - r, iy + r + 1):
+        masked[yy % ch, max(0, ix - r):ix + r + 1] = -np.inf
+        if ix - r < 0:
+            masked[yy % ch, cw + ix - r:] = -np.inf
+        if ix + r >= cw:
+            masked[yy % ch, :ix + r - cw + 1] = -np.inf
+    second = float(np.max(masked))
+    ratio = peak / second if second > 1e-9 else float("inf")
+    dy = iy if iy <= ch // 2 else iy - ch
+    dx = ix if ix <= cw // 2 else ix - cw
+    # Content shifting west (player stepping east) peaks at +tile px:
+    # the peak location is already the player displacement in pixels.
+    return float(dx), float(dy), peak, ratio
+
+
 def estimate_frame_displacement(
     previous: Any,
     current: Any,
     tile_width: float,
     tile_height: float,
-    max_shift_tiles: int = 2,
+    max_shift_tiles: int = 6,
 ) -> Optional[DisplacementEstimate]:
     """Estimate player displacement (tiles) from viewport content shift.
 
-    When the player steps east, the world content shifts west by one tile,
-    so the measured content shift is negated. The centre tile (player
-    sprite) is masked out. Returns ``None`` when frames are unusable;
-    a low-confidence estimate when no shift matches convincingly.
+    Measures the exact pixel shift by phase correlation, then rounds
+    to whole tiles; the fractional remainder is reported as
+    ``residual_tiles`` (a frame caught mid-step) instead of failing
+    the match.  Returns ``None`` when frames are unusable; a
+    low-confidence estimate when no shift matches convincingly or
+    the shift is implausibly large (teleport / floor change).
     """
     prev = _to_gray(previous)
     curr = _to_gray(current)
@@ -100,49 +170,33 @@ def estimate_frame_displacement(
     tw, th = int(round(tile_width)), int(round(tile_height))
     if tw < 4 or th < 4 or w < tw * 3 or h < th * 3:
         return None
-
-    # Mask the centre tile in both frames (player sprite / nameplate).
-    cy, cx = h // 2, w // 2
-    for arr in (prev, curr):
-        arr[max(0, cy - th):cy + th, max(0, cx - tw):cx + tw] = np.nan
-
-    best: Optional[Tuple[float, int, int]] = None
-    second = float("inf")
-    for shift_y in range(-max_shift_tiles, max_shift_tiles + 1):
-        for shift_x in range(-max_shift_tiles, max_shift_tiles + 1):
-            px, py = shift_x * tw, shift_y * th
-            # curr[y, x] should equal prev[y - py, x - px] for content
-            # shifted by (px, py) pixels.
-            y0, y1 = max(0, py), min(h, h + py)
-            x0, x1 = max(0, px), min(w, w + px)
-            if y1 - y0 < th or x1 - x0 < tw:
-                continue
-            a = curr[y0:y1, x0:x1]
-            b = prev[y0 - py:y1 - py, x0 - px:x1 - px]
-            diff = a - b
-            valid = ~np.isnan(diff)
-            if valid.sum() < (w * h) // 4:
-                continue
-            score = float(np.sqrt(np.nanmean(diff[valid] ** 2)))
-            if best is None or score < best[0]:
-                if best is not None:
-                    second = min(second, best[0])
-                best = (score, shift_x, shift_y)
-            else:
-                second = min(second, score)
-    if best is None:
+    if float(np.std(prev)) < 1.0 or float(np.std(curr)) < 1.0:
+        return DisplacementEstimate(0, 0, 0.0, method="blank_frame")
+    measured = _phase_correlation_shift(prev, curr, tw, th)
+    if measured is None:
         return None
-    score, shift_x, shift_y = best
-    # Confidence: absolute match quality plus margin over the runner-up.
-    scale = max(1.0, float(np.nanstd(curr)))
-    absolute = max(0.0, 1.0 - score / (scale * 1.5))
-    margin = 1.0 if second == float("inf") else max(
-        0.0, min(1.0, (second - score) / max(1.0, second))
+    px, py, peak, ratio = measured
+    tiles_x, tiles_y = px / tile_width, py / tile_height
+    dx, dy = int(round(tiles_x)), int(round(tiles_y))
+    residual = max(abs(tiles_x - dx), abs(tiles_y - dy))
+    if abs(dx) > max_shift_tiles or abs(dy) > max_shift_tiles:
+        return DisplacementEstimate(
+            0, 0, 0.0, method="shift_too_large",
+            pixel_dx=px, pixel_dy=py, peak=round(peak, 4),
+            residual_tiles=round(residual, 4),
+        )
+    def clamp(v):
+        return max(0.0, min(1.0, v))
+    peak_score = clamp((peak - 0.03) / 0.18)
+    ratio_score = clamp((min(ratio, 12.0) - 2.0) / 8.0)
+    residual_score = 1.0 - clamp(residual / 0.5)
+    confidence = round(
+        0.55 * peak_score + 0.25 * ratio_score + 0.20 * residual_score, 4
     )
-    confidence = round(max(0.0, min(1.0, 0.65 * absolute + 0.35 * margin)), 4)
-    # Content shifted by (shift_x, shift_y) => player moved the opposite.
     return DisplacementEstimate(
-        dx=-shift_x, dy=-shift_y, confidence=confidence
+        dx=dx, dy=dy, confidence=confidence, method="phase_correlation",
+        pixel_dx=px, pixel_dy=py, peak=round(peak, 4),
+        residual_tiles=round(residual, 4),
     )
 
 
@@ -199,24 +253,55 @@ class PositionTracker:
         if self._position is None:
             return self.estimate()
         if estimate.confidence < self._min_step_confidence:
-            # No trustworthy evidence: do not move the estimate, but admit
-            # we may have missed a step.
+            # No trustworthy evidence: do not move the estimate.  A
+            # few uncertain ticks (mid-step animation, spell effects,
+            # creatures crossing) must not invalidate the position:
+            # the reference frame is retained by observe_frame, so a
+            # later clear shift still measures the full displacement.
+            # Only a sustained unmeasurable streak admits drift.
             self._uncertain_streak += 1
-            self._drift_tiles += 0.25
-            self._confidence = max(0.0, self._confidence * 0.92)
+            if self._uncertain_streak > UNCERTAIN_TICKS_TOLERATED:
+                self._drift_tiles += 0.25
+                self._confidence = max(0.0, self._confidence * 0.92)
+            logger.info(
+                "Odometry uncertain streak=%d method=%s peak=%.3f "
+                "px=(%.0f,%.0f) conf=%.2f drift=%.2f position=%s",
+                self._uncertain_streak, estimate.method, estimate.peak,
+                estimate.pixel_dx, estimate.pixel_dy,
+                estimate.confidence, self._drift_tiles, self._position,
+            )
             return self.estimate()
         self._uncertain_streak = 0
         if estimate.moved:
             self._position = self._position.offset(estimate.dx, estimate.dy)
             self._steps_since_correction += 1
-            self._drift_tiles += 1.0 - estimate.confidence
-            # Each step compounds uncertainty a little, even a clean one.
+            # A clear measured shift is evidence, not a guess: drift
+            # grows only with the measurement's own uncertainty, so a
+            # cave route of hundreds of clean steps stays reliable,
+            # while mediocre steps still accumulate to fail-closed.
+            self._drift_tiles += (1.0 - estimate.confidence) ** 2 \
+                + 0.05 * estimate.residual_tiles
             self._confidence = max(
-                0.0, self._confidence * (0.90 + 0.10 * estimate.confidence)
+                0.0, self._confidence * (0.995 + 0.005 * estimate.confidence)
+            )
+            logger.info(
+                "Odometry shift tiles=(%+d,%+d) px=(%.0f,%.0f) "
+                "peak=%.3f residual=%.2f conf=%.2f drift=%.2f "
+                "position=%s",
+                estimate.dx, estimate.dy, estimate.pixel_dx,
+                estimate.pixel_dy, estimate.peak,
+                estimate.residual_tiles, estimate.confidence,
+                self._drift_tiles, self._position,
             )
         else:
-            # Confirmed standstill: slight confidence recovery, capped.
-            self._confidence = min(1.0, self._confidence * 1.01)
+            # Confirmed standstill against the reference: the estimate
+            # is corroborated, so drift decays and confidence recovers
+            # toward the measurement confidence.
+            self._drift_tiles *= 0.7
+            self._confidence = min(
+                1.0, max(self._confidence * 1.01,
+                         min(estimate.confidence, self._confidence + 0.05))
+            )
         return self.estimate()
 
     def observe_frame(
@@ -229,18 +314,29 @@ class PositionTracker:
     ) -> PositionEstimate:
         """Measure displacement against the previous frame and apply it."""
         previous = self._previous_frame
-        self._previous_frame = frame
         if previous is None or self._position is None:
+            self._previous_frame = frame
             return self.estimate()
         estimate = estimate_frame_displacement(
             previous, frame, tile_width, tile_height
         )
         if estimate is None:
-            return self.observe_displacement(
-                DisplacementEstimate(0, 0, 0.0, method="unmeasurable"),
-                timestamp=timestamp,
-            )
-        return self.observe_displacement(estimate, timestamp=timestamp)
+            estimate = DisplacementEstimate(
+                0, 0, 0.0, method="unmeasurable")
+        result = self.observe_displacement(estimate, timestamp=timestamp)
+        if estimate.confidence >= self._min_step_confidence:
+            # Clear measurement (move or standstill): this frame is
+            # the new reference.  Its fractional-tile remainder, if
+            # any, is carried in the reference itself.
+            self._previous_frame = frame
+        elif self._uncertain_streak > UNCERTAIN_TICKS_TOLERATED:
+            # Sustained unmeasurable: reference is stale (scene or
+            # floor changed); re-anchor so odometry can resume, with
+            # the drift already admitted above.
+            self._previous_frame = frame
+        # else: retain the reference; the next clear frame measures
+        # the whole displacement since it, nothing is lost.
+        return result
 
     # -- reporting ------------------------------------------------------
     def estimate(self) -> PositionEstimate:
