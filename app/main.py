@@ -633,7 +633,9 @@ class MiniBiaAgent:
             )
             dispatched = False
             held = False
-            if distance > 2 and getattr(self.control, "supports_held_movement", False) is True:
+            if (distance > 2
+                    and decision.status is not RouteStatus.RECOVERING
+                    and getattr(self.control, "supports_held_movement", False) is True):
                 hold = getattr(self.control, "hold_move", None)
                 if callable(hold):
                     dispatched = bool(hold(decision.direction))

@@ -123,6 +123,12 @@ VALID_TRANSITIONS: Dict[BotState, Set[BotState]] = {
     },
     BotState.STUCK: {
         BotState.IDLE,
+        # Combat/healing outrank route recovery: a hostile that
+        # reaches the character while stuck must be fought, not
+        # ignored because STUCK could not transition (live
+        # 2026-12-26: rotworms beat Tritenks down while STUCK).
+        BotState.COMBAT,
+        BotState.HEALING,
         BotState.RETURNING,
         BotState.RETREATING,
         BotState.EXPLORING,
