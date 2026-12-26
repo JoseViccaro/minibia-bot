@@ -149,6 +149,11 @@ def web_client_desktop_fullscreen_rois() -> Dict[str, ROIDefinition]:
                              width_ratio=w / W, height_ratio=h / H)
     rois = web_client_desktop_rois()
     rois[ROIType.VIEWPORT.value] = roi(ROIType.VIEWPORT.value, 178, 39, 1049, 707)
+    # Measured 2026-12-26 from Impulso fullscreen capture: HP bar
+    # y248-262, mana y268-282, x1245-1458. The inherited desktop
+    # vitals ROI sat below the bars (equipment), reading HP 0% and
+    # then FAILED -- healing stopped after one cast, near death.
+    rois[ROIType.VITALS.value] = roi(ROIType.VITALS.value, 1245, 246, 213, 40)
     rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1227, 474, 224, 295)
     rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 1227, 769, 224, 183)
     rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 178, 806, 1049, 146)
