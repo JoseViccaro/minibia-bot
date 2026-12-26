@@ -16,7 +16,12 @@ Rules enforced here:
   stuck evidence, timers frozen.
 * Stuck is evidence-based, never assumed from an order: only
   repeated dispatched steps that leave the reliable position
-  unchanged (real blocked steps) enter recovery.  A dense recorded
+  unchanged (real blocked steps) enter recovery.  A step gets a
+  confirmation window (``step_confirm_ticks``, default 3 ticks)
+  before it may count as blocked: odometry can be uncertain for a
+  tick or two while the character actually moved, and the late
+  shift must accumulate as success and cancel the evidence
+  instead of triggering stuck/detour/skip against a rock.  A dense recorded
   route is followed by cardinal major-axis steering toward the
   waypoint, so "no A* path over known tiles", imperfect cardinal
   alignment, elapsed time, oscillation or slow distance progress
@@ -105,6 +110,13 @@ class RouteConfig:
     waypoint_timeout_seconds: float = 120.0
     no_progress_seconds: float = 8.0
     blocked_step_limit: int = 3
+    # Ticks to wait for odometry to confirm a dispatched step
+    # before counting it blocked.  Live: EAST ordered, one
+    # uncertain tick with the estimate unchanged, step marked
+    # blocked, then the +1 shift arrived -- false evidence drove
+    # stuck/detour/skip.  Late displacement within the window is
+    # accumulated as success; 1 restores next-tick evidence.
+    step_confirm_ticks: int = 3
     retry_attempts: int = 2
     lateral_attempts: int = 2
     # Bounded same-side detour around one obstacle (lateral moves).
@@ -135,6 +147,7 @@ class RouteConfig:
                 raise ValueError(f"{name} must be > 0")
         for name in (
             "blocked_step_limit",
+            "step_confirm_ticks",
             "retry_attempts",
             "lateral_attempts",
             "obstacle_detour_max_steps",
@@ -186,6 +199,8 @@ class _PendingStep:
     direction: Direction
     stage: RecoveryStage
     ordered_at: float
+    ordered_tick: int = 0
+    waypoint_index: int = 0
 
 
 class RouteController:
@@ -247,7 +262,12 @@ class RouteController:
         self._retry_count = 0
         self._lateral_tried: Set[Direction] = set()
         self._blocked_steps = 0
-        self._pending: Optional[_PendingStep] = None
+        # Dispatched steps awaiting odometry confirmation, oldest
+        # first, plus the anchor their accumulated displacement is
+        # measured from (advanced as each step is confirmed).
+        self._pending_steps: List[_PendingStep] = []
+        self._evidence_anchor: Optional[Position] = None
+        self._tick_seq = 0
         self._waypoint_started_at: Optional[float] = None
         self._stage_started_at: Optional[float] = None
         self._last_progress_at: Optional[float] = None
@@ -306,7 +326,7 @@ class RouteController:
         """
         ts = time.time() if now is None else now
         self._shift_timers(ts)
-        self._pending = None
+        self._clear_pending_steps()
         self._interrupted = True
         # Position may legitimately differ after combat/healing.
         self._last_reliable_position = None
@@ -353,7 +373,7 @@ class RouteController:
         if not position_reliable:
             # Fail closed: no arrival, no steering, no stuck evidence.
             self._shift_timers(ts)
-            self._pending = None
+            self._clear_pending_steps()
             self._interrupted = True
             self._status = RouteStatus.PAUSED_POSITION
             self._record(events)
@@ -371,6 +391,7 @@ class RouteController:
             self._last_progress_at = ts
         self._last_seen_at = ts
         self._last_block_reason = None
+        self._tick_seq += 1
 
         # 0. Floor-change / teleport guard: falling through a hole
         # or down stairs the route never recorded must stop the
@@ -446,10 +467,14 @@ class RouteController:
         if self._status is RouteStatus.FAILED:
             return self._decision(position, ts, events, can_move)
         if direction is not None and target is not None:
-            self._pending = _PendingStep(
+            if not self._pending_steps:
+                self._evidence_anchor = position
+            self._pending_steps.append(_PendingStep(
                 before=position, target=target, direction=direction,
                 stage=self._stage, ordered_at=ts,
-            )
+                ordered_tick=self._tick_seq,
+                waypoint_index=self.follower.current_waypoint_index,
+            ))
             self._status = (
                 RouteStatus.RECOVERING
                 if self._stage is not RecoveryStage.NONE
@@ -541,74 +566,152 @@ class RouteController:
             return True
         return False
 
+    def _clear_pending_steps(self) -> None:
+        self._pending_steps = []
+        self._evidence_anchor = None
+
     def _consume_pending_evidence(
         self, position: Position, ts: float, events: List[RouteEvent]
     ) -> bool:
-        """Return True when the pending step was blocked (no movement)."""
-        pending, self._pending = self._pending, None
-        if pending is None:
-            return False
-        if position != pending.before:
-            # Movement happened: that tile is not blocked after all.
-            index = self.follower.current_waypoint_index
-            if index in self._blocked_tiles:
-                self._blocked_tiles[index].discard(pending.target)
-            if self._avoid_main is not None:
-                if pending.direction is self._avoid_main:
-                    # Main axis moves again: detour done, resume route.
-                    self._clear_avoidance()
-                    if self._stage is not RecoveryStage.NONE:
-                        self._recovery_succeeded(ts, events, raise_floor=False)
-                        # Next obstacle on this waypoint goes straight
-                        # to avoidance, not back through RETRY bumps.
-                        self._ladder_floor = _LADDER.index(RecoveryStage.LATERAL)
-                elif pending.direction is self._avoid_side:
-                    self._avoid_lateral_steps += 1
-                    self._avoid_total_lateral += 1
-                    self._avoid_phase = "probe"
-                elif self._avoid_phase == "backtrack":
-                    self._avoid_phase = "lateral"
-                    self._avoid_after_backtrack = True
-                    self._avoid_side = self._choose_avoid_side(
-                        position, exclude=set())
-                    if self._avoid_side is not None:
-                        self._avoid_sides_tried = {self._avoid_side}
-                self._blocked_steps = 0
-                return False
-            if pending.stage in (RecoveryStage.RETRY, RecoveryStage.LATERAL):
-                self._recovery_succeeded(ts, events)
-            self._blocked_steps = 0
-            return False
-        # Ordered step, reliable position unchanged: blocked evidence.
+        """Confirm dispatched steps from accumulated displacement.
+
+        Steps are confirmed oldest-first: displacement from the
+        evidence anchor along a step's direction is success (the
+        anchor advances past it, so a late multi-tile shift
+        confirms exactly as many steps as it covers and cancels
+        any blocked evidence).  A step whose displacement has not
+        arrived after ``step_confirm_ticks`` ticks counts blocked;
+        until then an unchanged estimate -- one uncertain odometry
+        tick live -- is no evidence at all.  Returns True when a
+        step counted blocked this tick.
+        """
+        blocked_now = False
+        while self._pending_steps:
+            pending = self._pending_steps[0]
+            if self._evidence_anchor is None:
+                self._evidence_anchor = pending.before
+            anchor = self._evidence_anchor
+            if position.z != anchor.z:
+                # Floor transition: movement happened; cancel all
+                # pending evidence as success.
+                self._pending_steps.pop(0)
+                self._record_step_success(pending, position, ts, events)
+                continue
+            step_dx, step_dy = pending.direction.delta
+            disp_x = position.x - anchor.x
+            disp_y = position.y - anchor.y
+            if disp_x * step_dx + disp_y * step_dy > 0:
+                self._pending_steps.pop(0)
+                self._evidence_anchor = anchor.offset(step_dx, step_dy)
+                self._record_step_success(pending, position, ts, events)
+                continue
+            if self._tick_seq - pending.ordered_tick \
+                    >= self.config.step_confirm_ticks:
+                self._pending_steps.pop(0)
+                blocked_now = True
+                if self._record_step_blocked(pending, position, ts, events):
+                    # The blocked evidence changed stage/phase (or
+                    # reached the stuck limit): duplicate steps
+                    # ordered while waiting are superseded, never
+                    # re-counted against the new stage.
+                    self._clear_pending_steps()
+                    break
+                continue
+            break
+        if not self._pending_steps:
+            self._evidence_anchor = None
+        return blocked_now
+
+    def _record_step_success(
+        self, pending: _PendingStep, position: Position,
+        ts: float, events: List[RouteEvent],
+    ) -> None:
+        """Movement confirmed: that tile is not blocked after all,
+        and any blocked evidence accumulated so far is cancelled."""
+        if pending.waypoint_index in self._blocked_tiles:
+            self._blocked_tiles[pending.waypoint_index].discard(pending.target)
+        self._blocked_steps = 0
+        if self._avoid_main is not None and pending.waypoint_index \
+                == self.follower.current_waypoint_index:
+            if pending.direction is self._avoid_main:
+                # Main axis moves again: detour done, resume route.
+                self._clear_avoidance()
+                if self._stage is not RecoveryStage.NONE:
+                    self._recovery_succeeded(ts, events, raise_floor=False)
+                    # Next obstacle on this waypoint goes straight
+                    # to avoidance, not back through RETRY bumps.
+                    self._ladder_floor = _LADDER.index(RecoveryStage.LATERAL)
+            elif pending.direction is self._avoid_side:
+                self._avoid_lateral_steps += 1
+                self._avoid_total_lateral += 1
+                self._avoid_phase = "probe"
+            elif self._avoid_phase == "backtrack":
+                self._avoid_phase = "lateral"
+                self._avoid_after_backtrack = True
+                self._avoid_side = self._choose_avoid_side(
+                    position, exclude=set())
+                if self._avoid_side is not None:
+                    self._avoid_sides_tried = {self._avoid_side}
+            return
+        if pending.stage in (RecoveryStage.RETRY, RecoveryStage.LATERAL) \
+                and self._stage is pending.stage:
+            self._recovery_succeeded(ts, events)
+
+    def _record_step_blocked(
+        self, pending: _PendingStep, position: Position,
+        ts: float, events: List[RouteEvent],
+    ) -> bool:
+        """A step still unmoved after its confirmation window.
+
+        Returns True when the evidence changed stage/avoidance
+        phase (or reached the stuck limit), so remaining pending
+        duplicates are cancelled instead of re-counted.
+        """
         # Remember the tile/direction for this waypoint so it is
         # never re-ordered from here (the rock/mountain loop).
-        index = self.follower.current_waypoint_index
-        self._blocked_tiles.setdefault(index, set()).add(pending.target)
+        self._blocked_tiles.setdefault(
+            pending.waypoint_index, set()).add(pending.target)
         self._last_blocked_direction = pending.direction
         self._last_blocked_target = pending.target
         self._blocked_steps += 1
         events.append(self._event(
             "step_blocked",
             f"Step {pending.direction.value} toward "
-            f"{pending.target.as_tuple()} did not move the character",
-            ts, details={"blocked_steps": self._blocked_steps},
+            f"{pending.target.as_tuple()} did not move the character "
+            f"after {self.config.step_confirm_ticks} confirmation ticks",
+            ts, details={
+                "blocked_steps": self._blocked_steps,
+                "confirm_ticks": self.config.step_confirm_ticks,
+            },
         ))
-        if self._avoid_main is not None:
+        if self._avoid_main is not None and pending.waypoint_index \
+                == self.follower.current_waypoint_index:
             self._avoidance_blocked(pending, position, ts, events)
             return True
-        if pending.stage is RecoveryStage.RETRY:
+        if pending.stage is RecoveryStage.RETRY \
+                and self._stage is RecoveryStage.RETRY:
             # One retry bump is enough: the tile is proven blocked,
             # detour instead of bumping the rock retry_attempts times.
             self._retry_count += 1
             self._advance_stage(position, ts, events)
-        elif pending.stage is RecoveryStage.LATERAL:
+            return True
+        if pending.stage is RecoveryStage.LATERAL \
+                and self._stage is RecoveryStage.LATERAL:
             self._start_avoidance(position)
             self._avoidance_blocked(pending, position, ts, events)
-        elif pending.stage is RecoveryStage.REROUTE:
-            if self._blocked_steps >= self.config.blocked_step_limit:
-                self._blocked_steps = 0
-                self._recovery_no_progress(position, ts, events)
-        return True
+            return True
+        if pending.stage is RecoveryStage.REROUTE \
+                and self._stage is RecoveryStage.REROUTE \
+                and self._blocked_steps >= self.config.blocked_step_limit:
+            self._blocked_steps = 0
+            self._recovery_no_progress(position, ts, events)
+            return True
+        if self._stage is RecoveryStage.NONE \
+                and self._blocked_steps >= self.config.blocked_step_limit:
+            # Stuck ladder is entered later this tick; duplicate
+            # pending bumps must not expire into the RETRY stage.
+            return True
+        return False
 
     # ------------------------------------------------------------------ #
     # Obstacle avoidance: same-side detour, no side alternation           #
@@ -892,6 +995,9 @@ class RouteController:
         return True
 
     def _on_waypoint_change(self, ts: float) -> None:
+        # Evidence ordered toward the previous waypoint is stale:
+        # it must not count blocked/success against the new one.
+        self._clear_pending_steps()
         self._waypoint_started_at = ts
         self._last_progress_at = ts
         self._best_distance = None
@@ -1371,6 +1477,7 @@ class RouteController:
             },
             "stuck_events": self._stuck_events,
             "blocked_steps": self._blocked_steps,
+            "pending_step_confirmations": len(self._pending_steps),
             "failed_reason": self._failed_reason,
             "recent_events": [e.to_dict() for e in self._events[-10:]],
         }

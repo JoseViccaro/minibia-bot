@@ -231,6 +231,9 @@ class BotConfig:
     route_waypoint_timeout_seconds: float = 120.0
     route_no_progress_seconds: float = 8.0
     route_blocked_step_limit: int = 3
+    # Ticks to wait for odometry to confirm a dispatched route
+    # step before counting it blocked (late shift = success).
+    route_step_confirm_ticks: int = 3
     route_retry_attempts: int = 2
     route_lateral_attempts: int = 2
     route_recovery_stage_timeout_seconds: float = 15.0
@@ -334,7 +337,8 @@ class BotConfig:
         ):
             check(_field, getattr(self, _field), 0.0, 86400.0, lo_exclusive=True)
         for _field in (
-            "route_blocked_step_limit", "route_retry_attempts",
+            "route_blocked_step_limit", "route_step_confirm_ticks",
+            "route_retry_attempts",
             "route_lateral_attempts", "route_max_consecutive_skips",
         ):
             check(_field, getattr(self, _field), 1, 1000)
@@ -541,6 +545,7 @@ class BotConfig:
             waypoint_timeout_seconds=self.route_waypoint_timeout_seconds,
             no_progress_seconds=self.route_no_progress_seconds,
             blocked_step_limit=self.route_blocked_step_limit,
+            step_confirm_ticks=self.route_step_confirm_ticks,
             retry_attempts=self.route_retry_attempts,
             lateral_attempts=self.route_lateral_attempts,
             recovery_stage_timeout_seconds=(
@@ -795,6 +800,8 @@ class BotConfig:
             route_no_progress_seconds=_env_float(
                 "ROUTE_NO_PROGRESS_SECONDS", "8.0"),
             route_blocked_step_limit=_env_int("ROUTE_BLOCKED_STEP_LIMIT", "3"),
+            route_step_confirm_ticks=_env_int(
+                "ROUTE_STEP_CONFIRM_TICKS", "3"),
             route_retry_attempts=_env_int("ROUTE_RETRY_ATTEMPTS", "2"),
             route_lateral_attempts=_env_int("ROUTE_LATERAL_ATTEMPTS", "2"),
             route_recovery_stage_timeout_seconds=_env_float(

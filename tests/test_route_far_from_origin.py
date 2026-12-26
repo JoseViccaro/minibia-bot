@@ -76,19 +76,22 @@ class TestFarFromOrigin(unittest.TestCase):
         pos = Position(18, -7, Z)
         kinds = []
         stages = []
-        for tick in range(3):
+        # Steps dispatched but character does not move.  Each step
+        # gets its confirmation window first (a late odometry
+        # shift would cancel the evidence), so real blocked-step
+        # evidence only starts counting after 3 ticks and the
+        # stuck ladder is entered once the limit is reached.
+        for tick in range(5):
             decision = controller.update(
                 pos, position_reliable=True, can_move=True,
                 now=float(tick), direct_steering=True)
             kinds.extend(e.kind for e in decision.events)
             stages.append(decision.stage)
-            # Step dispatched but character does not move: real
-            # blocked-step evidence accumulates.
             self.assertIsNotNone(decision.direction)
         self.assertNotIn("stuck_detected", kinds)
         decision = controller.update(
             pos, position_reliable=True, can_move=True,
-            now=3.0, direct_steering=True)
+            now=5.0, direct_steering=True)
         kinds.extend(e.kind for e in decision.events)
         self.assertIn("stuck_detected", kinds)
         self.assertNotEqual(decision.stage.value, "NONE")
