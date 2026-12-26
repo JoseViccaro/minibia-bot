@@ -166,6 +166,7 @@ class BotConfig:
     heal_hp_threshold_percent: float = 60.0
     emergency_hp_threshold_percent: float = 30.0
     heal_spell_or_item: str = "default"
+    attack_hotkey: str = "SPACE"
     heal_cooldown_ms: int = 1000
     # Mana burn (e.g. utani hur at near-full mana). Only ever executes
     # in CAVEBOT/AUTONOMOUS with reliable vitals and safe HP.
@@ -700,6 +701,7 @@ class BotConfig:
             heal_hp_threshold_percent=_env_float("HEAL_HP_THRESHOLD_PERCENT", "60.0"),
             emergency_hp_threshold_percent=_env_float("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0"),
             heal_spell_or_item=os.getenv("HEAL_SPELL_OR_ITEM", "default"),
+            attack_hotkey=os.getenv("ATTACK_HOTKEY", "SPACE"),
             heal_cooldown_ms=_env_int("HEAL_COOLDOWN_MS", "1000"),
             mana_burn_enabled=_env_bool("MANA_BURN_ENABLED", True),
             mana_burn_threshold_percent=_env_float("MANA_BURN_THRESHOLD_PERCENT", "95.0"),

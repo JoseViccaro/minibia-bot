@@ -140,6 +140,7 @@ class MiniBiaAgent:
                 mode,
                 cooldown_ms=self.config.action_cooldown_ms,
                 window_locator_factory=WindowLocator,
+                attack_hotkey=self.config.attack_hotkey,
             )
         )
         if game_interface is not None:
