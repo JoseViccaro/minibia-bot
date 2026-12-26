@@ -190,6 +190,28 @@ class RouteRecorder(RouteRecorderProtocol):
                     self._last_heading_vector = current_heading
 
             if should_record:
+                # Dense recording: a multi-tile tick (walking covers
+                # several tiles between ~1s ticks) must not leave a
+                # long sparse segment the follower later cuts across.
+                # Interpolate intermediate waypoints every
+                # max_straight_distance_step tiles along the segment
+                # actually walked.
+                step = self.config.max_straight_distance_step
+                if step > 0 and dist > step:
+                    start = self._last_position
+                    n = int(dist // step)
+                    for i in range(1, n + 1):
+                        frac = (i * step) / dist
+                        mid = Position(
+                            round(start.x + dx * frac),
+                            round(start.y + dy * frac),
+                            position.z,
+                        )
+                        if mid != self._last_position and mid != position:
+                            self._waypoints.append(
+                                Waypoint(position=mid, action=WaypointAction.WALK)
+                            )
+                            self._last_position = mid
                 wp = Waypoint(position=position, action=WaypointAction.WALK)
                 self._waypoints.append(wp)
                 self._last_position = position

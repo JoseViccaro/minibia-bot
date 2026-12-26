@@ -189,6 +189,6 @@ class RouteRecorderConfig:
     """Configuration settings for live route recording."""
     min_distance_threshold: float = 1.0
     min_direction_change_deg: float = 30.0
-    max_straight_distance_step: float = 15.0
+    max_straight_distance_step: float = 3.0
     loop_detection_radius: float = 3.0
     min_loop_waypoints: int = 5

@@ -31,7 +31,9 @@ class WiringTest(unittest.TestCase):
         self.assertEqual(len(self.coord.route_recorder.waypoints),0)
         self.coord._feed_route_recorder(tick(Position(0,0,7)))
         self.coord._feed_route_recorder(tick(Position(20,0,7)))
-        self.assertEqual(len(self.coord.route_recorder.waypoints),2)
+        # Dense recording: waypoint every 3 tiles along the 20-tile
+        # segment (0,3,6,9,12,15,18,20), not one sparse jump.
+        self.assertEqual(len(self.coord.route_recorder.waypoints),8)
     def test_unknown_and_failed_never_recorded(self):
         self.coord._record_origin_calibrated=True
         self.coord._feed_route_recorder(tick(Position(5,5,7),UNKNOWN))
