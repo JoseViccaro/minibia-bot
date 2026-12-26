@@ -11,8 +11,11 @@ from app.config import BotConfig, get_config
 from app.logger import get_logger, setup_logging
 from app.observation import ObservationTracker, TickKind
 from control.game_interface import ControlSelection, GameInterface, create_game_interface
-from core.models import BotMode, Direction, GameState, ModePermissions, Position
-from decision.alerts import AlertEngine, AlertEvent, AlertReaction
+from core.models import (
+    BotMode, Direction, EntityType, GameState, ModePermissions,
+    PerceptionStatus, Position,
+)
+from decision.alerts import AlertEngine, AlertEvent, AlertReaction, AlertType
 from decision.combat_manager import CombatConfig, CombatManager, EngagementStatus
 from decision.vitals_policy import VitalsAction, VitalsPolicy
 from decision.state_machine import StateMachine
@@ -193,6 +196,15 @@ class MiniBiaAgent:
         # (target_id, player position) of a dispatched approach move,
         # checked next tick for blocked-step evidence.
         self._pending_approach: Optional[tuple] = None
+        # Battle-degradation hysteresis: when battle was reliable
+        # moments ago with a classified active target and then
+        # degrades for a few ticks (garbled OCR name alternating
+        # OK/DEGRADED live), keep attacking that same target for a
+        # bounded grace instead of stopping mid-kill every other
+        # tick.  Never starts a new engagement blind.
+        self.battle_grace_seconds = 4.0
+        self._last_reliable_battle_at: Optional[float] = None
+        self._grace_target_id: Optional[str] = None
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
@@ -227,7 +239,7 @@ class MiniBiaAgent:
         self, game_state: GameState, *, evaluate_evidence: bool = True
     ) -> EngagementStatus:
         quality = game_state.perception_quality
-        return self.combat_manager.update(
+        status = self.combat_manager.update(
             game_state.player,
             game_state.hostile_entities,
             timestamp=game_state.timestamp or time.time(),
@@ -236,6 +248,56 @@ class MiniBiaAgent:
             can_move=self.permissions.can_move and quality.can_move,
             evaluate_evidence=evaluate_evidence,
         )
+        if quality.battle.is_reliable:
+            # Anchor the degradation grace on the last tick where
+            # the target was actually classified.
+            self._last_reliable_battle_at = (
+                game_state.timestamp or time.time()
+            )
+            active = self.combat_manager.active_target
+            self._grace_target_id = active.id if active else None
+        return status
+
+    def _battle_grace_applies(self, game_state: GameState, now: float) -> bool:
+        """Bounded hysteresis for a just-classified active target.
+
+        Live, battle alternated OK / DEGRADED(unclassified) tick
+        to tick on one Rotworm and the attack stopped every
+        degraded tick.  Grace applies only when ALL hold: mode
+        can attack, capture+vitals reliable (healing stays
+        possible), battle merely DEGRADED (not FAILED/UNKNOWN --
+        the panel is still there), the same target was classified
+        on a reliable tick within the grace window, entity rows
+        are still present, and nothing classified as a player and
+        no player/GM alert appeared.  A new unknown entity with
+        no prior classified target never gets grace (fail closed).
+        """
+        quality = game_state.perception_quality
+        active = self.combat_manager.active_target
+        if (
+            not self.permissions.can_attack
+            or not quality.can_heal
+            or quality.battle.is_reliable
+            or quality.battle.status is not PerceptionStatus.DEGRADED
+            or active is None
+            or self._grace_target_id != active.id
+            or self._last_reliable_battle_at is None
+            or now - self._last_reliable_battle_at > self.battle_grace_seconds
+            or not game_state.battle_list
+        ):
+            return False
+        if any(
+            entity.entity_type is EntityType.PLAYER
+            for entity in game_state.battle_list
+        ):
+            return False
+        if any(
+            event.alert_type
+            in (AlertType.PLAYER_APPEARED, AlertType.GM_APPEARED)
+            for event in self.last_alerts
+        ):
+            return False
+        return True
 
     def resume_from_alert_pause(self) -> None:
         """Operator resume: clear an alert-driven pause."""
@@ -436,25 +498,55 @@ class MiniBiaAgent:
             return perception_tick
 
         # Fail-closed gate: with any critical subsystem unreliable
-        # (capture/vitals/battle) there is no healing, attacking,
-        # recovery or route following on this tick. Degraded tiles
-        # alone do not block heal/attack (they gate movement via
-        # quality.can_move). Actuation resumes automatically on the
-        # first reliable tick.
+        # (capture/vitals/battle) there is no recovery or route
+        # following on this tick, and no *new* engagement.  Two
+        # bounded exceptions, both requiring capture+vitals
+        # reliable: healing (it never needed battle) and the
+        # battle-degradation grace for the already-classified
+        # active target (see _battle_grace_applies).  Degraded
+        # tiles alone do not block heal/attack (they gate movement
+        # via quality.can_move).
         if not quality.is_reliable_for_actuation:
+            now = game_state.timestamp or time.time()
             # Freeze targeting: an unreliable battle reading confirms
             # no deaths and drops no queued attackers.
             if not quality.battle.is_reliable or not quality.vitals.is_reliable:
                 self.combat_manager.update(
                     game_state.player, [],
-                    timestamp=game_state.timestamp or time.time(),
+                    timestamp=now,
                     battle_reliable=False,
                 )
             else:
                 self._update_targeting(game_state, evaluate_evidence=False)
+            # Healing outranks the grace attack and continues
+            # through battle degradation.
+            vitals = self.vitals_policy.evaluate(
+                game_state.player,
+                self.permissions,
+                quality,
+                now=now,
+                in_combat=True,
+            )
+            if vitals.action is VitalsAction.HEAL:
+                if vitals.executable and self.control.heal(
+                    vitals.spell_or_item or "default"
+                ):
+                    self.vitals_policy.record_action(vitals)
+                self.route_controller.note_interruption(now)
+                self._log_tick(tick, game_state)
+                return perception_tick
+            if self._battle_grace_applies(game_state, now):
+                active = self.combat_manager.active_target
+                if active is not None and self.combat_manager.can_attack(now):
+                    if self.control.attack(active.id):
+                        self.combat_manager.record_attack(
+                            now, target_id=active.id
+                        )
+                self.route_controller.note_interruption(now)
+                self._log_tick(tick, game_state)
+                return perception_tick
             self.control.stop_actions()
-            self.route_controller.note_interruption(
-                game_state.timestamp or time.time())
+            self.route_controller.note_interruption(now)
             self._log_tick(tick, game_state)
             return perception_tick
 
