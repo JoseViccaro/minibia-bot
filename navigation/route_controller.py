@@ -295,6 +295,7 @@ class RouteController:
         position_reliable: bool,
         can_move: bool,
         now: Optional[float] = None,
+        direct_steering: bool = False,
     ) -> RouteDecision:
         ts = time.time() if now is None else now
         events: List[RouteEvent] = []
@@ -386,7 +387,7 @@ class RouteController:
                 self._advance_stage(position, ts, events)
 
         # 4. Produce this tick's step.
-        direction, target = self._next_step(position, ts, events)
+        direction, target = self._next_step(position, ts, events, direct_steering=direct_steering)
         if self._status is RouteStatus.FAILED:
             return self._decision(position, ts, events, can_move)
         if direction is not None and target is not None:
@@ -408,7 +409,11 @@ class RouteController:
             distance=distance,
             stage=self._stage,
             executable=direction is not None,
-            reason=self._stage.value.lower() if self._stage is not RecoveryStage.NONE else "navigating",
+            reason=(
+                self._stage.value.lower()
+                if self._stage is not RecoveryStage.NONE
+                else "direct_steering" if direct_steering else "navigating"
+            ),
             events=tuple(events),
         )
 
@@ -710,7 +715,8 @@ class RouteController:
     # ------------------------------------------------------------------ #
 
     def _next_step(
-        self, position: Position, ts: float, events: List[RouteEvent]
+        self, position: Position, ts: float, events: List[RouteEvent],
+        *, direct_steering: bool = False,
     ) -> Tuple[Optional[Direction], Optional[Position]]:
         # Bounded loop: a stage that cannot produce a step escalates
         # immediately instead of idling until its timeout.
@@ -723,6 +729,23 @@ class RouteController:
                     return steering.direction, steering.target
                 if steering is not None:
                     return None, steering.target  # floor transition
+                if direct_steering:
+                    # Bounded degraded-battle exception (agent-gated):
+                    # one step straight toward the active waypoint
+                    # when no A* path over known tiles exists (e.g.
+                    # route loaded after restart, world model empty).
+                    # Blocked-step evidence still feeds the ladder on
+                    # later ticks if the step does not move us.
+                    waypoint = self.follower.active_waypoint
+                    if waypoint is not None:
+                        dx = _sign(waypoint.position.x - position.x)
+                        dy = _sign(waypoint.position.y - position.y)
+                        if (dx, dy) != (0, 0):
+                            return (
+                                _DELTA_TO_DIRECTION[(dx, dy)],
+                                position.offset(dx, dy),
+                            )
+                    return None, None
                 self._enter_ladder("no path over known tiles", ts, events)
                 continue
             if self._stage is RecoveryStage.RETRY:
