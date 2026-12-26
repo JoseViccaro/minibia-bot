@@ -162,9 +162,11 @@ failure, no "empty battle list" on battle-detector failure, and no
 walkable tile grid on decode failure. Low-confidence tiles are dropped
 before reaching the WorldModel.
 
-If any critical subsystem (`capture`, `vitals`, `battle`, `tiles`) is not
+If any critical subsystem (`capture`, `vitals`, `battle`) is not
 reliable, the agent does not heal, attack, recover or follow a route on
 that tick; it resumes automatically when perception is reliable again.
+Degraded `tiles` (e.g. a dark cave) gate movement only: healing and
+attacking continue on their own reliable inputs.
 Position tracking starts from a manually calibrated tile
 (`INITIAL_POSITION_X/Y/Z`) and updates only on measured viewport
 displacement between frames, with decaying confidence and drift. Without

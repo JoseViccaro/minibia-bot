@@ -11,7 +11,8 @@ This tracker classifies every tick exactly once so the agent can log
 ``OBSERVATION SUMMARY`` (on pause/stop and when the game returns to
 the foreground) that the operator can paste as-is:
 
-- ``GOOD``: reliable for actuation (capture/vitals/battle/tiles OK).
+- ``GOOD``: reliable for actuation (capture/vitals/battle OK; tiles
+  gate movement only).
 - ``FOREGROUND_LOST``: capture healthy but vitals + chat + inventory
   all unreadable (see
   :attr:`core.models.PerceptionQuality.looks_like_game_not_foreground`).

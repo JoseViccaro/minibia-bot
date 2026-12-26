@@ -304,7 +304,7 @@ class TestRealTesseractHpGlyphs(unittest.TestCase):
         # HP numbers unreadable: never invented, bar fraction used.
         self.assertEqual([e.hp_current for e in result.entities], [None] * 3)
         self.assertEqual([e.hp_max for e in result.entities], [None] * 3)
-        self.assertTrue(all(e.hp_percent > 90.0 for e in result.entities))
+        self.assertTrue(all(e.hp_percent > 85.0 for e in result.entities))
         self.assertEqual(result.quality.status, PerceptionStatus.OK)
 
     def test_glyph_junk_line_before_name_is_skipped(self):
@@ -317,7 +317,7 @@ class TestRealTesseractHpGlyphs(unittest.TestCase):
         detector = self._detector(["Battle", "Rotworm\ne&"])
         result = detector.detect(wasp_battle_crop(cards=1))
         self.assertIs(result.entities[0].entity_type, EntityType.MONSTER)
-        self.assertGreater(result.entities[0].hp_percent, 90.0)
+        self.assertGreater(result.entities[0].hp_percent, 85.0)
         self.assertEqual(result.quality.status, PerceptionStatus.OK)
 
     def test_repeated_unknown_without_hp_numbers_is_monster(self):
@@ -344,3 +344,60 @@ class TestRealTesseractHpGlyphs(unittest.TestCase):
         result = detector.detect(wasp_battle_crop(cards=1))
         self.assertIs(result.entities[0].entity_type, EntityType.PLAYER)
         self.assertEqual(result.entities[0].level, 30)
+
+
+def coloured_battle_crop(fill, name_fill, fill_width=40):
+    """225x340 Safari battle ROI, one card shifted by menu bar.
+
+    Measured on Jose's 12:49 capture (Rotworm 16/65): header at
+    y~25, red name, red bar fill 40px of a ~178px dark track.
+    """
+    img = Image.new("RGB", (225, 340), (30, 30, 34))
+    draw = ImageDraw.Draw(img)
+    draw.text((30, 8), "Battle", fill=(230, 230, 230))
+    y0 = 25
+    draw.rectangle([2, y0, 222, y0 + 43], fill=(24, 24, 28))
+    draw.text((8, y0 + 4), "Rotworm", fill=name_fill)
+    draw.rectangle([8, y0 + 24, 186, y0 + 36], fill=(34, 34, 34))
+    draw.rectangle([8, y0 + 24, 8 + fill_width, y0 + 36], fill=fill)
+    draw.text((95, y0 + 25), "16 / 65", fill=(255, 255, 255))
+    draw.rectangle([190, y0 + 24, 202, y0 + 36], fill=(207, 142, 84))
+    return img
+
+
+@unittest.skipIf(Image is None, "Pillow not installed")
+class TestLowHpColouredBar(unittest.TestCase):
+    """Red/yellow/orange bar+name classify like green (12:49 live)."""
+
+    def _detect(self, fill, name_fill, fill_width=40):
+        detector = BotConfig(
+            perception_layout="web_desktop_safari"
+        ).make_battle_detector()
+        detector.ocr_reader = FakeOCR(
+            ["Battle", "Rotworm\n&"], confidence=0.5
+        )
+        return detector.detect(
+            coloured_battle_crop(fill, name_fill, fill_width)
+        )
+
+    def test_red_bar_and_name_low_hp(self):
+        result = self._detect((234, 51, 35), (245, 53, 36))
+        self.assertEqual(len(result.entities), 1)
+        entity = result.entities[0]
+        self.assertIs(entity.entity_type, EntityType.MONSTER)
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+        # 40/178 fill, not inflated by red name/orange icon.
+        self.assertGreater(entity.hp_percent, 15.0)
+        self.assertLess(entity.hp_percent, 35.0)
+
+    def test_yellow_and_orange_bars(self):
+        for fill in [(230, 200, 40), (240, 140, 30)]:
+            result = self._detect(fill, fill, fill_width=90)
+            self.assertIs(
+                result.entities[0].entity_type, EntityType.MONSTER, fill
+            )
+            self.assertEqual(
+                result.quality.status, PerceptionStatus.OK, fill
+            )
+            self.assertGreater(result.entities[0].hp_percent, 40.0)
+            self.assertLess(result.entities[0].hp_percent, 60.0)

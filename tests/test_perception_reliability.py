@@ -289,6 +289,28 @@ class TestAgentFailClosed(unittest.TestCase):
         self.control.attack.assert_not_called()
         self.control.move.assert_not_called()
 
+    def test_degraded_tiles_block_move_not_heal_or_attack(self):
+        # Dark cave: 78 low-confidence tiles live, battle/vitals OK.
+        quality = quality_with(
+            tiles=SubsystemQuality.degraded("78_tiles_low_confidence")
+        )
+        self.assertTrue(quality.is_reliable_for_actuation)
+        self.assertTrue(quality.can_heal)
+        self.assertTrue(quality.can_attack)
+        self.assertFalse(quality.can_move)
+        self.assertEqual(quality.critical_failures, ())
+        # Heal still fires.
+        self.agent_for(make_state(quality, hp=10))._step(1)
+        self.control.heal.assert_called_once()
+        self.control.move.assert_not_called()
+        # Attack still fires at full HP, movement does not.
+        self.control.reset_mock()
+        self.agent_for(
+            make_state(quality, hp=100, hostiles=[self.hostile])
+        )._step(1)
+        self.control.attack.assert_called()
+        self.control.move.assert_not_called()
+
     def test_reliable_state_still_heals(self):
         self.agent_for(make_state(PerceptionQuality(), hp=10))._step(1)
         self.control.heal.assert_called_once()

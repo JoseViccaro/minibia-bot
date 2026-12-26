@@ -335,7 +335,7 @@ class BattleDetector:
         # the HP-bar glyphs.  A complete structured parse is
         # stronger evidence than that mean; only degrade on low
         # confidence when the parse is incomplete or confidence is
-        # very low.  HP evidence can be the numbers OR the green
+        # very low.  HP evidence can be the numbers OR the coloured
         # bar itself: real tesseract reads "65 / 65" over the bar
         # as "&"/"e&" while the name reads cleanly (Jose's Mac,
         # 2026-12-26), so a known creature with a visible bar is
@@ -427,7 +427,7 @@ class BattleDetector:
         Player names are unique, so the same name appearing two or
         more times with HP evidence and no level/vocation line
         cannot be distinct players (observed: three "Wasp 35/35"
-        cards).  HP evidence is the numbers or a visible green
+        cards).  HP evidence is the numbers or a visible coloured
         bar: tesseract reads "65 / 65" as "&" on Jose's Mac while
         "Rotworm" reads cleanly three times.  Known
         NPC/summon/creature classification already ran per row and
@@ -530,25 +530,41 @@ class BattleDetector:
 
     @staticmethod
     def _hp_bar_anchored_rows(pixels, row_height):
-        """Card spans anchored on bright-green HP bars.
+        """Card spans anchored on saturated HP bars of any colour.
 
         Menu-bar visibility shifts the Safari window ~25px inside
         the fixed ROI, splitting one card across two grid rows
         (name in one, HP bar in the next, plus a phantom entity).
         The HP bar sits ~55-65% down a monster card, so anchor
-        each span on a cluster of HP-green rows instead of the
+        each span on a cluster of HP-bar rows instead of the
         nominal header grid; works at either vertical offset.
+
+        The bar is green at high HP, yellow/orange mid and red
+        low -- and the name takes the same colour (Jose's live
+        Rotworm at 16/65: red name, red bar).  Anchoring only on
+        green lost the card exactly when it was nearly dead, so
+        battle degraded and targeting stopped mid-kill.  A bar
+        row is a long *contiguous* run of saturated HP colour
+        (HealthDetector._is_hp_pixel covers green/yellow/red);
+        the coloured name above it is letter strokes whose
+        longest run measured 11px on the real capture vs 40px
+        for the 25%-full red bar, so a run threshold separates
+        them even at low HP.
         """
         if not pixels or not pixels[0] or row_height < 40:
             return []
         width = len(pixels[0])
+        min_run = max(13, width // 16)
         bar_rows = []
         for y, row in enumerate(pixels):
-            green = sum(
-                1 for px in row
-                if px[1] > 150 and px[0] < 140 and px[2] < 140
-            )
-            if green >= max(30, width // 4):
+            run = longest = 0
+            for px in row:
+                if HealthDetector._is_hp_pixel(px[0], px[1], px[2]):
+                    run += 1
+                    longest = max(longest, run)
+                else:
+                    run = 0
+            if longest >= min_run:
                 bar_rows.append(y)
         if not bar_rows:
             return []
@@ -620,39 +636,96 @@ class BattleDetector:
 
     @staticmethod
     def _detect_mini_hp(row_pixels) -> float:
+        """HP fraction from the bar rows themselves.
+
+        The fill is a long contiguous run of saturated HP colour
+        (green/yellow/orange/red by HP); the track continues as
+        dark grey to its right.  Counting coloured columns over
+        the whole card overstates HP when the name is red and an
+        orange icon sits at the card edge (real 16/65 Rotworm
+        read 37% that way), so measure only the bar cluster: the
+        contiguous rows whose longest coloured run is maximal.
+        The track scan stops when the grey level changes to the
+        card background; white HP digits are gap-tolerated.
+        """
         if not row_pixels or not row_pixels[0]:
             return 0.0
-        height, width = len(row_pixels), len(row_pixels[0])
-        r_start = 1 if height > 2 else 0
-        r_end = height - 1 if height > 2 else height
-        hp_cols: List[bool] = []
-        for c in range(1, max(1, width - 1)):
-            hp_cols.append(
-                any(
-                    HealthDetector._is_hp_pixel(*row_pixels[r][c])
-                    for r in range(r_start, r_end)
-                )
-            )
-        active = [i + 1 for i, has in enumerate(hp_cols) if has]
-        if not active:
+        width = len(row_pixels[0])
+        min_run = max(13, width // 16)
+        runs = []  # (y, longest, run_end)
+        for y, row in enumerate(row_pixels):
+            run = longest = 0
+            run_end = -1
+            for c, px in enumerate(row):
+                if HealthDetector._is_hp_pixel(px[0], px[1], px[2]):
+                    run += 1
+                    if run > longest:
+                        longest, run_end = run, c
+                else:
+                    run = 0
+            if longest >= 8:
+                runs.append((y, longest, run_end))
+        if not runs:
             return 0.0
-        first, last = active[0], active[-1]
-        track_end = last
-        for c in range(last + 1, width):
-            has_track = any(
-                35 <= row_pixels[r][c][0] <= 45
-                and 35 <= row_pixels[r][c][1] <= 45
-                for r in range(r_start, r_end)
-            )
-            if has_track:
-                track_end = c
+        # Group contiguous rows; a red target-lock border is a
+        # single full-width row, the bar is several rows tall.
+        groups = [[runs[0]]]
+        for r in runs[1:]:
+            if r[0] - groups[-1][-1][0] <= 2:
+                groups[-1].append(r)
             else:
-                break
-        total = track_end - first + 1
-        if total <= 0:
+                groups.append([r])
+        cluster = max(
+            groups,
+            key=lambda g: sum(
+                min(longest, round(width * 0.75)) for _, longest, _ in g
+            ),
+        )
+        peak = max(longest for _, longest, _ in cluster)
+        cluster = [r for r in cluster if r[1] >= max(8, peak - 2)]
+        fractions = []
+        for y, longest, run_end in cluster:
+            row = row_pixels[y]
+            fill_start = run_end - longest + 1
+            # Track grey level from just right of the fill; the
+            # scan stops when the grey level changes (card
+            # background beyond the track) -- white HP digits
+            # over the track are gap-tolerated.
+            level = None
+            for c in range(run_end + 1, min(width, run_end + 8)):
+                px = row[c]
+                if 28 <= px[0] <= 60 and abs(px[0] - px[1]) <= 12:
+                    level = px[0]
+                    break
+            track_end = run_end
+            gap = 0
+            if level is not None:
+                for c in range(run_end + 1, width):
+                    px = row[c]
+                    if 28 <= px[0] <= 60 and abs(px[0] - px[1]) <= 12 \
+                            and abs(px[0] - px[2]) <= 12 \
+                            and abs(px[0] - level) <= 4:
+                        track_end = c
+                        gap = 0
+                    else:
+                        gap += 1
+                        if gap > 14:
+                            break
+            # Bars span at most ~3/4 of the ROI width; cap the
+            # scan so card background past a full bar (no track
+            # visible) cannot deflate a full bar.
+            track_end = min(
+                track_end, fill_start + round(width * 0.75)
+            )
+            total = track_end - fill_start + 1
+            # Short fills (<13px, HP under ~7%) count only with a
+            # real track behind them; a coloured name has none.
+            if total > 0 and (longest >= min_run or total - longest >= 20):
+                fractions.append(min(100.0, longest / total * 100.0))
+        if not fractions:
             return 0.0
-        return round((len(active) / total) * 100.0, 2)
-
+        fractions.sort()
+        return round(fractions[len(fractions) // 2], 2)
 
 def _to_pixels(crop: Any) -> List[List[Tuple[int, int, int]]]:
     """Normalise numpy/list/PIL crops to rows of RGB tuples."""
