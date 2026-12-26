@@ -348,7 +348,10 @@ class TestDegradation(unittest.TestCase):
 
     def test_factory_honours_active_mode_on_windows(self) -> None:
         class FakeWindows(RecordingControl):
-            def __init__(self, window_locator=None, cooldown_ms=200):
+            def __init__(self, window_locator=None, cooldown_ms=200,
+                         move_keys="wasd", move_press_ms=30):
+                self.move_keys = move_keys
+                self.move_press_ms = move_press_ms
                 super().__init__()
 
         selection = create_game_interface(

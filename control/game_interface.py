@@ -15,6 +15,44 @@ from core.models import BotMode, Direction
 
 logger = get_logger(__name__)
 
+MOVE_KEY_SCHEMES = ("wasd", "arrows")
+
+_CARDINAL_MOVE_KEYS = {
+    "wasd": {
+        Direction.NORTH: ("W",),
+        Direction.WEST: ("A",),
+        Direction.SOUTH: ("S",),
+        Direction.EAST: ("D",),
+    },
+    "arrows": {
+        Direction.NORTH: ("UP",),
+        Direction.WEST: ("LEFT",),
+        Direction.SOUTH: ("DOWN",),
+        Direction.EAST: ("RIGHT",),
+    },
+}
+
+
+def normalize_move_keys(move_keys: str) -> str:
+    """Validate/normalize a movement-key scheme name."""
+    scheme = (move_keys or "").strip().lower()
+    if scheme not in MOVE_KEY_SCHEMES:
+        raise ValueError(
+            f"move_keys={move_keys!r} invalid; expected 'wasd' or 'arrows'"
+        )
+    return scheme
+
+
+def movement_key_names(direction: Direction, move_keys: str) -> tuple:
+    """Key names for one step; diagonals hold both cardinal keys."""
+    scheme = normalize_move_keys(move_keys)
+    cardinal = _CARDINAL_MOVE_KEYS[scheme]
+    if direction in cardinal:
+        return cardinal[direction]
+    vertical = Direction.NORTH if "NORTH" in direction.name else Direction.SOUTH
+    horizontal = Direction.EAST if "EAST" in direction.name else Direction.WEST
+    return cardinal[vertical] + cardinal[horizontal]
+
 
 class GameInterface(abc.ABC, GameInterfaceProtocol):
     """Abstract base class for all game input actuators."""
@@ -119,6 +157,8 @@ def create_game_interface(
     macos_interface_cls: object = ...,
     window_locator_factory: Optional[Callable[[], object]] = None,
     attack_hotkey: str = "SPACE",
+    move_keys: str = "wasd",
+    move_press_ms: int = 30,
 ) -> ControlSelection:
     """Central factory: build the GameInterface for ``mode``/platform.
 
@@ -159,6 +199,7 @@ def create_game_interface(
         try:
             interface = macos_interface_cls(  # type: ignore[operator]
                 cooldown_ms=cooldown_ms, attack_hotkey=attack_hotkey,
+                move_keys=move_keys, move_press_ms=move_press_ms,
             )
         except Exception as exc:
             return degraded(
@@ -178,7 +219,10 @@ def create_game_interface(
 
     try:
         locator = window_locator_factory() if window_locator_factory else None
-        interface = cls(window_locator=locator, cooldown_ms=cooldown_ms)  # type: ignore[operator]
+        interface = cls(  # type: ignore[operator]
+            window_locator=locator, cooldown_ms=cooldown_ms,
+            move_keys=move_keys, move_press_ms=move_press_ms,
+        )
     except Exception as exc:
         return degraded(f"active_control_unavailable:{type(exc).__name__}")
 

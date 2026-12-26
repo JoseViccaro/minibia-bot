@@ -18,7 +18,11 @@ import time
 from typing import Callable, Dict, Optional
 
 from app.logger import get_logger
-from control.game_interface import GameInterface
+from control.game_interface import (
+    GameInterface,
+    movement_key_names,
+    normalize_move_keys,
+)
 from core.models import Direction
 
 logger = get_logger(__name__)
@@ -62,18 +66,24 @@ def _load_frameworks():
 
 
 class MacOSGameInterface(GameInterface):
-    """Keyboard-only actuator for macOS (hotkeys + arrows)."""
+    """Keyboard-only actuator for macOS (hotkeys + movement keys)."""
 
     def __init__(
         self,
         *,
         cooldown_ms: int = 200,
         attack_hotkey: str = "SPACE",
+        move_keys: str = "wasd",
+        move_press_ms: int = 30,
         poster: Optional[Callable[[int, bool], bool]] = None,
         trusted: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.cooldown_ms = cooldown_ms
         self.attack_hotkey = (attack_hotkey or "SPACE").strip().upper()
+        self.move_keys = normalize_move_keys(move_keys)
+        if not 1 <= move_press_ms <= 2000:
+            raise ValueError("move_press_ms must be between 1 and 2000")
+        self.move_press_ms = move_press_ms
         self._last_dispatch: Dict[str, float] = {}
         if poster is None or trusted is None:
             quartz, app_services = _load_frameworks()
@@ -135,8 +145,32 @@ class MacOSGameInterface(GameInterface):
         return None
 
     def move(self, direction: Direction) -> bool:
-        return self.press_key(direction.name, hold_duration=0.03,
-                              channel="move")
+        """One tile step with WASD (default) or arrow keys.
+
+        Diagonals hold both cardinal keys for the same press
+        duration, then release both.
+        """
+        keycodes = [
+            KEY_CODES[name]
+            for name in movement_key_names(direction, self.move_keys)
+        ]
+        if not self._check_cooldown("move"):
+            return False
+        pressed = []
+        dispatched = True
+        released = True
+        try:
+            for keycode in keycodes:
+                if not self._poster(keycode, True):
+                    dispatched = False
+                    break
+                pressed.append(keycode)
+            if dispatched:
+                time.sleep(self.move_press_ms / 1000.0)
+        finally:
+            for keycode in reversed(pressed):
+                released = bool(self._poster(keycode, False)) and released
+        return dispatched and released
 
     def attack(self, target_id: str) -> bool:
         logger.debug("Executing attack on %s via %s",
