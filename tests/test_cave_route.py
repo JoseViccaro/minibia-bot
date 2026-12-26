@@ -198,10 +198,12 @@ class TestStuckLadder(unittest.TestCase):
         controller.load_route(route_of((110, 100), (100, 105)))
         # Walk east a few steps first so breadcrumbs exist, then the
         # enclosed waypoint proves to have no path.
+        # Real blocked steps (enclosing walls actually stop the
+        # cardinal steps) are what escalate recovery now.
         pos, _, kinds, stages = simulate(
-            controller, Position(100, 100, Z), 80)
-        self.assertIn(RecoveryStage.REROUTE, stages)
-        self.assertIn("reroute_no_progress", kinds)
+            controller, Position(100, 100, Z), 200,
+            dynamic_walls=enclose(target))
+        self.assertIn("stuck_detected", kinds)
         # Bounded: the waypoint is skipped and the route moves on.
         self.assertIn("waypoint_skipped", kinds)
 
@@ -211,7 +213,8 @@ class TestStuckLadder(unittest.TestCase):
         controller = make_controller(world, FAST)
         controller.load_route(route_of((103, 100), (110, 100), (103, 105)))
         pos, _, kinds, _ = simulate(
-            controller, Position(100, 100, Z), 200, dt=0.5)
+            controller, Position(100, 100, Z), 300, dt=0.5,
+            dynamic_walls=enclose(enclosed))
         self.assertIn("waypoint_skipped", kinds)
         self.assertEqual(controller.status, RouteStatus.COMPLETED)
         telemetry = controller.telemetry(pos)
@@ -224,7 +227,8 @@ class TestStuckLadder(unittest.TestCase):
         controller = make_controller(world, FAST)
         controller.load_route(route_of((110, 100)))  # single: no skip
         pos, decisions, kinds, _ = simulate(
-            controller, Position(100, 100, Z), 200, dt=0.5)
+            controller, Position(100, 100, Z), 300, dt=0.5,
+            dynamic_walls=enclose(enclosed))
         self.assertEqual(controller.status, RouteStatus.FAILED)
         self.assertIn("route_failed", kinds)
         # Terminal: further ticks order nothing (no infinite loop).
@@ -239,20 +243,25 @@ class TestStuckLadder(unittest.TestCase):
         self.assertEqual(first[0].alert_type, AlertType.ROUTE_FAILED)
         self.assertEqual(second, [])
 
-    def test_waypoint_timeout_triggers_ladder(self):
+    def test_timeout_alone_never_triggers_ladder(self):
+        # Recovery only on repeated real blocked steps: elapsed
+        # waypoint/no-progress time with blocked limit unreached
+        # must not enter the ladder (live skip/fail cause).
         config = RouteConfig(
-            waypoint_timeout_seconds=5.0, no_progress_seconds=1000.0,
-            blocked_step_limit=99, recovery_stage_timeout_seconds=100.0)
+            waypoint_timeout_seconds=5.0, no_progress_seconds=5.0,
+            blocked_step_limit=99, recovery_stage_timeout_seconds=5.0)
         controller = make_controller(make_world(), config)
         controller.load_route(route_of((110, 100)))
         _, _, kinds, stages = simulate(
-            controller, Position(100, 100, Z), 8,
+            controller, Position(100, 100, Z), 20,
             block=lambda d, now: True)
-        self.assertIn("stuck_detected", kinds)
-        self.assertIn(RecoveryStage.RETRY, stages)
+        self.assertNotIn("stuck_detected", kinds)
+        self.assertTrue(all(
+            stage is RecoveryStage.NONE for stage in stages))
 
-    def test_unknown_tiles_never_stepped_into(self):
-        # World knows only a short corridor; waypoint beyond the unknown.
+    def test_unknown_tiles_cardinal_steering_walks_dense_route(self):
+        # Dense recorded route is the map: no A* path over known
+        # tiles must not skip/fail; cardinal steps walk it.
         world = WorldModel()
         world.update_batch([
             Tile(Position(x, 100, Z), tile_type=TileType.WALKABLE,
@@ -263,14 +272,9 @@ class TestStuckLadder(unittest.TestCase):
         controller.load_route(route_of((110, 100)))
         pos, decisions, kinds, _ = simulate(
             controller, Position(100, 100, Z), 100, dt=0.5)
-        for decision in decisions:
-            if decision.target is not None:
-                self.assertTrue(
-                    world.is_walkable(decision.target)
-                    or decision.target == Position(110, 100, Z),
-                    f"step into unknown tile {decision.target}",
-                )
-        self.assertEqual(controller.status, RouteStatus.FAILED)
+        self.assertEqual(controller.status, RouteStatus.COMPLETED)
+        self.assertNotIn("waypoint_skipped", kinds)
+        self.assertNotIn("route_failed", kinds)
 
     def test_interruption_freezes_timers(self):
         config = RouteConfig(

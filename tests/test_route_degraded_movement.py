@@ -156,21 +156,38 @@ class TestRouteDegradedMovement(unittest.TestCase):
         self.control.heal.assert_called_once()
         self.control.move.assert_not_called()
 
-    def test_classified_hostile_blocks_and_logs_throttled(self):
+    def test_classified_hostile_no_active_no_damage_walks(self):
+        # Live: classified hostile, battle degraded, IDLE, no
+        # active target, no recent damage -> route step, not IDLE.
+        self.step(1, make_state(
+            1000.0, entities=[UNKNOWN_ROW, ROTWORM]))
+        self.control.move.assert_called_once_with(Direction.EAST)
+        self.control.attack.assert_not_called()
+
+    def test_classified_hostile_recent_damage_blocks(self):
+        # HP drop on a reliable-vitals tick = recent damage;
+        # combat owns the tick, route does not walk away.
+        self.step(1, make_state(
+            1000.0, hp=100, entities=[UNKNOWN_ROW]))
+        self.control.move.reset_mock()
         with self.assertLogs("minibia.agent", level="INFO") as logs:
-            for tick, ts in ((1, 1000.0), (2, 1005.0), (3, 1010.0)):
-                self.step(tick, make_state(
-                    ts, entities=[UNKNOWN_ROW, ROTWORM]))
-            blocked = [m for m in logs.output if "Route blocked" in m]
-            self.assertEqual(len(blocked), 1)
-            self.assertIn(
-                "reason=classified_hostile_present", blocked[0])
-            self.step(4, make_state(
-                1000.0 + self.agent.route_block_log_seconds + 1.0,
-                entities=[UNKNOWN_ROW, ROTWORM]))
-            blocked = [m for m in logs.output if "Route blocked" in m]
-            self.assertEqual(len(blocked), 2)
+            self.step(2, make_state(
+                1001.0, hp=90, entities=[UNKNOWN_ROW, ROTWORM]))
         self.control.move.assert_not_called()
+        self.assertTrue(any(
+            "reason=classified_hostile_present" in m
+            for m in logs.output))
+
+    def test_classified_hostile_active_target_blocks(self):
+        self.agent.combat_manager._active_target = ROTWORM
+        self.agent.combat_manager._active_target_id = ROTWORM.id
+        with self.assertLogs("minibia.agent", level="INFO") as logs:
+            self.step(1, make_state(
+                1000.0, entities=[UNKNOWN_ROW, ROTWORM]))
+        self.control.move.assert_not_called()
+        self.assertTrue(any(
+            "reason=classified_hostile_present" in m
+            for m in logs.output))
 
     def test_classified_player_blocks(self):
         with self.assertLogs("minibia.agent", level="INFO") as logs:
@@ -209,16 +226,12 @@ class TestRouteDegradedMovement(unittest.TestCase):
             "reason=capture_or_vitals_unreliable" in m
             for m in logs.output))
 
-    def test_reliable_battle_tiles_degraded_logs_blocked(self):
-        # Reliable path unchanged: degraded tiles still gate
-        # movement, but now the log says why.
-        with self.assertLogs("minibia.agent", level="INFO") as logs:
-            self.step(1, make_state(
-                1000.0, battle="ok", tiles_ok=False))
-        self.control.move.assert_not_called()
-        self.assertTrue(any(
-            "Route blocked: reason=tiles_unreliable" in m
-            for m in logs.output))
+    def test_reliable_battle_tiles_degraded_still_walks(self):
+        # Dense recorded route: cardinal steering needs reliable
+        # position, not reliable tiles / A* over known tiles.
+        self.step(1, make_state(
+            1000.0, battle="ok", tiles_ok=False))
+        self.control.move.assert_called_once_with(Direction.EAST)
 
 
 if __name__ == "__main__":

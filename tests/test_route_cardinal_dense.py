@@ -5,7 +5,8 @@ Jose reported it went down into another cave where he never
 recorded.  Sparse waypoints (every 15 tiles) plus diagonal /
 direct steps cut corners and can fall through a hole or stair.
 Recording is now dense (every 3 tiles or a turn), following is
-cardinal WASD only, direct steering only when cardinal-aligned,
+cardinal WASD only, direct steering by cardinal major axis (no perfect
+alignment, no A* path over known tiles required),
 and an unexpected floor change / teleport jump stops the route
 with a route_failed alert event.
 """
@@ -104,16 +105,15 @@ class TestCardinalOnlyFollowing(unittest.TestCase):
         self.assertTrue(directions)
         self.assertTrue(all(d in CARDINAL for d in directions), directions)
 
-    def test_direct_steering_only_when_cardinal_aligned(self):
+    def test_direct_steering_major_axis_without_alignment(self):
         # Empty world model: no A* path, degraded-battle exception.
+        # Imperfect alignment must not block: major axis (x) first.
         controller = make_controller(WorldModel())
         controller.load_route(route_of((0, 0), (3, -2)))
         decision = controller.update(
             Position(0, 0, Z), position_reliable=True, can_move=True,
             now=0.0, direct_steering=True)
-        self.assertIsNone(decision.direction)
-        self.assertEqual(
-            decision.reason, "direct_steering_not_cardinal_aligned")
+        self.assertEqual(decision.direction, Direction.EAST)
 
         controller = make_controller(WorldModel())
         controller.load_route(route_of((0, 0), (3, 0)))
