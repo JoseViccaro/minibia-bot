@@ -563,10 +563,22 @@ async def stop_recording_route(req: Optional[RouteRecordStopRequest] = None) -> 
         route.name = req.name
 
     if len(route.waypoints) < 2:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Route has fewer than 2 waypoints: keep the bot RUNNING in OBSERVE_ONLY, press RECORD, walk the cave, then STOP.",
-        )
+        # Discard, do not trap the dashboard in recording state:
+        # the recorder is already IDLE, so report the discard and
+        # let the UI reset its Record button (live 2026-12-26:
+        # STOP & SAVE looped on 422 with no way out but restart).
+        return {
+            "status": "DISCARDED",
+            "route_id": route.route_id,
+            "name": route.name,
+            "waypoint_count": len(route.waypoints),
+            "is_cyclic": route.is_cyclic,
+            "message": (
+                "Recording discarded: fewer than 2 waypoints. Keep "
+                "the bot RUNNING in OBSERVE_ONLY, press RECORD, walk "
+                "the cave, then STOP."
+            ),
+        }
     if "relative_origin" not in route.tags:
         route.tags.append("relative_origin")
 

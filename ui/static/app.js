@@ -356,7 +356,9 @@ document.addEventListener("DOMContentLoaded", () => {
         btnRecordToggle.textContent = "⏺ Record";
         btnRecordToggle.classList.remove("recording");
         recordRouteName.value = "";
-        logMsg(`Route '${res.name}' recorded & saved.`);
+        logMsg(res.status === "DISCARDED"
+          ? res.message
+          : `Route '${res.name}' recorded & saved.`);
         refreshRoutes();
       } catch (e) {}
     }
