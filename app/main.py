@@ -861,7 +861,7 @@ class MiniBiaAgent:
         allows healing, HP at/below threshold, 1s cooldown shared
         with the policy via record_action.
         """
-        if getattr(self, '_alert_paused', False) or getattr(self, 'actuation_paused', False) or not self.permissions.can_heal:
+        if getattr(self, '_alert_paused', False) or getattr(self, 'actuation_paused', False) or not getattr(self, '_game_foreground', False) or not self.permissions.can_heal:
             return
         hp = float(getattr(vitals, "hp_percent", 100.0))
         if hp > self.config.heal_hp_threshold_percent:
@@ -945,6 +945,10 @@ class MiniBiaAgent:
         game_state: GameState = perception_tick.game_state  # type: ignore[assignment]
 
         quality = game_state.perception_quality
+        # Fast-heal thread may only act while the game is foreground;
+        # with the dashboard in front its vitals ROI reads dashboard
+        # pixels and the repeat-heal policy spammed F3 (live).
+        self._game_foreground = not quality.looks_like_game_not_foreground
         self._log_perception_quality(tick, game_state)
         self._note_damage_evidence(
             game_state, game_state.timestamp or time.time())
@@ -1036,6 +1040,12 @@ class MiniBiaAgent:
             if vitals.action is VitalsAction.HEAL:
                 self._log_mana_burn_blocked(
                     game_state, "healing_priority", now)
+                if quality.looks_like_game_not_foreground:
+                    # Never repeat-heal blind with another window in
+                    # front: F3 would land on the dashboard/game
+                    # unpredictably and spam (live).
+                    vitals = replace(vitals, executable=False,
+                                     blocked_reason="game_not_foreground")
                 if vitals.executable and self.control.heal(
                     vitals.spell_or_item or "default"
                 ):
