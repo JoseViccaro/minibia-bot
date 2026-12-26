@@ -209,6 +209,15 @@ class MiniBiaAgent:
         # reason -> last log time, at most once per interval/reason.
         self.mana_burn_block_log_seconds = 30.0
         self._mana_burn_block_logged_at: Dict[str, float] = {}
+        # Throttled battle-list snapshot logging (diagnosis):
+        # live target_hp stayed 100% while the attacked rotworm
+        # (last card, 3/65) was dying, and one empty reading
+        # ended combat beside three rotworms.  Log every
+        # entity with HP% on reliable ticks, at most once per
+        # interval unless the snapshot changed.
+        self.battle_log_seconds = 5.0
+        self._battle_logged_at: Optional[float] = None
+        self._battle_logged_snapshot: Optional[tuple] = None
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
@@ -260,7 +269,47 @@ class MiniBiaAgent:
             )
             active = self.combat_manager.active_target
             self._grace_target_id = active.id if active else None
+            self._log_battle_entities(game_state)
         return status
+
+    def _log_battle_entities(self, game_state: GameState) -> None:
+        """INFO snapshot of battle entities + HP% (throttled).
+
+        Reliable ticks only.  Logs when the snapshot (ids, HP%,
+        active target, empty streak) changes, otherwise at most
+        once per ``battle_log_seconds`` -- enough to see in the
+        live log which card F1 is actually killing and whether
+        an empty reading is being confirmed or believed.
+        """
+        now = game_state.timestamp or time.time()
+        entities = game_state.battle_list
+        active = self.combat_manager.active_target
+        telemetry = self.combat_manager.telemetry()
+        snapshot = (
+            tuple(
+                (e.id, round(e.hp_percentage, 1)) for e in entities
+            ),
+            active.id if active else None,
+            telemetry.get("empty_reliable_streak", 0),
+        )
+        if (
+            snapshot == self._battle_logged_snapshot
+            and self._battle_logged_at is not None
+            and now - self._battle_logged_at < self.battle_log_seconds
+        ):
+            return
+        self._battle_logged_snapshot = snapshot
+        self._battle_logged_at = now
+        listing = ", ".join(
+            f"{e.id}={e.hp_percentage:.1f}%" for e in entities
+        ) or "none"
+        logger.info(
+            "Battle entities: %s active=%s empty_streak=%s/%s",
+            listing,
+            active.id if active else None,
+            telemetry.get("empty_reliable_streak", 0),
+            telemetry.get("empty_battle_confirm_ticks", 3),
+        )
 
     def _battle_grace_applies(self, game_state: GameState, now: float) -> bool:
         """Bounded hysteresis for a just-classified active target.

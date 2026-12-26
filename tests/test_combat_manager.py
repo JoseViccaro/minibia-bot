@@ -95,7 +95,13 @@ class TestCombatManager(unittest.TestCase):
         self.assertEqual(status, EngagementStatus.ATTACKING)
         self.assertTrue(manager.is_in_combat())
 
-        # Monster dies (no longer in hostiles list)
+        # Monster dies (no longer in hostiles list).  Combat
+        # ends only after several reliable empty readings
+        # confirm it (one empty reading beside live hostiles
+        # parked the bot IDLE live).
+        for _ in range(2):
+            status = manager.update(self.player, [])
+            self.assertEqual(status, EngagementStatus.ATTACKING)
         status = manager.update(self.player, [])
         self.assertEqual(status, EngagementStatus.IDLE)
         self.assertIsNone(manager.active_target)

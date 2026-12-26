@@ -352,8 +352,11 @@ class TestAgentRouteIntegration(unittest.TestCase):
         self.control.heal.assert_called()
         self.control.move.assert_not_called()
 
-        perception.state = self._state(1002.0)  # clear: route resumes
-        agent._step(3)
+        # Clear, but combat ends only after several reliable
+        # empty battle readings confirm it; then route resumes.
+        for tick, ts in ((3, 1002.0), (4, 1003.0), (5, 1004.0)):
+            perception.state = self._state(ts)
+            agent._step(tick)
         self.control.move.assert_called()  # route steering resumed
         telemetry = agent.route_telemetry()
         self.assertEqual(telemetry["status"], "NAVIGATING")

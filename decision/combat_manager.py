@@ -92,6 +92,13 @@ class CombatConfig:
     # off in a loop).  Press once per target; only re-press when
     # the target HP has made no progress for this long.
     attack_retry_no_progress_seconds: float = 12.0
+    # A single reliable-but-empty battle reading must not end
+    # combat: live 2026-12-26 one empty reading declared
+    # "no hostiles" beside three rotworms (65/65, 65/65, 3/65)
+    # and the bot sat IDLE ~10s until battle read reliably
+    # again.  Require this many consecutive reliable empty
+    # readings before confirming every hostile dead/gone.
+    empty_battle_confirm_ticks: int = 3
     target_strategy: TargetStrategy = TargetStrategy.CLOSEST
     max_combat_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -112,6 +119,8 @@ class CombatConfig:
             raise ValueError(
                 "attack_retry_no_progress_seconds must be > 0"
             )
+        if self.empty_battle_confirm_ticks < 1:
+            raise ValueError("empty_battle_confirm_ticks must be >= 1")
         if self.max_combat_range <= 0:
             raise ValueError("max_combat_range must be > 0")
         for name in (
@@ -199,6 +208,17 @@ class CombatManager:
         self._sequence = 0
         self._prev_player_hp_percent: Optional[float] = None
         self._battle_reliable = True
+        # Consecutive reliable empty readings while hostiles were
+        # known; combat only ends once this reaches the confirm
+        # threshold (see CombatConfig.empty_battle_confirm_ticks).
+        self._empty_reliable_streak = 0
+        # Last time ANY hostile lost HP.  The client may be
+        # attacking a different battle-list row than our active
+        # (first) card -- live target_hp stayed 100% while the
+        # last rotworm was at 3/65 -- so any hostile HP drop is
+        # combat progress and must not let the retry toggle a
+        # working attack off.
+        self._last_any_hp_progress_at: Optional[float] = None
 
     # -- basic accessors (pre-existing API) ---------------------------
     @property
@@ -291,6 +311,11 @@ class CombatManager:
         progress_at = record.last_hp_progress_at
         if self._last_battle_change_at is not None:
             progress_at = max(progress_at, self._last_battle_change_at)
+        if self._last_any_hp_progress_at is not None:
+            # Any hostile losing HP is progress, even if our
+            # active (first) card still reads 100%: F1 may be
+            # hitting another row (live: 65/65, 65/65, 3/65).
+            progress_at = max(progress_at, self._last_any_hp_progress_at)
         if progress_at > self._last_press_at:
             # HP dropped, or the battle list changed (something
             # died/arrived), since the press: combat is evolving
@@ -353,6 +378,7 @@ class CombatManager:
         self._active_target_id = None
         self._active_target = None
         self._status = EngagementStatus.IDLE
+        self._empty_reliable_streak = 0
         self.reset_attack_engagement()
 
     # -- selection -----------------------------------------------------
@@ -424,6 +450,23 @@ class CombatManager:
         self._battle_reliable = battle_reliable
         if not battle_reliable:
             return self._status
+
+        if hostiles:
+            self._empty_reliable_streak = 0
+        elif self._records or self._active_target_id is not None:
+            # Reliable but empty while hostiles are known: do not
+            # confirm deaths / end combat on one such reading.
+            # Freeze queue, signature and toggle state until the
+            # empty reading repeats enough to be believed; a
+            # non-empty reading resets the streak above.
+            self._empty_reliable_streak += 1
+            self._prev_player_hp_percent = player.hp_percentage
+            if (
+                self._empty_reliable_streak
+                < self.config.empty_battle_confirm_ticks
+            ):
+                return self._status
+            self._empty_reliable_streak = 0
 
         present = {h.id: h for h in hostiles}
         # Composition signature by creature name+count, not id:
@@ -531,9 +574,10 @@ class CombatManager:
                     self._press_for_new_incarnation = True
             record.entity = hostile
             record.last_seen_at = now
-            if hostile.hp_percentage < record.best_hp_percent:
+            if hostile.hp_percentage < record.best_hp_percent - 0.1:
                 record.best_hp_percent = hostile.hp_percentage
                 record.last_hp_progress_at = now
+                self._last_any_hp_progress_at = now
             # HP at 0 in a reliable reading: confirmed dead.
             if hostile.hp_percentage <= 0 and record.state is not TargetState.CONFIRMED_DEAD_OR_GONE:
                 self._resolve(record, TargetState.CONFIRMED_DEAD_OR_GONE, now)
@@ -702,8 +746,16 @@ class CombatManager:
                 or now - self._last_battle_change_at
                 >= cfg.unreachable_no_hp_progress_seconds
             )
+            # Any hostile losing HP means the attack is working
+            # on somebody; do not condemn the active card.
+            any_progress_recent = (
+                self._last_any_hp_progress_at is not None
+                and now - self._last_any_hp_progress_at
+                < cfg.unreachable_no_hp_progress_seconds
+            )
             if (
                 battle_quiet
+                and not any_progress_recent
                 and record.attacks_dispatched >= cfg.unreachable_min_attacks
                 and now - record.last_hp_progress_at
                 >= cfg.unreachable_no_hp_progress_seconds
@@ -842,6 +894,10 @@ class CombatManager:
         return {
             "engagement_status": self._status.value,
             "battle_reliable": self._battle_reliable,
+            "empty_reliable_streak": self._empty_reliable_streak,
+            "empty_battle_confirm_ticks": (
+                self.config.empty_battle_confirm_ticks
+            ),
             "engaged_target_id": self._engaged_target_id,
             "queue_priority": self.config.target_queue_priority.value,
             "active_target": active.to_dict() if active else None,

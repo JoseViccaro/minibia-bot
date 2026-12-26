@@ -83,8 +83,13 @@ class TestPersistentTargeting(unittest.TestCase):
         self.assertEqual(status, EngagementStatus.ATTACKING)
         self.assertEqual(mgr.active_target.id, "m1")
         self.assertFalse(mgr.telemetry()["battle_reliable"])
-        # Reliable empty reading does confirm.
-        status = mgr.update(player(), [], timestamp=1002.0)
+        # Reliable empty readings confirm only after the
+        # empty-battle confirmation streak (default 3): one
+        # empty reading beside live hostiles ended combat live.
+        for ts in (1002.0, 1003.0):
+            status = mgr.update(player(), [], timestamp=ts)
+            self.assertEqual(status, EngagementStatus.ATTACKING)
+        status = mgr.update(player(), [], timestamp=1004.0)
         self.assertEqual(status, EngagementStatus.IDLE)
 
     def test_no_hp_progress_marks_unreachable_and_engages_next(self):

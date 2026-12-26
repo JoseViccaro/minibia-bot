@@ -200,6 +200,10 @@ class BotConfig:
     # Attack hotkey toggles targeting: press once per target,
     # re-press only after this long with no target HP progress.
     attack_retry_no_progress_seconds: float = 12.0
+    # Consecutive reliable empty battle readings required before
+    # combat is declared over (one empty reading beside live
+    # rotworms parked the bot IDLE live).
+    empty_battle_confirm_ticks: int = 3
     combat_target_strategy: str = "CLOSEST"
     combat_max_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -283,6 +287,8 @@ class BotConfig:
         check("attack_retry_no_progress_seconds",
               self.attack_retry_no_progress_seconds, 0.0, 3600.0,
               lo_exclusive=True)
+        check("empty_battle_confirm_ticks",
+              self.empty_battle_confirm_ticks, 1, 100)
         check("combat_max_range", self.combat_max_range, 0.0, 100.0, lo_exclusive=True)
         check("switch_target_hp_diff", self.switch_target_hp_diff, 0.0, 100.0)
         check("unreachable_no_hp_progress_seconds",
@@ -444,6 +450,7 @@ class BotConfig:
             attack_retry_no_progress_seconds=(
                 self.attack_retry_no_progress_seconds
             ),
+            empty_battle_confirm_ticks=self.empty_battle_confirm_ticks,
             target_strategy=strategy,
             max_combat_range=self.combat_max_range,
             switch_target_hp_diff=self.switch_target_hp_diff,
@@ -740,6 +747,8 @@ class BotConfig:
             combat_attack_cooldown_ms=_env_int("COMBAT_ATTACK_COOLDOWN_MS", "1000"),
             attack_retry_no_progress_seconds=_env_float(
                 "ATTACK_RETRY_NO_PROGRESS_SECONDS", "12.0"),
+            empty_battle_confirm_ticks=_env_int(
+                "EMPTY_BATTLE_CONFIRM_TICKS", "3"),
             combat_target_strategy=os.getenv("COMBAT_TARGET_STRATEGY", "CLOSEST").upper(),
             combat_max_range=_env_float("COMBAT_MAX_RANGE", "7.0"),
             switch_target_hp_diff=_env_float("SWITCH_TARGET_HP_DIFF", "30.0"),
