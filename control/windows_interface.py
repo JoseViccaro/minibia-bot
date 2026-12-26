@@ -158,6 +158,7 @@ class INPUT(ctypes.Structure):
 
 
 class WindowsGameInterface(GameInterface):
+    supports_held_movement = True
     """Actuator communicating directly with the Windows OS via Win32 SendInput."""
 
     def __init__(
@@ -175,6 +176,7 @@ class WindowsGameInterface(GameInterface):
         self.move_press_ms = move_press_ms
         self._last_action_times: Dict[str, float] = {}
         self._held_keys: Set[int] = set()
+        self._held_move_scan_codes: list = []
 
     def _check_cooldown(self, channel: str, custom_cooldown_ms: Optional[int] = None) -> bool:
         """Check if action on channel is allowed based on cooldown."""
@@ -236,6 +238,7 @@ class WindowsGameInterface(GameInterface):
         if not self._check_cooldown(channel, cooldown_ms):
             logger.debug(f"Action on channel '{channel}' rejected by cooldown.")
             return False
+        self.release_move()
 
         # Key Down
         key_down = self._build_key_input(scan_code, KEYEVENTF_KEYDOWN)
@@ -268,6 +271,7 @@ class WindowsGameInterface(GameInterface):
         ]
         if not self._check_cooldown("move"):
             return False
+        self.release_move()
         pressed = []
         dispatched = True
         released = True
@@ -401,6 +405,36 @@ class WindowsGameInterface(GameInterface):
 
         return self._send_input([move_inp, down_inp, up_inp])
 
+    def hold_move(self, direction: Direction) -> bool:
+        """Keep the movement key down across ticks (fluid walking)."""
+        scan_codes = [
+            SCAN_CODES[name]
+            for name in movement_key_names(direction, self.move_keys)
+        ]
+        if scan_codes == self._held_move_scan_codes:
+            return True
+        self.release_move()
+        pressed = []
+        for scan_code in scan_codes:
+            if not self._send_input(
+                    [self._build_key_input(scan_code, KEYEVENTF_KEYDOWN)]):
+                for done in reversed(pressed):
+                    self._send_input(
+                        [self._build_key_input(done, KEYEVENTF_KEYUP)])
+                    self._held_keys.discard(done)
+                return False
+            pressed.append(scan_code)
+            self._held_keys.add(scan_code)
+        self._held_move_scan_codes = pressed
+        return True
+
+    def release_move(self) -> None:
+        for scan_code in reversed(self._held_move_scan_codes):
+            self._send_input(
+                [self._build_key_input(scan_code, KEYEVENTF_KEYUP)])
+            self._held_keys.discard(scan_code)
+        self._held_move_scan_codes = []
+
     def stop_actions(self) -> None:
         """Release all currently tracked held keys and reset cooldown channels."""
         if self._held_keys:
@@ -410,5 +444,6 @@ class WindowsGameInterface(GameInterface):
             self._send_input(release_inputs)
             self._held_keys.clear()
 
+        self._held_move_scan_codes = []
         self._last_action_times.clear()
         logger.info("All held keys released and action cooldowns reset.")

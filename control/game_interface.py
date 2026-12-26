@@ -57,6 +57,8 @@ def movement_key_names(direction: Direction, move_keys: str) -> tuple:
 class GameInterface(abc.ABC, GameInterfaceProtocol):
     """Abstract base class for all game input actuators."""
 
+    supports_held_movement = False
+
     @abc.abstractmethod
     def move(self, direction: Direction) -> bool:
         """Send movement command."""
@@ -86,6 +88,17 @@ class GameInterface(abc.ABC, GameInterfaceProtocol):
         """
         logger.debug(f"cast_spell unsupported by {type(self).__name__}: {spell}")
         return False
+
+    def hold_move(self, direction: Direction) -> bool:
+        """Hold the movement key down (continuous walking).
+
+        Default unsupported: caller falls back to one press per step.
+        """
+        return False
+
+    def release_move(self) -> None:
+        """Release any held movement key. Default: nothing held."""
+        return None
 
     def press_key(self, key_or_code: str | int, hold_duration: float = 0.05) -> bool:
         """Press and release a key (optional extension)."""

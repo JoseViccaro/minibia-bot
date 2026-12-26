@@ -615,14 +615,46 @@ class MiniBiaAgent:
                 self.state_machine.transition_to(
                     BotState.TRAVELLING, reason="Navigating cave route")
         if decision.executable and decision.direction is not None:
-            if self.control.move(decision.direction):
+            # Fluid walking: hold the key down while far from the
+            # waypoint (one press per ~1.2s tick walked in jerks and
+            # presses were missed); single presses near the waypoint
+            # so a held key cannot overshoot the turn. Combat/heal/
+            # cast presses, pause and mode switches release the key
+            # through press_key/stop_actions.
+            waypoint = None
+            route = getattr(self.route_controller, "route", None)
+            if route is not None and decision.waypoint_index is not None:
+                if 0 <= decision.waypoint_index < len(route.waypoints):
+                    waypoint = route.waypoints[decision.waypoint_index].position
+            distance = (
+                max(abs(waypoint.x - player_pos.x),
+                    abs(waypoint.y - player_pos.y))
+                if waypoint is not None else 0
+            )
+            dispatched = False
+            held = False
+            if distance > 2 and getattr(self.control, "supports_held_movement", False) is True:
+                hold = getattr(self.control, "hold_move", None)
+                if callable(hold):
+                    dispatched = bool(hold(decision.direction))
+                    held = dispatched
+            if not dispatched:
+                release = getattr(self.control, "release_move", None)
+                if callable(release):
+                    release()
+                dispatched = bool(self.control.move(decision.direction))
+            if dispatched:
                 logger.info(
-                    "Route step: %s waypoint=%s%s",
+                    "Route step: %s waypoint=%s%s%s",
                     decision.direction.value,
                     decision.waypoint_index,
+                    " (held)" if held else "",
                     " (battle degraded)" if degraded_battle else "",
                 )
             return
+        release = getattr(self.control, "release_move", None)
+        if callable(release):
+            release()
         if decision.status in (RouteStatus.COMPLETED, RouteStatus.FAILED):
             return
         if not self.permissions.can_move:
