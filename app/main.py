@@ -205,6 +205,10 @@ class MiniBiaAgent:
         self.battle_grace_seconds = 4.0
         self._last_reliable_battle_at: Optional[float] = None
         self._grace_target_id: Optional[str] = None
+        # Throttled "why is mana not burning at full mana" logging:
+        # reason -> last log time, at most once per interval/reason.
+        self.mana_burn_block_log_seconds = 30.0
+        self._mana_burn_block_logged_at: Dict[str, float] = {}
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
@@ -298,6 +302,80 @@ class MiniBiaAgent:
         ):
             return False
         return True
+
+    def _degraded_mana_burn_block_reason(
+        self, game_state: GameState
+    ) -> Optional[str]:
+        """Why mana burn must not run on a battle-degraded tick.
+
+        Burning mana (utani hur) does not need a perfect battle
+        reading: live in CAVEBOT with HP/mana 100/100 and IDLE, a
+        single unclassified entity degraded battle and blocked the
+        burn forever.  It is safe when capture+vitals are reliable
+        (the policy still enforces HP/mana thresholds, mode and
+        cooldown), battle is merely DEGRADED (panel present, not
+        FAILED/UNKNOWN), no classified hostile is in combat, the
+        state machine is not COMBAT/HEALING, and no player/GM is
+        classified or alerted.  Anything else blocks, with the
+        reason named for the throttled log.
+        """
+        quality = game_state.perception_quality
+        if not quality.can_heal:
+            return "capture_or_vitals_unreliable"
+        if quality.battle.status is not PerceptionStatus.DEGRADED:
+            return "battle_not_merely_degraded"
+        if self.state_machine.current_state in (
+            BotState.COMBAT, BotState.HEALING
+        ):
+            return f"state_{self.state_machine.current_state.value.lower()}"
+        if game_state.player.is_in_combat:
+            return "player_in_combat"
+        if game_state.hostile_entities:
+            return "classified_hostile_present"
+        if self.combat_manager.active_target is not None:
+            return "active_target_engaged"
+        if any(
+            entity.entity_type is EntityType.PLAYER
+            for entity in game_state.battle_list
+        ):
+            return "classified_player_present"
+        if any(
+            event.alert_type
+            in (AlertType.PLAYER_APPEARED, AlertType.GM_APPEARED)
+            for event in self.last_alerts
+        ):
+            return "player_or_gm_alert"
+        return None
+
+    def _log_mana_burn_blocked(
+        self, game_state: GameState, reason: Optional[str], now: float
+    ) -> None:
+        """Throttled log of why full mana is not burning.
+
+        Only when mana is at/above the burn threshold (otherwise
+        there is nothing to explain), at most once per interval
+        per reason, so a permanently degraded battle does not
+        bury the log but the operator can see the gate.
+        """
+        cfg = self.vitals_policy.config
+        if not reason or not cfg.mana_burn_enabled:
+            return
+        if game_state.player.mana_percentage < cfg.mana_burn_threshold_percent:
+            return
+        last = self._mana_burn_block_logged_at.get(reason)
+        if last is not None and now - last < self.mana_burn_block_log_seconds:
+            return
+        self._mana_burn_block_logged_at[reason] = now
+        quality = game_state.perception_quality
+        logger.info(
+            "Mana burn blocked: reason=%s mana=%.1f%% hp=%.1f%% "
+            "state=%s battle=%s",
+            reason,
+            game_state.player.mana_percentage,
+            game_state.player.hp_percentage,
+            self.state_machine.current_state.value,
+            quality.battle.status.value,
+        )
 
     def resume_from_alert_pause(self) -> None:
         """Operator resume: clear an alert-driven pause."""
@@ -502,13 +580,16 @@ class MiniBiaAgent:
 
         # Fail-closed gate: with any critical subsystem unreliable
         # (capture/vitals/battle) there is no recovery or route
-        # following on this tick, and no *new* engagement.  Two
-        # bounded exceptions, both requiring capture+vitals
-        # reliable: healing (it never needed battle) and the
+        # following on this tick, and no *new* engagement.  Three
+        # bounded exceptions, all requiring capture+vitals
+        # reliable: healing (it never needed battle), the
         # battle-degradation grace for the already-classified
-        # active target (see _battle_grace_applies).  Degraded
-        # tiles alone do not block heal/attack (they gate movement
-        # via quality.can_move).
+        # active target (see _battle_grace_applies), and mana burn
+        # when battle is merely degraded with no classified
+        # hostile/player/GM and no COMBAT/HEALING state (see
+        # _degraded_mana_burn_block_reason).  Degraded tiles alone
+        # do not block heal/attack (they gate movement via
+        # quality.can_move).
         if not quality.is_reliable_for_actuation:
             now = game_state.timestamp or time.time()
             # Freeze targeting: an unreliable battle reading confirms
@@ -521,16 +602,22 @@ class MiniBiaAgent:
                 )
             else:
                 self._update_targeting(game_state, evaluate_evidence=False)
-            # Healing outranks the grace attack and continues
-            # through battle degradation.
+            # Healing outranks the grace attack and mana burn, and
+            # continues through battle degradation.  Mana burn is
+            # evaluated against the real degraded-battle gate, not
+            # a blanket in_combat=True: an unclassified entity must
+            # not block burning at full mana while IDLE and safe.
+            burn_block = self._degraded_mana_burn_block_reason(game_state)
             vitals = self.vitals_policy.evaluate(
                 game_state.player,
                 self.permissions,
                 quality,
                 now=now,
-                in_combat=True,
+                in_combat=burn_block is not None,
             )
             if vitals.action is VitalsAction.HEAL:
+                self._log_mana_burn_blocked(
+                    game_state, "healing_priority", now)
                 if vitals.executable and self.control.heal(
                     vitals.spell_or_item or "default"
                 ):
@@ -543,6 +630,38 @@ class MiniBiaAgent:
                 self.route_controller.note_interruption(now)
                 self._log_tick(tick, game_state)
                 return perception_tick
+            if vitals.action is VitalsAction.BURN_MANA:
+                if burn_block is not None:
+                    # Name the real gate in telemetry/log instead
+                    # of the policy's generic in_combat.
+                    vitals = replace(
+                        vitals, executable=False,
+                        blocked_reason=burn_block,
+                    )
+                    self.vitals_policy.last_decision = vitals
+                    self._log_mana_burn_blocked(game_state, burn_block, now)
+                elif vitals.executable:
+                    if self.control.cast_spell(vitals.spell_or_item or ""):
+                        self.vitals_policy.record_action(vitals)
+                        logger.info(
+                            "Mana burn press: %s (mana %.1f%%, "
+                            "battle degraded)",
+                            vitals.spell_or_item,
+                            game_state.player.mana_percentage,
+                        )
+                    self.route_controller.note_interruption(now)
+                    self._log_tick(tick, game_state)
+                    return perception_tick
+                else:
+                    self._log_mana_burn_blocked(
+                        game_state, vitals.blocked_reason, now)
+            elif vitals.action is VitalsAction.NONE:
+                # Full mana but policy wants nothing: HP below the
+                # burn minimum (or burn disabled) is the reason.
+                cfg = self.vitals_policy.config
+                if game_state.player.hp_percentage < cfg.mana_burn_min_hp_percent:
+                    self._log_mana_burn_blocked(
+                        game_state, "hp_below_mana_burn_min", now)
             if self._battle_grace_applies(game_state, now):
                 # Grace = do nothing: the attack toggle is already
                 # on for this target.  Re-pressing here (the old
@@ -581,7 +700,17 @@ class MiniBiaAgent:
             now=game_state.timestamp or time.time(),
             in_combat=bool(game_state.hostile_entities) or game_state.player.is_in_combat,
         )
+        # Explain (throttled) why full mana is not burning.
+        _now = game_state.timestamp or time.time()
+        if vitals.action is VitalsAction.BURN_MANA and not vitals.executable:
+            self._log_mana_burn_blocked(game_state, vitals.blocked_reason, _now)
+        elif vitals.action is VitalsAction.NONE:
+            cfg = self.vitals_policy.config
+            if game_state.player.hp_percentage < cfg.mana_burn_min_hp_percent:
+                self._log_mana_burn_blocked(
+                    game_state, "hp_below_mana_burn_min", _now)
         if vitals.action is VitalsAction.HEAL:
+            self._log_mana_burn_blocked(game_state, "healing_priority", _now)
             if self.state_machine.current_state != BotState.HEALING and self.state_machine.can_transition_to(BotState.HEALING):
                 self.state_machine.transition_to(
                     BotState.HEALING,
