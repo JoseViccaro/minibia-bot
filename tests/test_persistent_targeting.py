@@ -131,16 +131,17 @@ class TestPersistentTargeting(unittest.TestCase):
             unreachable_min_attacks=1,
             unreachable_ignore_seconds=30.0,
         ))
-        m1 = battle_monster("m1")
-        mgr.update(player(), [m1], timestamp=1000.0)
+        m1, m2 = battle_monster("m1"), battle_monster("m2")
+        mgr.update(player(), [m1, m2], timestamp=1000.0)
         mgr.record_attack(1000.0, target_id="m1")
-        mgr.update(player(), [m1], timestamp=1006.0)
-        self.assertIsNone(mgr.active_target)
-        self.assertFalse(mgr.is_in_combat())  # route may resume
-        mgr.update(player(), [m1], timestamp=1035.0)  # still ignored
-        self.assertIsNone(mgr.active_target)
-        mgr.update(player(), [m1], timestamp=1037.0)  # expired: retry
-        self.assertEqual(mgr.active_target.id, "m1")
+        mgr.update(player(), [m1, m2], timestamp=1006.0)
+        self.assertEqual(mgr.active_target.id, "m2")
+        mgr.update(player(), [m1, m2], timestamp=1035.0)  # still ignored
+        self.assertEqual(
+            [u["id"] for u in mgr.telemetry()["unreachable"]], ["m1"])
+        mgr.update(player(), [m1, m2], timestamp=1037.0)  # expired: retry
+        self.assertEqual(mgr.telemetry()["unreachable"], [])
+        self.assertIn("m1", [q["id"] for q in mgr.telemetry()["queue"]])
 
     def test_blocked_steps_mark_unreachable(self):
         mgr = CombatManager(CombatConfig(unreachable_blocked_steps=3))
@@ -196,12 +197,12 @@ class TestPersistentTargeting(unittest.TestCase):
         mgr.update(player(), [m1, m2], timestamp=1006.0)
         self.assertEqual(mgr.active_target.id, "m2")
         # Player takes damage while m1 is ignored and others remain:
-        # flagged in telemetry, not silently ignored.
+        # re-engaged (re-queued) immediately, lock on m2 kept.
         mgr.update(player(hp=90), [m1, m2], timestamp=1007.0)
-        self.assertEqual(mgr.telemetry()["damaging_unreachable"], ["m1"])
-        # m2 dies; m1 keeps hurting the player as sole hostile: retry.
+        self.assertEqual(mgr.telemetry()["unreachable"], [])
+        self.assertEqual(mgr.active_target.id, "m2")
+        # m2 dies; m1 is engaged as sole hostile.
         mgr.update(player(hp=90), [m1], timestamp=1008.0)
-        mgr.update(player(hp=80), [m1], timestamp=1009.0)
         self.assertEqual(mgr.active_target.id, "m1")
 
     def test_lost_out_of_range_then_reacquired(self):

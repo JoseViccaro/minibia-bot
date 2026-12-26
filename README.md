@@ -243,8 +243,12 @@ with a per-target state machine (`ACQUIRED` → `ATTACKING`/`APPROACHING`
   closing for `UNREACHABLE_APPROACH_TIMEOUT_SECONDS`, or
   `UNREACHABLE_BLOCKED_STEPS` blocked approach steps. The creature is
   ignored for `UNREACHABLE_IGNORE_SECONDS`, then retried; it is also
-  retried early if it closes in or is the sole hostile while you take
-  damage. A damaging unreachable creature is always flagged in
+  retried early if it closes in, immediately (longest-ignored first)
+  while you take damage even if other hostiles are reachable, or
+  after `UNREACHABLE_SOLE_HOSTILE_RETRY_SECONDS` (default 3s) when it
+  is the only hostile present, so the bot never sits IDLE beside a
+  hostile for the full ignore window. A damaging unreachable
+  creature is always flagged in
   telemetry (`damaging_unreachable`), never silently ignored forever.
 - **Modes**: `OBSERVE_ONLY` only recommends the target in telemetry;
   `TARGETING_ONLY` attacks in place and never moves to approach;
