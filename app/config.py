@@ -167,6 +167,11 @@ class BotConfig:
     emergency_hp_threshold_percent: float = 30.0
     heal_spell_or_item: str = "default"
     attack_hotkey: str = "SPACE"
+    # Minibia web movement is WASD (W/A/S/D = N/W/S/E); "arrows"
+    # remains available for clients bound to the arrow keys.
+    move_keys: str = "wasd"
+    # How long each movement key is held for one tile step.
+    move_press_ms: int = 30
     heal_cooldown_ms: int = 1000
     # Mana burn (e.g. utani hur at near-full mana). Only ever executes
     # in CAVEBOT/AUTONOMOUS with reliable vitals and safe HP.
@@ -263,6 +268,14 @@ class BotConfig:
               self.emergency_hp_threshold_percent, 0.0, 100.0)
         check("retreat_danger_threshold", self.retreat_danger_threshold, 0.0, 100.0)
         check("heal_cooldown_ms", self.heal_cooldown_ms, 0, 60000)
+        move_keys = (self.move_keys or "").strip().lower()
+        if move_keys not in ("wasd", "arrows"):
+            raise ConfigError(
+                f"move_keys={self.move_keys!r} invalid; "
+                "expected 'wasd' or 'arrows' (MOVE_KEYS)"
+            )
+        object.__setattr__(self, "move_keys", move_keys)
+        check("move_press_ms", self.move_press_ms, 1, 2000)
         check("mana_burn_threshold_percent",
               self.mana_burn_threshold_percent, 0.0, 100.0)
         check("mana_burn_min_hp_percent", self.mana_burn_min_hp_percent, 0.0, 100.0)
@@ -727,6 +740,8 @@ class BotConfig:
             emergency_hp_threshold_percent=_env_float("EMERGENCY_HP_THRESHOLD_PERCENT", "30.0"),
             heal_spell_or_item=os.getenv("HEAL_SPELL_OR_ITEM", "default"),
             attack_hotkey=os.getenv("ATTACK_HOTKEY", "SPACE"),
+            move_keys=os.getenv("MOVE_KEYS", "wasd"),
+            move_press_ms=_env_int("MOVE_PRESS_MS", "30"),
             heal_cooldown_ms=_env_int("HEAL_COOLDOWN_MS", "1000"),
             mana_burn_enabled=_env_bool("MANA_BURN_ENABLED", True),
             mana_burn_threshold_percent=_env_float("MANA_BURN_THRESHOLD_PERCENT", "95.0"),

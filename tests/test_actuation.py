@@ -105,7 +105,11 @@ class TestWindowsActuation(unittest.TestCase):
     def test_extended_key_flag_on_arrow_keys(self, mock_send_input: MagicMock) -> None:
         """Verify directional arrow keys have KEYEVENTF_EXTENDEDKEY set."""
         mock_send_input.return_value = 1
-        res = self.interface.move(Direction.NORTH)
+        arrows = WindowsGameInterface(
+            window_locator=self.mock_locator, cooldown_ms=0,
+            move_keys="arrows",
+        )
+        res = arrows.move(Direction.NORTH)
         self.assertTrue(res)
 
         first_call_args = mock_send_input.call_args_list[0][0]

@@ -44,8 +44,13 @@ class TestMacOSInterface(unittest.TestCase):
         self.assertTrue(iface.attack("rotworm-1"))
         self.assertEqual(events[0], (KEY_CODES["F1"], True))
 
-    def test_move_arrows(self):
+    def test_move_defaults_to_wasd(self):
         iface, events = make_interface()
+        self.assertTrue(iface.move(Direction.NORTH))
+        self.assertEqual(events[0], (KEY_CODES["W"], True))
+
+    def test_move_arrows_when_configured(self):
+        iface, events = make_interface(move_keys="arrows")
         self.assertTrue(iface.move(Direction.NORTH))
         self.assertEqual(events[0], (KEY_CODES["UP"], True))
 
@@ -63,9 +68,11 @@ class TestMacOSInterface(unittest.TestCase):
 class TestFactoryDarwin(unittest.TestCase):
     def test_factory_honours_active_mode_on_darwin(self):
         class FakeMac(MacOSGameInterface):
-            def __init__(self, cooldown_ms=200, attack_hotkey="SPACE"):
+            def __init__(self, cooldown_ms=200, attack_hotkey="SPACE",
+                         move_keys="wasd", move_press_ms=30):
                 super().__init__(
                     cooldown_ms=cooldown_ms, attack_hotkey=attack_hotkey,
+                    move_keys=move_keys, move_press_ms=move_press_ms,
                     poster=lambda c, d: True, trusted=lambda: True,
                 )
 

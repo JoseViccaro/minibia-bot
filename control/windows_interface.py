@@ -11,7 +11,11 @@ import time
 from typing import Dict, Optional, Set
 
 from app.logger import get_logger
-from control.game_interface import GameInterface
+from control.game_interface import (
+    GameInterface,
+    movement_key_names,
+    normalize_move_keys,
+)
 from core.models import Direction
 from perception.window_locator import WindowLocator
 
@@ -160,9 +164,15 @@ class WindowsGameInterface(GameInterface):
         self,
         window_locator: Optional[WindowLocator] = None,
         cooldown_ms: int = 200,
+        move_keys: str = "wasd",
+        move_press_ms: int = 30,
     ) -> None:
         self.window_locator = window_locator or WindowLocator()
         self.cooldown_ms = cooldown_ms
+        self.move_keys = normalize_move_keys(move_keys)
+        if not 1 <= move_press_ms <= 2000:
+            raise ValueError("move_press_ms must be between 1 and 2000")
+        self.move_press_ms = move_press_ms
         self._last_action_times: Dict[str, float] = {}
         self._held_keys: Set[int] = set()
 
@@ -245,9 +255,39 @@ class WindowsGameInterface(GameInterface):
         return success
 
     def move(self, direction: Direction) -> bool:
-        """Send directional movement input."""
-        key_name = direction.name
-        return self.press_key(key_name, hold_duration=0.03, channel="move")
+        """One tile step with WASD (default) or arrow keys.
+
+        Diagonals hold both cardinal keys for the same press
+        duration, then release both. WASD scan codes are not
+        extended keys; arrows keep KEYEVENTF_EXTENDEDKEY via
+        ``_build_key_input``.
+        """
+        scan_codes = [
+            SCAN_CODES[name]
+            for name in movement_key_names(direction, self.move_keys)
+        ]
+        if not self._check_cooldown("move"):
+            return False
+        pressed = []
+        dispatched = True
+        released = True
+        try:
+            for scan_code in scan_codes:
+                key_down = self._build_key_input(
+                    scan_code, KEYEVENTF_KEYDOWN)
+                if not self._send_input([key_down]):
+                    dispatched = False
+                    break
+                pressed.append(scan_code)
+                self._held_keys.add(scan_code)
+            if dispatched:
+                time.sleep(self.move_press_ms / 1000.0)
+        finally:
+            for scan_code in reversed(pressed):
+                key_up = self._build_key_input(scan_code, KEYEVENTF_KEYUP)
+                released = self._send_input([key_up]) and released
+                self._held_keys.discard(scan_code)
+        return dispatched and released
 
     def attack(self, target_id: str) -> bool:
         """Trigger attack action (e.g. Space or target selection hotkey)."""
