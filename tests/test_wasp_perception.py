@@ -110,8 +110,10 @@ class TestFullscreenBattle(unittest.TestCase):
         self.assertIs(entity_type, EntityType.PLAYER)
 
     def test_low_ocr_confidence_still_degrades_incomplete_parse(self):
+        # Single unknown name: no classification, so the parse is
+        # incomplete even with a visible HP bar (fail closed).
         detector = BattleDetector(row_height=44, header_height=26)
-        detector.ocr_reader = FakeOCR(["Battle", "Wasp"], confidence=0.42)
+        detector.ocr_reader = FakeOCR(["Battle", "Zzq Beast"], confidence=0.42)
         result = detector.detect(wasp_battle_crop(cards=1))
         self.assertEqual(result.quality.status, PerceptionStatus.DEGRADED)
         self.assertIn("battle_ocr_low_confidence", result.quality.reason)
@@ -269,3 +271,76 @@ class TestSafariMenuBarOffset(unittest.TestCase):
         result = detector.detect(img, timestamp=1000.0)
         self.assertEqual(result.active_channel, "Console")
         self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+
+@unittest.skipIf(Image is None, "Pillow not installed")
+class TestRealTesseractHpGlyphs(unittest.TestCase):
+    """Jose's Mac, 2026-12-26: real tesseract, Safari layout, 3 Rotworm.
+
+    Crop OCR was 'rr) Py Logout\\nx - Battle =\\nRotworm\\ne&\\n'
+    'Rotworm\\n&\\nRotworm\\n&' at 0.66 mean confidence: names read
+    cleanly, the small "65 / 65" over the green bar reads as
+    "&"/"e&".  Live battle degraded with
+    battle_ocr_low_confidence;unclassified_battle_entity while chat
+    (Default) and vitals were OK.  Per-row confidence is lower
+    than the crop mean, reproduced here at 0.42.
+    """
+
+    def _detector(self, readings, confidence=0.42):
+        detector = BotConfig(
+            perception_layout="web_desktop_safari"
+        ).make_battle_detector()
+        detector.ocr_reader = FakeOCR(readings, confidence=confidence)
+        return detector
+
+    def test_three_rotworm_hp_glyphs_classify_monster_ok(self):
+        detector = self._detector(
+            ["Battle", "Rotworm\ne&", "Rotworm\n&", "Rotworm\n&"]
+        )
+        result = detector.detect(wasp_battle_crop(cards=3))
+        self.assertEqual(len(result.entities), 3)
+        self.assertTrue(all(e.entity_type is EntityType.MONSTER
+                            for e in result.entities))
+        # HP numbers unreadable: never invented, bar fraction used.
+        self.assertEqual([e.hp_current for e in result.entities], [None] * 3)
+        self.assertEqual([e.hp_max for e in result.entities], [None] * 3)
+        self.assertTrue(all(e.hp_percent > 90.0 for e in result.entities))
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+    def test_glyph_junk_line_before_name_is_skipped(self):
+        parsed = parse_battle_row_text("e&\nRotworm")
+        self.assertEqual(parsed.name, "Rotworm")
+        parsed = parse_battle_row_text("x - Battle =\nRotworm\n&")
+        self.assertEqual(parsed.name, "Rotworm")
+
+    def test_single_known_creature_without_hp_numbers_ok(self):
+        detector = self._detector(["Battle", "Rotworm\ne&"])
+        result = detector.detect(wasp_battle_crop(cards=1))
+        self.assertIs(result.entities[0].entity_type, EntityType.MONSTER)
+        self.assertGreater(result.entities[0].hp_percent, 90.0)
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+    def test_repeated_unknown_without_hp_numbers_is_monster(self):
+        detector = BattleDetector(row_height=44, header_height=26)
+        detector.ocr_reader = FakeOCR(
+            ["Battle"] + ["Zzq Beast\ne&"] * 3, confidence=0.42
+        )
+        result = detector.detect(wasp_battle_crop(cards=3))
+        self.assertTrue(all(e.entity_type is EntityType.MONSTER
+                            for e in result.entities))
+        self.assertEqual(result.quality.status, PerceptionStatus.OK)
+
+    def test_single_unknown_without_hp_numbers_still_degrades(self):
+        detector = BattleDetector(row_height=44, header_height=26)
+        detector.ocr_reader = FakeOCR(
+            ["Battle", "Zzq Beast\ne&"], confidence=0.42
+        )
+        result = detector.detect(wasp_battle_crop(cards=1))
+        self.assertIs(result.entities[0].entity_type, EntityType.UNKNOWN)
+        self.assertEqual(result.quality.status, PerceptionStatus.DEGRADED)
+
+    def test_player_level_vocation_without_hp_is_not_monster(self):
+        detector = self._detector(["Battle", "Tritenks\nLVL 30 [MS]\n&"])
+        result = detector.detect(wasp_battle_crop(cards=1))
+        self.assertIs(result.entities[0].entity_type, EntityType.PLAYER)
+        self.assertEqual(result.entities[0].level, 30)

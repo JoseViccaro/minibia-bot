@@ -150,7 +150,17 @@ def parse_battle_row_text(text: str) -> ParsedBattleRow:
             continue
         if _normalize(candidate) in _PANEL_WORDS:
             continue
-        if not any(ch.isalpha() for ch in candidate):
+        # Real tesseract on Jose's Mac reads the small "65 / 65"
+        # text over the green HP bar as "&" / "e&" (2026-12-26,
+        # 3x Rotworm, crop confidence 0.66).  Such glyph junk can
+        # land on the line before the name; a name needs at least
+        # two letters and mostly letters, so skip junk lines and
+        # keep scanning for the real name below.
+        alpha = sum(ch.isalpha() for ch in candidate)
+        non_space = sum(not ch.isspace() for ch in candidate)
+        if alpha < 2 or alpha * 2 < non_space:
+            continue
+        if any(word in _PANEL_WORDS for word in _normalize(candidate).split()):
             continue
         name = candidate
         break
@@ -322,18 +332,26 @@ class BattleDetector:
 
         entity_type, confidence = self._classify(parsed)
         # Mean OCR confidence is dragged down by the card icon and
-        # the HP-bar glyphs.  A complete structured parse (name +
-        # HP numbers + confident classification) is stronger
-        # evidence than that mean; only degrade on low confidence
-        # when the parse is incomplete or confidence is very low.
+        # the HP-bar glyphs.  A complete structured parse is
+        # stronger evidence than that mean; only degrade on low
+        # confidence when the parse is incomplete or confidence is
+        # very low.  HP evidence can be the numbers OR the green
+        # bar itself: real tesseract reads "65 / 65" over the bar
+        # as "&"/"e&" while the name reads cleanly (Jose's Mac,
+        # 2026-12-26), so a known creature with a visible bar is
+        # complete with hp_percent from the bar fraction and
+        # hp_current/hp_max left unknown (never invented).
+        hp_evidence = bool(
+            (parsed.hp_current is not None and parsed.hp_max)
+            or bar_percent > 0.0
+        )
         if (
             reading.text.strip()
             and reading.confidence is not None
             and reading.confidence < self.min_ocr_confidence
             and not (
                 parsed.name
-                and parsed.hp_current is not None
-                and parsed.hp_max
+                and hp_evidence
                 and entity_type is not EntityType.UNKNOWN
                 and confidence >= self.min_classification_confidence
                 and reading.confidence >= 0.35
@@ -407,11 +425,14 @@ class BattleDetector:
         """Identical name repeated in one list => monster cards.
 
         Player names are unique, so the same name appearing two or
-        more times with HP numbers and no level/vocation line
+        more times with HP evidence and no level/vocation line
         cannot be distinct players (observed: three "Wasp 35/35"
-        cards).  Known NPC/summon/creature classification already
-        ran per row and wins; a single unknown name stays UNKNOWN
-        and degrades (fail closed).
+        cards).  HP evidence is the numbers or a visible green
+        bar: tesseract reads "65 / 65" as "&" on Jose's Mac while
+        "Rotworm" reads cleanly three times.  Known
+        NPC/summon/creature classification already ran per row and
+        wins; a single unknown name stays UNKNOWN and degrades
+        (fail closed), as does a repeated name with no bar.
         """
         from dataclasses import replace
 
@@ -426,7 +447,7 @@ class BattleDetector:
                 entity.entity_type is EntityType.UNKNOWN
                 and counts.get(_normalize(entity.name), 0) >= 2
                 and entity.level is None
-                and entity.hp_max
+                and (entity.hp_max or entity.hp_percent > 0.0)
             ):
                 entity = replace(
                     entity,
@@ -435,8 +456,12 @@ class BattleDetector:
                 )
                 reasons = [
                     r for r in reasons
-                    if r not in ("unclassified_battle_entity",
-                                 "battle_ocr_low_confidence")
+                    if r != "unclassified_battle_entity"
+                    and not (
+                        r == "battle_ocr_low_confidence"
+                        and (entity.ocr_confidence is None
+                             or entity.ocr_confidence >= 0.35)
+                    )
                 ]
             result.append(entity)
             result_reasons.append(reasons)
