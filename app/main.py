@@ -196,9 +196,15 @@ class MiniBiaAgent:
         self.alert_pause_requested = False
         self.alert_stop_requested = False
         self._alert_paused = False
+        # Click-and-wait navigation state (live 2026-12-28):
+        # one click toward the waypoint, then wait for the
+        # client to pathfind.  Re-click only on waypoint change
+        # or a no-progress window; sustained no progress falls
+        # back to WASD/recovery.
         self._last_route_click_at = 0.0
-        self._last_route_click_pos = None
-        self._route_click_no_move = 0
+        self._route_click_waypoint = None
+        self._route_click_best_distance = None
+        self._route_click_last_progress_at = 0.0
         self._route_click_fallback_until = 0.0
 
         self._running = False
@@ -724,6 +730,12 @@ class MiniBiaAgent:
         """
         quality = game_state.perception_quality
         player_pos = game_state.player.position
+        click_mode = (
+            getattr(self.config, "route_navigation", "wasd") == "click"
+            and now >= self._route_click_fallback_until
+            and getattr(self.control,
+                        "supports_click_navigation", False) is True
+        )
         decision = self.route_controller.update(
             player_pos,
             position_reliable=quality.position.is_reliable,
@@ -735,6 +747,7 @@ class MiniBiaAgent:
             and quality.position.is_reliable,
             now=now,
             direct_steering=degraded_battle,
+            click_navigation=click_mode,
         )
         for event in decision.events:
             log = logger.critical if event.kind == "route_failed" else logger.info
@@ -779,30 +792,38 @@ class MiniBiaAgent:
             dispatched = False
             held = False
             clicked = False
-            # Click-to-move first: the client pathfinds around rocks
-            # instead of cardinal steering into them. Click the tile
-            # toward the waypoint (clamped to the visible viewport),
-            # at most every 2.5s; if clicks stop moving the character
-            # (unsupported / blocked), fall back to WASD for a while.
-            if (getattr(self.config, "route_navigation", "wasd") == "click"
-                    and waypoint is not None and distance > 1
-                    and decision.status is not RouteStatus.RECOVERING
-                    and now >= self._route_click_fallback_until
-                    and getattr(self.control,
-                                "supports_click_navigation", False) is True):
-                if now - self._last_route_click_at >= 2.5:
-                    if (self._last_route_click_pos is not None
-                            and player_pos == self._last_route_click_pos):
-                        self._route_click_no_move += 1
-                    else:
-                        self._route_click_no_move = 0
-                    if self._route_click_no_move >= 2:
-                        self._route_click_fallback_until = now + 15.0
-                        self._route_click_no_move = 0
-                        logger.info(
-                            "Route click navigation not moving the "
-                            "character; WASD fallback for 15s")
-                    else:
+            # Click-and-wait: one click toward the waypoint
+            # (tile clamped to the viewport), then let the
+            # client pathfind.  No per-tick re-clicks, no WASD
+            # fighting it, no step confirmation.  Re-click on
+            # waypoint change or after a no-progress window;
+            # sustained no progress -> WASD fallback (and the
+            # controller watchdog enters recovery).
+            if (click_mode and waypoint is not None and distance > 1
+                    and decision.status is not RouteStatus.RECOVERING):
+                wp_index = decision.waypoint_index
+                if wp_index != self._route_click_waypoint:
+                    self._route_click_best_distance = None
+                    self._route_click_last_progress_at = now
+                if (self._route_click_best_distance is None
+                        or distance < self._route_click_best_distance - 0.5):
+                    self._route_click_best_distance = distance
+                    self._route_click_last_progress_at = now
+                no_progress = now - self._route_click_last_progress_at
+                if (self._route_click_waypoint == wp_index
+                        and no_progress >= 12.0):
+                    self._route_click_fallback_until = now + 15.0
+                    self._route_click_waypoint = None
+                    logger.info(
+                        "Route click navigation: no progress for "
+                        "%.0fs; WASD fallback for 15s", no_progress)
+                else:
+                    should_click = (
+                        wp_index != self._route_click_waypoint
+                        or (now - self._last_route_click_at >= 4.0
+                            and no_progress >= 4.0)
+                    )
+                    if should_click:
                         dx = max(-5, min(5, waypoint.x - player_pos.x))
                         dy = max(-4, min(4, waypoint.y - player_pos.y))
                         tile = float(getattr(
@@ -815,15 +836,19 @@ class MiniBiaAgent:
                             + dy * tile)
                         click = getattr(self.control, "click_at", None)
                         if callable(click) and click(cx, cy):
-                            dispatched = True
-                            clicked = True
                             self._last_route_click_at = now
-                            self._last_route_click_pos = player_pos
-                else:
-                    # Between clicks the client is walking; do not
-                    # fight it with WASD presses.
-                    dispatched = True
-                    clicked = True
+                            self._route_click_waypoint = wp_index
+                            logger.info(
+                                "Route click: waypoint=%s target=(%s,%s)%s",
+                                wp_index, cx, cy,
+                                " (battle degraded)" if degraded_battle else "",
+                            )
+                    # Waiting for the client to walk: dispatch
+                    # nothing this tick.
+                    release = getattr(self.control, "release_move", None)
+                    if callable(release):
+                        release()
+                    return
             if not dispatched and (distance > 2
                     and decision.status is not RouteStatus.RECOVERING
                     and getattr(self.control, "supports_held_movement", False) is True):
