@@ -67,7 +67,10 @@ class TestIncarnationIdentity(unittest.TestCase):
         # now sits under the same id.  It deserves its own press
         # and fresh unreachable evidence.
         mgr.update(player(), [rotworm(100.0)], timestamp=1008.0)
-        self.assertEqual(mgr.attack_press_reason(1008.0), "new_target")
+        # Hysteresis: press once the jump persists a reading.
+        self.assertIsNone(mgr.attack_press_reason(1008.0))
+        mgr.update(player(), [rotworm(100.0)], timestamp=1009.4)
+        self.assertEqual(mgr.attack_press_reason(1009.4), "new_target")
         record = mgr.active_record
         self.assertEqual(record.attacks_dispatched, 0)
         self.assertEqual(record.best_hp_percent, 100.0)
@@ -195,6 +198,7 @@ class TestLiveKillChain(unittest.TestCase):
         three_full = [rotworm(100.0), rotworm(100.0, "#2"),
                       rotworm(100.0, "#3")]
         self.step(1012.0, three_full)
+        self.step(1014.0, three_full)  # incarnation confirmation tick
         presses_after_kills = self.control.attack.call_count
         self.assertGreaterEqual(presses_after_kills, 3)
         # Battle alternates degraded/reliable with the three

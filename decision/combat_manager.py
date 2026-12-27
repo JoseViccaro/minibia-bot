@@ -99,6 +99,18 @@ class CombatConfig:
     # again.  Require this many consecutive reliable empty
     # readings before confirming every hostile dead/gone.
     empty_battle_confirm_ticks: int = 3
+    # Identity hysteresis (live 2026-12-27/28): battle readings
+    # flickered rotworm/rotworm#2/poison-spider in and out, each
+    # shrink/swap looked like a death and F1 (a toggle) was
+    # re-pressed every ~1.4s on the same fight.  A disappearance
+    # or incarnation change must persist this many consecutive
+    # reliable readings before it earns a press/resolution.
+    absent_confirm_ticks: int = 2
+    incarnation_confirm_ticks: int = 2
+    # Never re-press for a "new" target this soon after the last
+    # press while any hostile HP is dropping: damage proves the
+    # toggle is on, whatever identity churn claims.
+    min_new_target_press_interval_seconds: float = 2.5
     target_strategy: TargetStrategy = TargetStrategy.CLOSEST
     max_combat_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -128,6 +140,10 @@ class CombatConfig:
             )
         if self.empty_battle_confirm_ticks < 1:
             raise ValueError("empty_battle_confirm_ticks must be >= 1")
+        if self.absent_confirm_ticks < 1 or self.incarnation_confirm_ticks < 1:
+            raise ValueError("confirm ticks must be >= 1")
+        if self.min_new_target_press_interval_seconds < 0:
+            raise ValueError("min_new_target_press_interval_seconds must be >= 0")
         if self.max_combat_range <= 0:
             raise ValueError("max_combat_range must be > 0")
         for name in (
@@ -165,6 +181,7 @@ class TargetRecord:
     distance_at_mark: Optional[float] = None
     damaging_while_unreachable: bool = False
     resolved_at: Optional[float] = None
+    absent_streak: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -210,6 +227,11 @@ class CombatManager:
         # and the client target died with it.  The next active
         # target deserves its own press.
         self._press_for_new_incarnation = False
+        self._pending_incarnation_signature: Optional[Tuple[Tuple[str, int], ...]] = None
+        self._pending_incarnation_count = 0
+        self._pending_hp_jump = False
+        self._pending_hp_jump_at: Optional[float] = None
+        self._last_any_press_at: Optional[float] = None
         self._records: Dict[str, TargetRecord] = {}
         self._history: List[TargetRecord] = []  # resolved, newest last
         self._events: List[Dict[str, Any]] = []
@@ -228,6 +250,7 @@ class CombatManager:
         # working attack off.
         self._last_any_hp_progress_at: Optional[float] = None
         self._last_player_damage_at: Optional[float] = None
+        self._force_resolve_absent = False
         self._spell_cast_for: Optional[str] = None
 
     # -- basic accessors (pre-existing API) ---------------------------
@@ -310,6 +333,9 @@ class CombatManager:
         self._last_press_at = None
         self._retry_count = 0
         self._spell_cast_for = None
+        # Explicit reset (pause/mode switch) means toggle state
+        # is unknown: the next press must not be hysteresis-held.
+        self._last_any_press_at = None
 
     def attack_press_reason(
         self, timestamp: Optional[float] = None
@@ -348,6 +374,14 @@ class CombatManager:
         if not self.can_attack(now):
             return None
         if self._engaged_target_id != record.entity.id:
+            if (
+                self._last_any_press_at is not None
+                and now - self._last_any_press_at
+                < self.config.min_new_target_press_interval_seconds
+                and self._last_any_hp_progress_at is not None
+                and self._last_any_hp_progress_at > self._last_any_press_at
+            ):
+                return None
             return "new_target"
         if self._last_press_at is None:
             return "new_target"
@@ -388,6 +422,7 @@ class CombatManager:
             self._retry_count = 0
         self._engaged_target_id = engaged
         self._last_press_at = now
+        self._last_any_press_at = now
         record = self._records.get(target_id or self._active_target_id or "")
         if record is not None:
             if record.attacks_dispatched == 0:
@@ -521,6 +556,7 @@ class CombatManager:
             ):
                 return self._status
             self._empty_reliable_streak = 0
+            self._force_resolve_absent = True
 
         present = {h.id: h for h in hostiles}
         # Composition signature by creature name+count, not id:
@@ -543,14 +579,46 @@ class CombatManager:
             self._last_battle_change_at = now
         if composition_changed and self._prev_battle_signature is not None:
             prev_total = sum(c for _, c in self._prev_battle_signature)
-            # A shrink (or a same-size composition swap) means
-            # something died: the active stable id may now be a
-            # different individual and the client-side target is
-            # gone, so the next active target gets its own press.
-            # A pure arrival does not press (that would toggle a
-            # working attack off); it only re-anchors progress.
+            # A shrink (or a same-size composition swap) may mean
+            # something died -- or merely that OCR flickered an
+            # entity in/out (live churn re-pressed F1 every tick
+            # or two).  Require the new composition to persist
+            # for incarnation_confirm_ticks reliable readings
+            # before earning a press.  A pure arrival never
+            # presses; it only re-anchors progress.
             if len(hostiles) <= prev_total and hostiles:
+                if self._pending_incarnation_signature == signature:
+                    self._pending_incarnation_count += 1
+                else:
+                    self._pending_incarnation_signature = signature
+                    self._pending_incarnation_count = 1
+                if (
+                    self._pending_incarnation_count
+                    >= self.config.incarnation_confirm_ticks
+                ):
+                    self._press_for_new_incarnation = True
+                    self._pending_incarnation_signature = None
+                    self._pending_incarnation_count = 0
+            else:
+                self._pending_incarnation_signature = None
+                self._pending_incarnation_count = 0
+        elif (
+            self._pending_incarnation_signature is not None
+            and signature == self._pending_incarnation_signature
+            and hostiles
+        ):
+            self._pending_incarnation_count += 1
+            if (
+                self._pending_incarnation_count
+                >= self.config.incarnation_confirm_ticks
+            ):
                 self._press_for_new_incarnation = True
+                self._pending_incarnation_signature = None
+                self._pending_incarnation_count = 0
+        prev_total = (
+            sum(c for _, c in self._prev_battle_signature)
+            if self._prev_battle_signature is not None else len(hostiles)
+        )
         self._prev_battle_signature = signature
         self._prev_present_ids = set(present)
         player_damaged = (
@@ -562,12 +630,25 @@ class CombatManager:
         self._prev_player_hp_percent = player.hp_percentage
 
         self._ingest(player, present, now)
-        self._resolve_absent(present, now)
+        self._resolve_absent(present, now, prev_total=prev_total)
+        self._force_resolve_absent = False
         self._handle_unreachable(player, present, now, player_damaged)
         if evaluate_evidence:
             self._evaluate_unreachable_evidence(
                 player, now, can_move, position_reliable
             )
+        if self._pending_hp_jump and self._pending_hp_jump_at is not None and now > self._pending_hp_jump_at:
+            # Confirm only if the jump persisted a further
+            # reliable reading without HP progress (progress
+            # proves the toggle is already hitting something).
+            if (
+                self._last_any_hp_progress_at is not None
+                and self._last_any_hp_progress_at >= now - 0.001
+            ):
+                self._pending_hp_jump = False
+            elif not composition_changed:
+                self._press_for_new_incarnation = True
+                self._pending_hp_jump = False
         self._pick_active(player, now, position_reliable)
         if self._press_for_new_incarnation:
             self._press_for_new_incarnation = False
@@ -629,9 +710,13 @@ class CombatManager:
                     record.unreachable_until = None
                     record.damaging_while_unreachable = False
                 if self._active_target_id == hostile.id:
-                    self._press_for_new_incarnation = True
+                    # Same hysteresis as composition changes: a
+                    # one-tick HP jump can be identity churn.
+                    self._pending_hp_jump = True
+                    self._pending_hp_jump_at = now
             record.entity = hostile
             record.last_seen_at = now
+            record.absent_streak = 0
             if hostile.hp_percentage < record.best_hp_percent - 0.1:
                 record.best_hp_percent = hostile.hp_percentage
                 record.last_hp_progress_at = now
@@ -657,14 +742,28 @@ class CombatManager:
                 # lost, not dead; it must not block the route forever.
                 self._resolve(record, TargetState.LOST, now, keep=True)
 
-    def _resolve_absent(self, present: Dict[str, Entity], now: float) -> None:
+    def _resolve_absent(self, present: Dict[str, Entity], now: float, prev_total: Optional[int] = None) -> None:
         for target_id, record in list(self._records.items()):
             if target_id in present:
                 continue
             if record.state is TargetState.CONFIRMED_DEAD_OR_GONE:
                 continue
-            # Reliable reading without it: confirmed dead or gone.
-            # (Unreliable readings never reach here.)
+            # One reliable reading without it can be OCR flicker
+            # (entity returns next tick under the same id);
+            # resolving instantly churned identity and F1.
+            # Require absent_confirm_ticks consecutive absences.
+            record.absent_streak += 1
+            known = prev_total if prev_total is not None else len(present)
+            # A genuine shrink (fewer hostiles than known) is a
+            # death: resolve now so the queue advances.  Same/
+            # larger total with one id missing is identity churn
+            # (swap/flicker): require confirmation.
+            if (
+                not self._force_resolve_absent
+                and len(present) >= known
+                and record.absent_streak < self.config.absent_confirm_ticks
+            ):
+                continue
             self._resolve(record, TargetState.CONFIRMED_DEAD_OR_GONE, now)
 
     def _resolve(

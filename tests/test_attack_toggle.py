@@ -122,7 +122,15 @@ class TestAttackPressReason(unittest.TestCase):
             timestamp=1008.0,
         )
         self.assertEqual(mgr.active_target.id, first)
-        self.assertEqual(mgr.attack_press_reason(1008.0), "new_target")
+        # Hysteresis: one shrink reading can be OCR flicker;
+        # the press comes once the composition persists.
+        self.assertIsNone(mgr.attack_press_reason(1008.0))
+        mgr.update(
+            PLAYER,
+            [rotworm(94.1, "" if first == "monster:rotworm" else "#2")],
+            timestamp=1009.4,
+        )
+        self.assertEqual(mgr.attack_press_reason(1009.4), "new_target")
 
     def test_arrival_counts_as_progress_no_press(self):
         # A pure arrival must not toggle a working attack off:
@@ -180,8 +188,9 @@ class TestAttackPressReason(unittest.TestCase):
         self.mgr.record_attack(1000.0, target_id="monster:rotworm")
         self.update(1002.0, [])
         self.update(1004.0, [rotworm(100.0)])
+        self.update(1005.4, [rotworm(100.0)])  # incarnation confirm
         self.assertEqual(
-            self.mgr.attack_press_reason(1004.0), "new_target")
+            self.mgr.attack_press_reason(1005.4), "new_target")
 
     def test_reset_engagement_presses_again(self):
         self.update(1000.0, [rotworm(100.0)])
