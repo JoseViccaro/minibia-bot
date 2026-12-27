@@ -171,6 +171,10 @@ document.addEventListener("DOMContentLoaded", () => {
       targetHp.textContent = targetHpKnown ? `${t.combat.target_hp_percent.toFixed(0)}%` : "unknown";
     }
 
+    if (t.profile && typeof renderProfileSummary === "function") {
+      renderProfileSummary(t.profile);
+    }
+
     // Route
     if (t.route) {
       activeRouteName.textContent = t.route.name || "None";
@@ -364,8 +368,144 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  // Character Profiles
+  const badgeProfile = document.getElementById("badge-profile");
+  const profileSelect = document.getElementById("profile-select");
+  const profileSummary = document.getElementById("profile-summary");
+  const btnSelectProfile = document.getElementById("btn-select-profile");
+  const btnConfirmProfile = document.getElementById("btn-confirm-profile");
+  const btnClearProfile = document.getElementById("btn-clear-profile");
+  const btnEditProfile = document.getElementById("btn-edit-profile");
+  const profileEditor = document.getElementById("profile-editor");
+  const btnSaveProfile = document.getElementById("btn-save-profile");
+  let profilesById = {};
+  let activeProfileId = null;
+
+  function renderProfileSummary(data) {
+    const active = data.active;
+    activeProfileId = active ? active.id : null;
+    btnConfirmProfile.disabled = !data.pending_confirmation;
+    if (!active) {
+      badgeProfile.textContent = ".env";
+      profileSummary.textContent = "No profile active (.env config).";
+      return;
+    }
+    badgeProfile.textContent = data.pending_confirmation
+      ? `${active.name} (confirm?)` : active.name;
+    profileSelect.value = active.id;
+    profileSummary.textContent =
+      `${active.name}${active.level ? ` lvl ${active.level}` : ""} ` +
+      `${active.vocation || ""} · ${active.layout} · ` +
+      `heal ${active.heal_hotkey}@${active.heal_hp_threshold_percent}% · ` +
+      `attack ${active.attack_hotkey}` +
+      (active.mana_burn_enabled ? ` · burn ${active.mana_burn_hotkey}` : "") +
+      ` · initial ${active.initial_mode}` +
+      (data.pending_confirmation
+        ? " · PAUSED in OBSERVE_ONLY — confirm the character to enable it"
+        : " · confirmed") +
+      (data.route_warning ? ` · ⚠ ${data.route_warning}` : "");
+  }
+
+  async function refreshProfiles() {
+    try {
+      const data = await apiCall("/api/profiles");
+      profilesById = {};
+      profileSelect.innerHTML = '<option value="">-- Select Character --</option>';
+      (data.profiles || []).forEach((p) => {
+        profilesById[p.id] = p;
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = `${p.name}${p.level ? ` (lvl ${p.level})` : ""}`;
+        profileSelect.appendChild(opt);
+      });
+      renderProfileSummary(data);
+    } catch (e) {
+      logMsg("Failed to load profiles", true);
+    }
+  }
+
+  btnSelectProfile.addEventListener("click", async () => {
+    if (!profileSelect.value) { logMsg("Select a character first.", true); return; }
+    try {
+      const res = await apiCall(`/api/profiles/${profileSelect.value}/select`, "POST");
+      renderProfileSummary(res);
+      logMsg(res.message);
+    } catch (e) {}
+  });
+
+  btnConfirmProfile.addEventListener("click", async () => {
+    try {
+      const res = await apiCall("/api/profiles/confirm", "POST");
+      renderProfileSummary(res);
+      modeSelect.value = res.requested_mode || modeSelect.value;
+      logMsg(`${res.message} Press START/RESUME when ready.`);
+    } catch (e) {}
+  });
+
+  btnClearProfile.addEventListener("click", async () => {
+    try {
+      const res = await apiCall("/api/profiles/clear", "POST");
+      renderProfileSummary(res);
+      logMsg(res.message);
+    } catch (e) {}
+  });
+
+  const pf = (id) => document.getElementById(id);
+  btnEditProfile.addEventListener("click", () => {
+    const p = profilesById[profileSelect.value || activeProfileId];
+    if (!p) { logMsg("Select a character to edit.", true); return; }
+    pf("pf-name").value = p.name; pf("pf-vocation").value = p.vocation || "";
+    pf("pf-level").value = p.level || ""; pf("pf-layout").value = p.layout;
+    pf("pf-initial-mode").value = p.initial_mode;
+    pf("pf-allowed-modes").value = (p.allowed_modes || []).join(",");
+    pf("pf-attack").value = p.attack_hotkey; pf("pf-heal").value = p.heal_hotkey;
+    pf("pf-heal-threshold").value = p.heal_hp_threshold_percent;
+    pf("pf-emergency").value = p.emergency_hp_threshold_percent;
+    pf("pf-burn").value = p.mana_burn_hotkey || "";
+    pf("pf-burn-enabled").checked = !!p.mana_burn_enabled;
+    pf("pf-burn-threshold").value = p.mana_burn_threshold_percent;
+    pf("pf-route").value = p.route_name || "";
+    pf("pf-creatures").value = (p.known_creatures || []).join(",");
+    pf("pf-heal-rules").value = JSON.stringify(p.heal_rules || [], null, 1);
+    pf("pf-targeting-rules").value = JSON.stringify(p.targeting_rules || [], null, 1);
+    pf("pf-cave-script").value = JSON.stringify(p.cave_script || {}, null, 1);
+    profileEditor.hidden = !profileEditor.hidden;
+  });
+
+  btnSaveProfile.addEventListener("click", async () => {
+    const id = profileSelect.value || activeProfileId;
+    if (!id) return;
+    try {
+      const body = {
+        ...profilesById[id],
+        name: pf("pf-name").value, vocation: pf("pf-vocation").value,
+        level: pf("pf-level").value ? Number(pf("pf-level").value) : null,
+        layout: pf("pf-layout").value,
+        initial_mode: pf("pf-initial-mode").value,
+        allowed_modes: pf("pf-allowed-modes").value.split(",").map((s) => s.trim()).filter(Boolean),
+        attack_hotkey: pf("pf-attack").value, heal_hotkey: pf("pf-heal").value,
+        heal_hp_threshold_percent: Number(pf("pf-heal-threshold").value),
+        emergency_hp_threshold_percent: Number(pf("pf-emergency").value),
+        mana_burn_hotkey: pf("pf-burn").value,
+        mana_burn_enabled: pf("pf-burn-enabled").checked,
+        mana_burn_threshold_percent: Number(pf("pf-burn-threshold").value),
+        route_name: pf("pf-route").value || null,
+        known_creatures: pf("pf-creatures").value.split(",").map((s) => s.trim()).filter(Boolean),
+        heal_rules: JSON.parse(pf("pf-heal-rules").value || "[]"),
+        targeting_rules: JSON.parse(pf("pf-targeting-rules").value || "[]"),
+        cave_script: JSON.parse(pf("pf-cave-script").value || "{}"),
+      };
+      const res = await apiCall(`/api/profiles/${id}`, "PUT", body);
+      logMsg(`Profile ${res.profile.name} saved.` +
+        (res.pending_confirmation ? " Re-confirm to re-enable actuation." : ""));
+      profileEditor.hidden = true;
+      refreshProfiles();
+    } catch (e) { logMsg(`Save failed: ${e.message}`, true); }
+  });
+
   // Start connections and polling
   fetchInitialStatus();
+  refreshProfiles();
   refreshRoutes();
   connectTelemetryWs();
   connectStreamWs();

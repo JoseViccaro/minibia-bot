@@ -17,6 +17,8 @@ from decision.states import BotState
 from mapping.route_models import Route
 from mapping.route_recorder import RecorderState, RouteRecorder
 from perception.base import PerceptionTick, capture_tick_from
+from profiles.models import CharacterProfile, ProfileError
+from profiles.store import ProfileStore
 from storage.route_storage import RouteStorageManager
 
 try:
@@ -52,10 +54,21 @@ class AgentCoordinator:
         agent: Optional[MiniBiaAgent] = None,
         config: Optional[BotConfig] = None,
         storage_manager: Optional[RouteStorageManager] = None,
+        profile_store: Optional[ProfileStore] = None,
     ) -> None:
         self.config = config or get_config()
+        # .env-derived base: profiles overlay this, clearing a
+        # profile restores it exactly (backwards compatibility).
+        self._base_config = self.config
         self.agent = agent or MiniBiaAgent(config=self.config)
         self.storage_manager = storage_manager or RouteStorageManager(self.config.database_path)
+        # Lazy: constructing a coordinator must not touch disk (tests,
+        # headless runs). The store seeds Impulso/Tritenks on first
+        # profile access from the dashboard/API.
+        self._profile_store = profile_store
+        self._active_profile: Optional[CharacterProfile] = None
+        self._profile_confirmed = False
+        self._profile_route_warning: Optional[str] = None
 
         self._state_lock = threading.RLock()
         self._status = CoordinatorStatus.IDLE
@@ -81,6 +94,11 @@ class AgentCoordinator:
         self._perception_degraded_since: Dict[str, float] = {}
         self._fps: float = 0.0
         self._last_tick_time: float = 0.0
+
+        if self.config.active_profile:
+            # ACTIVE_PROFILE in .env: select it, but still require
+            # explicit dashboard confirmation before any actuation.
+            self.select_profile(self.config.active_profile)
 
     @property
     def status(self) -> CoordinatorStatus:
@@ -123,6 +141,147 @@ class AgentCoordinator:
         reason = getattr(self.agent, "control_degraded_reason", None)
         return reason if isinstance(reason, str) else None
 
+    # -- Character profiles -------------------------------------------
+    def _ensure_profile_store(self) -> ProfileStore:
+        if self._profile_store is None:
+            self._profile_store = ProfileStore(self.config.profiles_path)
+        return self._profile_store
+
+    @property
+    def active_profile(self) -> Optional[CharacterProfile]:
+        return self._active_profile
+
+    @property
+    def profile_pending_confirmation(self) -> bool:
+        return self._active_profile is not None and not self._profile_confirmed
+
+    def profile_summary(self) -> Dict[str, Any]:
+        """Visible active-profile state for status/telemetry/dashboard."""
+        if self._active_profile is None:
+            return {
+                "active": None, "pending_confirmation": False,
+                "confirmed": False, "source": "env",
+                "route_warning": None,
+            }
+        return {
+            "active": self._active_profile.summary(),
+            "pending_confirmation": self.profile_pending_confirmation,
+            "confirmed": self._profile_confirmed,
+            "source": "profile",
+            "route_warning": self._profile_route_warning,
+        }
+
+    def list_profiles(self) -> Dict[str, Any]:
+        store = self._ensure_profile_store()
+        return {
+            "profiles": [p.to_dict() for p in store.list_profiles()],
+            **self.profile_summary(),
+            "active_profile_id": (
+                self._active_profile.id if self._active_profile else None),
+        }
+
+    def save_profile(self, data: Dict[str, Any]) -> CharacterProfile:
+        """Validate + persist a profile; re-apply safely if active."""
+        profile = CharacterProfile.from_dict(data)
+        store = self._ensure_profile_store()
+        store.upsert(profile)
+        if self._active_profile and self._active_profile.id == profile.id:
+            # Editing the active character is a switch: pause and
+            # require confirmation again before actuation resumes.
+            self.select_profile(profile.id)
+        return profile
+
+    def delete_profile(self, profile_id: str) -> bool:
+        return self._ensure_profile_store().delete(profile_id)
+
+    def select_profile(self, profile_id: str) -> Dict[str, Any]:
+        """Apply a profile safely: pause + OBSERVE_ONLY, unconfirmed.
+
+        Hotkeys/thresholds/layout/creatures/route change immediately
+        so the dashboard shows exactly what will run, but no
+        actuation is possible until confirm_profile() is called.
+        """
+        store = self._ensure_profile_store()
+        profile = store.get(profile_id)
+        if profile is None:
+            raise ProfileError(f"unknown profile {profile_id!r}")
+        with self._state_lock:
+            if self._status == CoordinatorStatus.RUNNING:
+                self.pause()
+            self._active_profile = profile
+            self._profile_confirmed = False
+            self.config = profile.apply_to_config(self._base_config)
+            if hasattr(self.agent, "apply_profile_config"):
+                self.agent.apply_profile_config(self.config)
+            else:  # foreign/test agents: config + observe only
+                self.agent.config = self.config
+                if hasattr(self.agent, "set_mode"):
+                    self.agent.set_mode(BotMode.OBSERVE_ONLY)
+            self.agent.actuation_paused = True
+            # Associated route: load it, or unload any previous
+            # character's route so it can never run under this one.
+            self._profile_route_warning = None
+            if profile.route_name:
+                if not self.load_route_by_name(profile.route_name):
+                    self.load_route(None)
+                    self._profile_route_warning = (
+                        f"route {profile.route_name!r} not found in "
+                        "storage; no route loaded")
+            else:
+                self.load_route(None)
+            store.set_active(profile.id)
+            logger.info(
+                "Profile selected (pending confirmation): %s layout=%s "
+                "heal=%s@%.0f%% initial_mode=%s",
+                profile.name, profile.layout, profile.heal_hotkey,
+                profile.heal_hp_threshold_percent,
+                profile.initial_mode.value)
+            return self.profile_summary()
+
+    def confirm_profile(self) -> Dict[str, Any]:
+        """Explicit operator confirmation: enable the initial mode.
+
+        If the bot is running (observing), actuation unpauses now;
+        if paused/idle it stays paused until START/RESUME, so
+        confirming never surprises the operator with movement.
+        """
+        if self._active_profile is None:
+            raise ProfileError("no profile selected to confirm")
+        with self._state_lock:
+            self._profile_confirmed = True
+            mode = self._active_profile.initial_mode
+            if hasattr(self.agent, "set_mode"):
+                self.agent.set_mode(mode)
+            self.config = replace(self.config, bot_mode=mode)
+            if self._status == CoordinatorStatus.RUNNING:
+                self.agent.actuation_paused = False
+            logger.info(
+                "Profile confirmed: %s mode=%s",
+                self._active_profile.name, mode.value)
+            return self.profile_summary()
+
+    def clear_profile(self) -> Dict[str, Any]:
+        """Back to plain .env configuration (pause + OBSERVE_ONLY)."""
+        with self._state_lock:
+            if self._status == CoordinatorStatus.RUNNING:
+                self.pause()
+            self._active_profile = None
+            self._profile_confirmed = False
+            self._profile_route_warning = None
+            self.config = replace(
+                self._base_config, bot_mode=BotMode.OBSERVE_ONLY)
+            if hasattr(self.agent, "apply_profile_config"):
+                self.agent.apply_profile_config(self.config)
+            else:
+                self.agent.config = self.config
+                if hasattr(self.agent, "set_mode"):
+                    self.agent.set_mode(BotMode.OBSERVE_ONLY)
+            self.agent.actuation_paused = True
+            self.load_route(None)
+            self._ensure_profile_store().set_active(None)
+            logger.info("Profile cleared; .env config restored, OBSERVE_ONLY")
+            return self.profile_summary()
+
     def add_telemetry_listener(self, listener: Callable[[Dict[str, Any]], None]) -> None:
         """Register a subscriber callback for telemetry packets."""
         with self._state_lock:
@@ -157,6 +316,8 @@ class AgentCoordinator:
 
             self._stop_event.clear()
             self._pause_event.set()
+            if not self.profile_pending_confirmation:
+                self.agent.actuation_paused = False
             if hasattr(self.agent, "state_machine"):
                 if self.agent.state_machine.current_state == BotState.EMERGENCY_STOP:
                     self.agent.state_machine.reset_to_idle(reason="Starting coordinator from UI")
@@ -234,7 +395,23 @@ class AgentCoordinator:
             return self.stop()
 
     def set_mode(self, mode: BotMode) -> None:
-        """Enqueue runtime bot mode transition."""
+        """Enqueue runtime bot mode transition.
+
+        With a character profile active, modes outside the profile's
+        allowed ceiling are rejected, and nothing but OBSERVE_ONLY
+        is allowed before explicit profile confirmation.
+        """
+        if self._active_profile is not None:
+            if self.profile_pending_confirmation and mode != BotMode.OBSERVE_ONLY:
+                raise ProfileError(
+                    f"profile {self._active_profile.name!r} is pending "
+                    "confirmation; confirm it in the dashboard before "
+                    f"switching to {mode.value}")
+            if mode not in self._active_profile.allowed_modes:
+                raise ProfileError(
+                    f"mode {mode.value} is not allowed for profile "
+                    f"{self._active_profile.name!r}; allowed: "
+                    f"{[m.value for m in self._active_profile.allowed_modes]}")
         self._command_queue.put(("set_mode", mode))
 
     def load_route(self, route: Optional[Route]) -> None:
@@ -547,6 +724,7 @@ class AgentCoordinator:
             "mode": mode_val,
             "requested_mode": self.requested_mode.value,
             "control_degraded_reason": self.control_degraded_reason,
+            "profile": self.profile_summary(),
             "permissions": self.effective_mode.permissions.to_dict(),
             "fsm_state": fsm_state,
             "player": player_data,

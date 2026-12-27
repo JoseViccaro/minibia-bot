@@ -34,6 +34,10 @@
         <span class="badge-label">FPS:</span>
         <span id="badge-fps" class="badge-value">0.0</span>
       </div>
+      <div class="badge-item">
+        <span class="badge-label">PROFILE:</span>
+        <span id="badge-profile" class="badge-value">.env</span>
+      </div>
     </div>
 
     <div class="emergency-container">
@@ -89,6 +93,64 @@
             <option value="AUTONOMOUS">AUTONOMOUS</option>
           </select>
           <button id="btn-set-mode" class="btn btn-secondary">Apply Mode</button>
+        </div>
+      </section>
+
+      <!-- Character Profiles -->
+      <section class="panel profile-panel">
+        <div class="panel-header">
+          <h2>CHARACTER PROFILE</h2>
+        </div>
+        <div class="route-content">
+          <div class="route-selector-row">
+            <select id="profile-select" class="hud-select">
+              <option value="">-- Select Character --</option>
+            </select>
+            <button id="btn-select-profile" class="btn btn-secondary">Apply</button>
+          </div>
+          <div id="profile-summary" class="route-active-details">
+            No profile active (.env config).
+          </div>
+          <div class="route-selector-row">
+            <button id="btn-confirm-profile" class="btn btn-success" disabled>✓ Confirm character</button>
+            <button id="btn-clear-profile" class="btn btn-secondary">Use .env</button>
+            <button id="btn-edit-profile" class="btn btn-secondary">Edit</button>
+          </div>
+          <div id="profile-editor" hidden>
+            <label>Name <input id="pf-name" class="hud-input"></label>
+            <label>Vocation <input id="pf-vocation" class="hud-input"></label>
+            <label>Level <input id="pf-level" class="hud-input" type="number" min="1"></label>
+            <label>Layout
+              <select id="pf-layout" class="hud-select">
+                <option value="web_desktop_fullscreen">web_desktop_fullscreen</option>
+                <option value="web_desktop_safari">web_desktop_safari</option>
+                <option value="web_desktop">web_desktop</option>
+                <option value="web_vertical">web_vertical</option>
+                <option value="default">default</option>
+              </select>
+            </label>
+            <label>Initial mode
+              <select id="pf-initial-mode" class="hud-select">
+                <option>OBSERVE_ONLY</option><option>MANUAL_ASSIST</option>
+                <option>TARGETING_ONLY</option><option>CAVEBOT</option>
+                <option>AUTONOMOUS</option>
+              </select>
+            </label>
+            <label>Allowed modes (comma) <input id="pf-allowed-modes" class="hud-input"></label>
+            <label>Attack key <input id="pf-attack" class="hud-input"></label>
+            <label>Heal key <input id="pf-heal" class="hud-input"></label>
+            <label>Heal at HP % <input id="pf-heal-threshold" class="hud-input" type="number" min="0" max="100"></label>
+            <label>Emergency HP % <input id="pf-emergency" class="hud-input" type="number" min="0" max="100"></label>
+            <label>Mana burn key <input id="pf-burn" class="hud-input" placeholder="F6"></label>
+            <label><input id="pf-burn-enabled" type="checkbox"> Mana burn enabled</label>
+            <label>Burn at mana % <input id="pf-burn-threshold" class="hud-input" type="number" min="0" max="100"></label>
+            <label>Route name <input id="pf-route" class="hud-input" placeholder="(none)"></label>
+            <label>Known creatures (comma) <input id="pf-creatures" class="hud-input"></label>
+            <label>Heal rules JSON <textarea id="pf-heal-rules" class="hud-input" rows="4"></textarea></label>
+            <label>Targeting rules JSON <textarea id="pf-targeting-rules" class="hud-input" rows="4"></textarea></label>
+            <label>Cave script JSON <textarea id="pf-cave-script" class="hud-input" rows="4"></textarea></label>
+            <button id="btn-save-profile" class="btn btn-success">Save profile</button>
+          </div>
         </div>
       </section>
 
