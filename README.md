@@ -125,6 +125,31 @@ Configuration is read from `.env`; see [`.env.example`](.env.example) for
 all variables. Invalid values fail at startup with an error naming the
 variable and the expected range.
 
+### Character profiles
+
+Like commercial cavebots, configuration is per character. The
+dashboard's **CHARACTER PROFILE** panel lists profiles stored in
+`data/profiles.json` (`PROFILES_PATH`), seeded on first use with
+Impulso (fullscreen, heal-only `MANUAL_ASSIST`, F3 at 75% HP) and
+Tritenks (Safari layout, `CAVEBOT`, F1/F3/F6, dwarfs/rotworms).
+Each profile carries layout, allowed/initial mode, attack/heal/
+mana-burn hotkeys, HP/mana thresholds, known creatures, associated
+route, plus validated heal rules, per-creature targeting rules and
+cave-script actions (walk/stand/rope/shovel/ladder/wait/
+check_supplies/label/goto; execution engines for rules/scripts are
+the next redesign phases).
+
+Selecting a profile is safe by construction: the bot pauses, forces
+`OBSERVE_ONLY` and shows the profile summary; the profile's initial
+mode only activates after pressing **Confirm character**, and modes
+outside the profile's allowed ceiling are rejected (Impulso can
+never enter `CAVEBOT` until its profile is edited to allow it).
+Editing the active profile requires re-confirmation. **Use .env**
+clears the profile and restores the plain `.env` configuration,
+which remains fully supported when no profile is selected.
+`ACTIVE_PROFILE=impulso` in `.env` preselects a profile at startup,
+still pending dashboard confirmation.
+
 ---
 
 ## Operating modes

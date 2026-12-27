@@ -208,6 +208,12 @@ class BotConfig:
 
     database_path: str = "data/minibia.db"
     routes_directory: str = "data/routes"
+    # Character profiles (commercial redesign phase 1). Without an
+    # active profile the .env values above are used exactly as before;
+    # selecting a profile overlays its character settings and forces
+    # OBSERVE_ONLY until confirmed in the dashboard.
+    profiles_path: str = "data/profiles.json"
+    active_profile: Optional[str] = None
 
     combat_attack_cooldown_ms: int = 1000
     # Attack hotkey toggles targeting: press once per target,
@@ -786,6 +792,8 @@ class BotConfig:
             danger_decay_rate=_env_float("DANGER_DECAY_RATE", "0.995"),
             database_path=os.getenv("DATABASE_PATH", "data/minibia.db"),
             routes_directory=os.getenv("ROUTES_DIRECTORY", "data/routes"),
+            profiles_path=os.getenv("PROFILES_PATH", "data/profiles.json"),
+            active_profile=os.getenv("ACTIVE_PROFILE") or None,
             combat_attack_cooldown_ms=_env_int("COMBAT_ATTACK_COOLDOWN_MS", "1000"),
             attack_retry_no_progress_seconds=_env_float(
                 "ATTACK_RETRY_NO_PROGRESS_SECONDS", "12.0"),

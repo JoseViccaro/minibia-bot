@@ -66,6 +66,7 @@ packages = [
     "mapping",
     "navigation",
     "perception",
+    "profiles",
     "storage",
     "ui",
 ]

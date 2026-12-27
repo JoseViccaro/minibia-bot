@@ -248,6 +248,60 @@ class MiniBiaAgent:
         self.route_controller.load_route(route)
         logger.info(f"Loaded route: {route.name if route else 'None'}")
 
+    def apply_profile_config(self, config: BotConfig) -> None:
+        """Swap character-specific config at runtime (profile switch).
+
+        Stops actions, forces OBSERVE_ONLY and rebuilds the pieces
+        that captured config at construction: vitals policy, alert
+        engine (own character name), combat config and, for live
+        perception, the ROI segmenter + battle/chat detectors so a
+        layout change (fullscreen vs Safari) takes effect without a
+        restart. The coordinator owns pause/confirmation; this method
+        only guarantees no actuation survives the switch.
+        """
+        try:
+            self.control.stop_actions()
+        except Exception:
+            logger.exception("stop_actions failed during profile switch")
+        self.actuation_paused = True
+        self.config = replace(config, bot_mode=BotMode.OBSERVE_ONLY)
+        self.vitals_policy = VitalsPolicy(self.config.vitals_config)
+        self.alert_engine = AlertEngine(self.config.alert_config)
+        self.combat_manager = CombatManager(self.config.combat_config)
+        perception = self.perception
+        if hasattr(perception, "segmenter"):
+            try:
+                from perception.roi_segmenter import ROISegmenter
+
+                perception.segmenter = ROISegmenter(
+                    custom_rois=self.config.roi_definitions,
+                    bounds=perception.capture.bounds,
+                )
+                perception.battle_detector = (
+                    self.config.make_battle_detector())
+                perception.chat_detector = self.config.make_chat_detector()
+            except Exception:
+                logger.exception(
+                    "rebuilding perception for profile layout failed; "
+                    "staying OBSERVE_ONLY")
+        if hasattr(perception, "mode"):
+            perception.mode = BotMode.OBSERVE_ONLY
+        self.set_mode(BotMode.OBSERVE_ONLY)
+        # set_mode rewrote bot_mode from its argument; keep the
+        # profile config (hotkeys/thresholds/layout) intact.
+        self.config = replace(config, bot_mode=BotMode.OBSERVE_ONLY)
+        logger.info(
+            "Profile config applied: layout=%s heal=%s@%.0f%% "
+            "attack=%s mana_burn=%s character=%s",
+            self.config.perception_layout,
+            self.config.heal_spell_or_item,
+            self.config.heal_hp_threshold_percent,
+            self.config.attack_hotkey,
+            self.config.mana_burn_spell if self.config.mana_burn_enabled
+            else "off",
+            self.config.player_character_name,
+        )
+
     # -- Alerts / vitals telemetry ------------------------------------
     def alert_telemetry(self) -> Dict[str, Any]:
         data = self.alert_engine.telemetry()

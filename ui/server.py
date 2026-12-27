@@ -22,6 +22,7 @@ from app.logger import get_logger
 from core.models import BotMode, Position
 from mapping.route_models import Route, Waypoint, WaypointAction
 from mapping.route_recorder import RouteRecorder
+from profiles.models import ProfileError
 from storage.route_storage import RouteStorageManager
 from ui.coordinator import AgentCoordinator, CoordinatorStatus
 
@@ -288,7 +289,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-Dashboard-Token"],
 )
 
@@ -403,6 +404,7 @@ async def get_status() -> Dict[str, Any]:
         "mode": coord.effective_mode.value,
         "requested_mode": coord.requested_mode.value,
         "control_degraded_reason": coord.control_degraded_reason,
+        "profile": coord.profile_summary(),
         "loaded_route": coord.current_route_name,
         "telemetry": coord.latest_telemetry,
         "fps": round(coord._fps, 1),
@@ -470,7 +472,11 @@ async def control_mode(req: ModeSwitchRequest) -> Dict[str, Any]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid bot mode: '{req.mode}'. Valid modes: {[m.value for m in BotMode]}",
         )
-    coord.set_mode(mode_enum)
+    try:
+        coord.set_mode(mode_enum)
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     # Applied on the next coordinator tick; report requested vs the
     # currently effective mode so degradation is never hidden.
     return {
@@ -479,6 +485,105 @@ async def control_mode(req: ModeSwitchRequest) -> Dict[str, Any]:
         "requested_mode": mode_enum.value,
         "control_degraded_reason": coord.control_degraded_reason,
         "message": f"Mode switch to {mode_enum.value} queued",
+    }
+
+
+# REST Endpoints: Character Profiles
+# Selecting a profile pauses the bot and forces OBSERVE_ONLY; the
+# profile's initial mode only activates on explicit confirmation.
+@app.get("/api/profiles")
+async def list_profiles() -> Dict[str, Any]:
+    try:
+        return get_coordinator().list_profiles()
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@app.post("/api/profiles")
+async def create_profile(payload: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        profile = get_coordinator().save_profile(payload)
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return {"profile": profile.to_dict(),
+            **get_coordinator().profile_summary()}
+
+
+@app.put("/api/profiles/{profile_id}")
+async def update_profile(
+        profile_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    payload = {**payload, "id": profile_id}
+    try:
+        profile = get_coordinator().save_profile(payload)
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return {"profile": profile.to_dict(),
+            **get_coordinator().profile_summary()}
+
+
+@app.delete("/api/profiles/{profile_id}")
+async def delete_profile(profile_id: str) -> Dict[str, Any]:
+    try:
+        deleted = get_coordinator().delete_profile(profile_id)
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Profile '{profile_id}' not found.")
+    return {"deleted": profile_id,
+            **get_coordinator().profile_summary()}
+
+
+@app.post("/api/profiles/{profile_id}/select")
+async def select_profile(profile_id: str) -> Dict[str, Any]:
+    coord = get_coordinator()
+    try:
+        summary = coord.select_profile(profile_id)
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return {
+        "status": coord.status.value,
+        "mode": coord.effective_mode.value,
+        **summary,
+        "message": (
+            "Profile applied safely: bot paused in OBSERVE_ONLY. "
+            "Confirm the character in the dashboard to enable its "
+            "initial mode."),
+    }
+
+
+@app.post("/api/profiles/confirm")
+async def confirm_profile() -> Dict[str, Any]:
+    coord = get_coordinator()
+    try:
+        summary = coord.confirm_profile()
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return {
+        "status": coord.status.value,
+        "mode": coord.effective_mode.value,
+        "requested_mode": coord.requested_mode.value,
+        **summary,
+        "message": "Profile confirmed; initial mode enabled.",
+    }
+
+
+@app.post("/api/profiles/clear")
+async def clear_profile() -> Dict[str, Any]:
+    coord = get_coordinator()
+    summary = coord.clear_profile()
+    return {
+        "status": coord.status.value,
+        "mode": coord.effective_mode.value,
+        **summary,
+        "message": "Profile cleared; .env config restored in OBSERVE_ONLY.",
     }
 
 
