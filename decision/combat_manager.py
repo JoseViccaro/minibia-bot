@@ -115,6 +115,9 @@ class CombatConfig:
     # window (live 2026-12-26 ~20s beside a full-HP rotworm,
     # active=None). Retry it after this long instead.
     unreachable_sole_hostile_retry_seconds: float = 3.0
+    # Phase-2 profile targeting rules (profiles.models.TargetingRule).
+    # Empty = legacy first-seen queue exactly.
+    targeting_rules: Tuple[Any, ...] = ()
 
     def __post_init__(self) -> None:
         if self.attack_cooldown_ms < 0:
@@ -224,6 +227,8 @@ class CombatManager:
         # combat progress and must not let the retry toggle a
         # working attack off.
         self._last_any_hp_progress_at: Optional[float] = None
+        self._last_player_damage_at: Optional[float] = None
+        self._spell_cast_for: Optional[str] = None
 
     # -- basic accessors (pre-existing API) ---------------------------
     @property
@@ -254,6 +259,38 @@ class CombatManager:
             return None
         return self._records.get(self._active_target_id)
 
+
+    # -- targeting rules (phase 2) ------------------------------------
+    def rule_for(self, name: str) -> Optional[Any]:
+        lowered = (name or "").strip().lower()
+        for rule in self.config.targeting_rules:
+            if rule.creature.strip().lower() == lowered:
+                return rule
+        return None
+
+    @property
+    def active_rule(self) -> Optional[Any]:
+        record = self.active_record
+        return self.rule_for(record.entity.name) if record else None
+
+    def _rule_ignored(self, name: str) -> bool:
+        rule = self.rule_for(name)
+        return rule is not None and rule.stance == "ignore"
+
+    def spell_press_reason(self) -> Optional[str]:
+        """Rule spell hotkey to cast once per target engagement."""
+        rule = self.active_rule
+        record = self.active_record
+        if (rule is None or record is None or not rule.spell_hotkey
+                or self._status is not EngagementStatus.ATTACKING
+                or self._spell_cast_for == record.entity.id):
+            return None
+        return rule.spell_hotkey
+
+    def record_spell_cast(self) -> None:
+        record = self.active_record
+        self._spell_cast_for = record.entity.id if record else None
+
     def can_attack(self, timestamp: Optional[float] = None) -> bool:
         now = time.time() if timestamp is None else timestamp
         cooldown_sec = self.config.attack_cooldown_ms / 1000.0
@@ -272,6 +309,7 @@ class CombatManager:
         self._engaged_target_id = None
         self._last_press_at = None
         self._retry_count = 0
+        self._spell_cast_for = None
 
     def attack_press_reason(
         self, timestamp: Optional[float] = None
@@ -394,7 +432,13 @@ class CombatManager:
         is what the agent uses. Unreachable-marked hostiles are skipped.
         """
         valid = [h for h in hostiles if self._in_scope(player_pos, h)
-                 and not self._is_unreachable(h.id)]
+                 and not self._is_unreachable(h.id)
+                 and not self._rule_ignored(h.name)]
+        if self.config.targeting_rules and valid:
+            return min(valid, key=lambda h: (
+                self.rule_for(h.name).priority
+                if self.rule_for(h.name) else 1000,
+                self._distance(player_pos, h)))
         if not valid:
             return None
         strategy = self.config.target_strategy
@@ -456,6 +500,11 @@ class CombatManager:
         if not battle_reliable:
             return self._status
 
+        if self.config.targeting_rules:
+            # Ignored-by-rule creatures are not attackers: they
+            # neither queue nor block route/script progress.
+            hostiles = [h for h in hostiles
+                        if not self._rule_ignored(h.name)]
         if hostiles:
             self._empty_reliable_streak = 0
         elif self._records or self._active_target_id is not None:
@@ -508,6 +557,8 @@ class CombatManager:
             self._prev_player_hp_percent is not None
             and player.hp_percentage < self._prev_player_hp_percent
         )
+        if player_damaged:
+            self._last_player_damage_at = now
         self._prev_player_hp_percent = player.hp_percentage
 
         self._ingest(player, present, now)
@@ -539,6 +590,8 @@ class CombatManager:
         self, player: PlayerState, present: Dict[str, Entity], now: float
     ) -> None:
         for hostile in present.values():
+            if self._rule_ignored(hostile.name):
+                continue
             record = self._records.get(hostile.id)
             if record is None:
                 self._sequence += 1
@@ -727,6 +780,16 @@ class CombatManager:
         self, record: TargetRecord, reason: UnreachableReason,
         player: PlayerState, now: float,
     ) -> None:
+        rule = self.rule_for(record.entity.name)
+        if rule is not None and not rule.ignore_if_unreachable:
+            # Profile says never ignore this creature: keep it
+            # active/queued and restart evidence instead of parking.
+            record.last_hp_progress_at = now
+            record.blocked_steps = 0
+            record.approach_last_progress_at = now
+            self._event("unreachable_suppressed_by_rule", record, now,
+                        reason=reason.value)
+            return
         record.state = TargetState.UNREACHABLE
         record.unreachable_reason = reason
         record.unreachable_since = now
@@ -805,7 +868,7 @@ class CombatManager:
             )
             self._mark_unreachable(record, reason, player, now)
 
-    def _queue(self, player: PlayerState) -> List[TargetRecord]:
+    def _queue(self, player: PlayerState, now: Optional[float] = None) -> List[TargetRecord]:
         queued = [
             r for r in self._records.values()
             if r.state in (
@@ -814,6 +877,27 @@ class CombatManager:
                 TargetState.ATTACKING,
             )
         ]
+        if self.config.targeting_rules:
+            now = time.time() if now is None else now
+            def _engageable(r: TargetRecord) -> bool:
+                rule = self.rule_for(r.entity.name)
+                if rule is None or not rule.only_if_attacking:
+                    return True
+                if r.state in (TargetState.APPROACHING,
+                               TargetState.ATTACKING):
+                    return True
+                return (
+                    self._last_player_damage_at is not None
+                    and now - self._last_player_damage_at <= 10.0)
+            queued = [r for r in queued if _engageable(r)]
+            # Rule priority first (lower wins), then appearance
+            # order. Persistence still holds: _pick_active keeps a
+            # live active target instead of toggling to a newcomer.
+            queued.sort(key=lambda r: (
+                self.rule_for(r.entity.name).priority
+                if self.rule_for(r.entity.name) else 1000,
+                r.sequence))
+            return queued
         priority = self.config.target_queue_priority
         if priority is TargetQueuePriority.LOWEST_HP:
             queued.sort(key=lambda r: (
@@ -838,7 +922,7 @@ class CombatManager:
             TargetState.APPROACHING,
             TargetState.ATTACKING,
         ):
-            queue = self._queue(player)
+            queue = self._queue(player, now)
             record = queue[0] if queue else None
         if record is None:
             self._active_target_id = None
@@ -913,6 +997,14 @@ class CombatManager:
             "engaged_target_id": self._engaged_target_id,
             "queue_priority": self.config.target_queue_priority.value,
             "active_target": active.to_dict() if active else None,
+            "active_rule": (
+                {"creature": self.active_rule.creature,
+                 "priority": self.active_rule.priority,
+                 "stance": self.active_rule.stance,
+                 "spell_hotkey": self.active_rule.spell_hotkey,
+                 "loot": self.active_rule.loot}
+                if self.active_rule else None),
+            "targeting_rules": len(self.config.targeting_rules),
             "queue": queue,
             "unreachable": unreachable,
             "damaging_unreachable": [

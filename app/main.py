@@ -21,10 +21,11 @@ from decision.combat_manager import CombatConfig, CombatManager, EngagementStatu
 from decision.vitals_policy import VitalsAction, VitalsPolicy
 from decision.state_machine import StateMachine
 from decision.states import BotState
-from mapping.route_models import Route
+from mapping.route_models import Route, Waypoint
 from mapping.world_model import WorldModel
 from navigation.pathfinder import AStarPathfinder
 from navigation.recovery import RecoveryController, StuckDetector
+from navigation.cave_script import CaveScriptExecutor, ScriptStatus
 from navigation.route_controller import RouteController, RouteStatus
 from navigation.route_follower import RouteFollower
 from perception.base import PerceptionSource, PerceptionTick, capture_tick_from
@@ -187,6 +188,8 @@ class MiniBiaAgent:
             config=self.config.route_config,
         )
         self.combat_manager = combat_manager or CombatManager(self.config.combat_config)
+        self.cave_script = CaveScriptExecutor(self.config.cave_script)
+        self._script_route_target: Optional[Position] = None
         self.alert_engine = alert_engine or AlertEngine(self.config.alert_config)
         self.vitals_policy = vitals_policy or VitalsPolicy(self.config.vitals_config)
         self.last_alerts: List[AlertEvent] = []
@@ -268,6 +271,10 @@ class MiniBiaAgent:
         self.vitals_policy = VitalsPolicy(self.config.vitals_config)
         self.alert_engine = AlertEngine(self.config.alert_config)
         self.combat_manager = CombatManager(self.config.combat_config)
+        # New character = new script, never running: explicit
+        # script start after profile confirmation is required.
+        self.cave_script.load(self.config.cave_script)
+        self._script_route_target = None
         perception = self.perception
         if hasattr(perception, "segmenter"):
             try:
@@ -325,6 +332,84 @@ class MiniBiaAgent:
         data["recommended_only"] = not self.permissions.can_attack
         data["can_move"] = self.permissions.can_move
         return data
+
+    def script_telemetry(self) -> Dict[str, Any]:
+        data = self.cave_script.telemetry()
+        data["recommended_only"] = not self.permissions.can_move
+        return data
+
+    def script_start(self) -> bool:
+        return self.cave_script.start()
+
+    def script_pause(self) -> None:
+        self.cave_script.pause()
+
+    def script_reset(self) -> None:
+        self.cave_script.reset()
+        self._script_route_target = None
+
+    def _run_script_tick(
+        self, game_state: GameState, now: float
+    ) -> bool:
+        """Advance the cave script one tick. True = script owns tick.
+
+        Only called on the reliable path with no healing due and
+        combat IDLE, so the script never walks during a fight.
+        Walk steps reuse the route controller (click navigation,
+        WASD fallback, stuck recovery) via a one-waypoint route.
+        """
+        if self.cave_script.status is not ScriptStatus.RUNNING:
+            return False
+        quality = game_state.perception_quality
+        decision = self.cave_script.tick(
+            player_position=game_state.player.position,
+            position_reliable=quality.position.is_reliable,
+            hostiles_present=bool(game_state.hostile_entities),
+            can_move=self.permissions.can_move,
+            now=now,
+            supplies=None,  # inventory by screen is unreliable
+        )
+        if decision.kind == "walk" and decision.position is not None:
+            if self._script_route_target != decision.position:
+                self._script_route_target = decision.position
+                self.route_controller.load_route(Route(
+                    route_id="cave-script",
+                    name=f"script:{self.cave_script.script.name}",
+                    waypoints=[Waypoint(position=decision.position)],
+                ))
+                logger.info(
+                    "Cave script step %s: %s -> %s",
+                    decision.action_index, decision.action_type,
+                    decision.position.as_tuple())
+            self._run_route_tick(game_state, now)
+            if self.route_controller.status is RouteStatus.FAILED:
+                self.cave_script.notify_route_failed(
+                    self.route_controller.telemetry().get(
+                        "reason") or "route failed")
+                logger.warning(
+                    "Cave script blocked: %s",
+                    self.cave_script.pause_reason)
+            return True
+        if decision.kind == "hotkey":
+            if self.control.cast_spell(decision.hotkey):
+                self.cave_script.mark_hotkey_dispatched()
+                logger.info(
+                    "Cave script %s press: %s",
+                    decision.action_type, decision.hotkey)
+            return True
+        if decision.kind in ("wait", "paused"):
+            if decision.reason not in ("combat", "waiting"):
+                logger.info(
+                    "Cave script paused: %s (step %s)",
+                    decision.reason, decision.action_index)
+            self.route_controller.note_interruption(now)
+            return True
+        if decision.kind == "completed":
+            logger.info("Cave script completed: %s",
+                        self.cave_script.script.name)
+            self._script_route_target = None
+            return False
+        return False
 
     def _update_targeting(
         self, game_state: GameState, *, evaluate_evidence: bool = True
@@ -918,18 +1003,30 @@ class MiniBiaAgent:
         if getattr(self, '_alert_paused', False) or getattr(self, 'actuation_paused', False) or not getattr(self, '_game_foreground', False) or not self.permissions.can_heal:
             return
         hp = float(getattr(vitals, "hp_percent", 100.0))
-        if hp > self.config.heal_hp_threshold_percent:
-            return
+        mana = float(getattr(vitals, "mana_percent", 100.0))
         now = time.time()
-        if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
-            return
-        spell = self.config.heal_spell_or_item or "default"
+        # Profile heal rules: same priority/cooldown selection as
+        # the tick policy. No rules = legacy threshold + 1s gate.
+        rule = self.vitals_policy.select_heal_rule(hp, mana, now)
+        if self.vitals_policy.config.heal_rules:
+            if rule is None:
+                return
+            spell = rule.hotkey
+        else:
+            if hp > self.config.heal_hp_threshold_percent:
+                return
+            if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
+                return
+            spell = self.config.heal_spell_or_item or "default"
         if self.control.heal(spell):
             self._last_fast_heal_at = now
             # Share cooldown with the policy so the same tick does
             # not heal twice when it reaches vitals evaluation.
-            self.vitals_policy._last_heal_at = now
-            logger.info("Heal press: %s (HP %.1f%%, fast)", spell, hp)
+            self.vitals_policy.record_rule_heal(
+                rule.name if rule else None, now)
+            logger.info(
+                "Heal press: %s (HP %.1f%%, fast%s)", spell, hp,
+                f", rule={rule.name}" if rule else "")
 
     def _ensure_fast_heal_thread(self) -> None:
         """Vitals-only thread (~5 Hz) so healing never waits for OCR.
@@ -1105,9 +1202,11 @@ class MiniBiaAgent:
                 ):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
-                        "Heal press: %s (HP %.1f%%, battle degraded)",
+                        "Heal press: %s (HP %.1f%%, battle degraded%s)",
                         vitals.spell_or_item,
                         game_state.player.hp_percentage,
+                        f", rule={vitals.rule_name}"
+                        if vitals.rule_name else "",
                     )
                 self.route_controller.note_interruption(now)
                 self._log_tick(tick, game_state)
@@ -1212,9 +1311,11 @@ class MiniBiaAgent:
                 if self.control.heal(vitals.spell_or_item or "default"):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
-                        "Heal press: %s (HP %.1f%%)",
+                        "Heal press: %s (HP %.1f%%%s)",
                         vitals.spell_or_item,
                         game_state.player.hp_percentage,
+                        f", rule={vitals.rule_name}"
+                        if vitals.rule_name else "",
                     )
             # Healing need owns the tick (even on cooldown / observe
             # recommendation): no combat, recovery or route movement
@@ -1269,13 +1370,40 @@ class MiniBiaAgent:
                                     active_target.hp_percentage,
                                 )
                     elif engagement_status == EngagementStatus.APPROACHING and quality.can_move and self.permissions.can_move and active_target.position is not None:
-                        dx = _sign(active_target.position.x - player_pos.x)
-                        dy = _sign(active_target.position.y - player_pos.y)
-                        if (dx, dy) in _DELTA_TO_DIRECTION:
-                            if self.control.move(_DELTA_TO_DIRECTION[(dx, dy)]):
-                                self._pending_approach = (
-                                    active_target.id, player_pos,
-                                )
+                        rule = self.combat_manager.active_rule
+                        if rule is not None and rule.stance == "keep_distance":
+                            # Kite: step away from an adjacent target
+                            # instead of closing in (rule stance).
+                            if player_pos.chebyshev_distance(
+                                    active_target.position) <= 1:
+                                dx = _sign(player_pos.x - active_target.position.x)
+                                dy = _sign(player_pos.y - active_target.position.y)
+                                # Cardinal only: prefer the larger axis.
+                                if abs(player_pos.x - active_target.position.x) >= abs(player_pos.y - active_target.position.y):
+                                    dy = 0
+                                else:
+                                    dx = 0
+                                if (dx, dy) in _DELTA_TO_DIRECTION:
+                                    self.control.move(
+                                        _DELTA_TO_DIRECTION[(dx, dy)])
+                        else:
+                            dx = _sign(active_target.position.x - player_pos.x)
+                            dy = _sign(active_target.position.y - player_pos.y)
+                            if (dx, dy) in _DELTA_TO_DIRECTION:
+                                if self.control.move(_DELTA_TO_DIRECTION[(dx, dy)]):
+                                    self._pending_approach = (
+                                        active_target.id, player_pos,
+                                    )
+                    # Per-creature rule spell: cast once per target
+                    # engagement, after the attack toggle press.
+                    spell_key = (
+                        self.combat_manager.spell_press_reason()
+                        if self.permissions.can_cast_spells else None)
+                    if spell_key and self.control.cast_spell(spell_key):
+                        self.combat_manager.record_spell_cast()
+                        logger.info(
+                            "Targeting spell press: %s target=%s",
+                            spell_key, active_target.id)
 
             # Mana burn also in combat (Jose 2026-12-26): full
             # mana, HP safe, no heal due (healing owned the tick
@@ -1310,6 +1438,12 @@ class MiniBiaAgent:
                     vitals.spell_or_item,
                     game_state.player.mana_percentage,
                 )
+
+        # 6a. Cave script (phase 2): only with combat IDLE above.
+        if self._run_script_tick(
+                game_state, game_state.timestamp or time.time()):
+            self._log_tick(tick, game_state)
+            return perception_tick
 
         # 6. Step 5: Cave route (waypoints + bounded stuck recovery).
         # Only reached with no healing need and no reachable attacker.

@@ -260,6 +260,52 @@ class AgentCoordinator:
                 self._active_profile.name, mode.value)
             return self.profile_summary()
 
+    # -- Cave script controls (phase 2) -------------------------------
+    def script_summary(self) -> Dict[str, Any]:
+        fn = getattr(self.agent, "script_telemetry", None)
+        if callable(fn):
+            try:
+                return fn()
+            except Exception:
+                pass
+        return {"name": "", "status": "empty", "index": 0,
+                "total_actions": 0, "current_action": None,
+                "pause_reason": None}
+
+    def script_start(self) -> Dict[str, Any]:
+        """Start the profile cave script; never bypasses safety.
+
+        Requires a confirmed profile (when one is active) and a
+        mode that can move, so Impulso's heal-only ceiling and the
+        pending-confirmation pause both block script execution.
+        """
+        if self.profile_pending_confirmation:
+            raise ProfileError(
+                "profile pending confirmation; confirm the "
+                "character before starting the cave script")
+        if not self.effective_mode.permissions.can_move:
+            raise ProfileError(
+                f"mode {self.effective_mode.value} cannot move; "
+                "cave script needs CAVEBOT/AUTONOMOUS")
+        fn = getattr(self.agent, "script_start", None)
+        if not callable(fn) or not fn():
+            raise ProfileError(
+                "no cave script actions in the active profile")
+        logger.info("Cave script started: %s", self.script_summary())
+        return self.script_summary()
+
+    def script_pause(self) -> Dict[str, Any]:
+        fn = getattr(self.agent, "script_pause", None)
+        if callable(fn):
+            fn()
+        return self.script_summary()
+
+    def script_reset(self) -> Dict[str, Any]:
+        fn = getattr(self.agent, "script_reset", None)
+        if callable(fn):
+            fn()
+        return self.script_summary()
+
     def clear_profile(self) -> Dict[str, Any]:
         """Back to plain .env configuration (pause + OBSERVE_ONLY)."""
         with self._state_lock:
@@ -738,6 +784,7 @@ class AgentCoordinator:
             "vitals": self._agent_telemetry(
                 "vitals_telemetry", {"action": "none", "executable": False}
             ),
+            "script": self.script_summary(),
             "targeting": self._agent_telemetry(
                 "targeting_telemetry",
                 {"engagement_status": "IDLE", "active_target": None,

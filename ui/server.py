@@ -405,6 +405,7 @@ async def get_status() -> Dict[str, Any]:
         "requested_mode": coord.requested_mode.value,
         "control_degraded_reason": coord.control_degraded_reason,
         "profile": coord.profile_summary(),
+        "script": coord.script_summary(),
         "loaded_route": coord.current_route_name,
         "telemetry": coord.latest_telemetry,
         "fps": round(coord._fps, 1),
@@ -585,6 +586,32 @@ async def clear_profile() -> Dict[str, Any]:
         **summary,
         "message": "Profile cleared; .env config restored in OBSERVE_ONLY.",
     }
+
+
+# Cave script controls (phase 2). Starting requires a confirmed
+# profile and a mode that can move (coordinator enforces both).
+@app.get("/api/script")
+async def script_status() -> Dict[str, Any]:
+    return {"script": get_coordinator().script_summary()}
+
+
+@app.post("/api/script/start")
+async def script_start() -> Dict[str, Any]:
+    try:
+        return {"script": get_coordinator().script_start()}
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@app.post("/api/script/pause")
+async def script_pause() -> Dict[str, Any]:
+    return {"script": get_coordinator().script_pause()}
+
+
+@app.post("/api/script/reset")
+async def script_reset() -> Dict[str, Any]:
+    return {"script": get_coordinator().script_reset()}
 
 
 # REST Endpoints: Routes Management
