@@ -335,6 +335,25 @@ class VisionOCRReader:
             )
 
 
+def ocr_engine_name(reader: Any) -> str:
+    """Human/log name of the active OCR engine + availability.
+
+    Live diagnosis: battle degraded 96/99 ticks with no clue in the
+    log whether Apple Vision (ocrmac) was even installed.
+    """
+    if isinstance(reader, VisionOCRReader):
+        name = "apple-vision(ocrmac)"
+    elif isinstance(reader, TesseractOCRReader):
+        name = "tesseract"
+    elif isinstance(reader, UnavailableOCRReader):
+        name = "none"
+    else:
+        name = type(reader).__name__
+    if reader.available:
+        return f"{name} available"
+    return f"{name} unavailable ({reader.unavailable_reason})"
+
+
 def default_ocr_reader(
     *, enabled: bool = True, language: str = "eng"
 ) -> OCRReader:

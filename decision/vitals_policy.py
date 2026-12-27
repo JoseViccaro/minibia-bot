@@ -123,6 +123,7 @@ class VitalsPolicy:
         self.config = config or VitalsPolicyConfig()
         self._last_heal_at: Optional[float] = None
         self._last_rule_heal_at: Dict[str, float] = {}
+        self._last_rule_heal_hp: Dict[str, float] = {}
         self._last_burn_at: Optional[float] = None
         self._last_reliable_hp: Optional[float] = None
         self._last_reliable_hp_at: Optional[float] = None
@@ -136,9 +137,29 @@ class VitalsPolicy:
             (r for r in self.config.heal_rules if r.enabled),
             key=lambda r: r.priority))
 
-    def _rule_cooling(self, rule: Any, now: float) -> bool:
+    # Live 2026-12-27: rule heal fired 7x in ~9s at a stuck 78.8% HP
+    # reading, mana 92% -> 59%. The bar reading lags the heal, so a
+    # 1s cooldown alone overheals. Same rule may repeat only after
+    # this window, unless HP is emergency-low or clearly falling.
+    REPEAT_GUARD_SECONDS = 2.5
+    REPEAT_FALLING_POINTS = 2.0
+
+    def _rule_cooling(
+        self, rule: Any, now: float, hp: Optional[float] = None
+    ) -> bool:
         last = self._last_rule_heal_at.get(rule.name)
-        return last is not None and now - last < rule.cooldown_ms / 1000.0
+        if last is None:
+            return False
+        if now - last < rule.cooldown_ms / 1000.0:
+            return True
+        if hp is None or now - last >= self.REPEAT_GUARD_SECONDS:
+            return False
+        if hp <= self.config.emergency_hp_threshold_percent:
+            return False
+        last_hp = self._last_rule_heal_hp.get(rule.name)
+        if last_hp is not None and hp <= last_hp - self.REPEAT_FALLING_POINTS:
+            return False
+        return True
 
     def select_heal_rule(
         self, hp: float, mana: float, now: float
@@ -150,14 +171,19 @@ class VitalsPolicy:
         """
         for rule in self._rules:
             if hp <= rule.hp_below_percent and mana >= rule.mana_above_percent:
-                if not self._rule_cooling(rule, now):
+                if not self._rule_cooling(rule, now, hp):
                     return rule
         return None
 
-    def record_rule_heal(self, rule_name: Optional[str], now: float) -> None:
+    def record_rule_heal(
+        self, rule_name: Optional[str], now: float,
+        hp: Optional[float] = None,
+    ) -> None:
         self._last_heal_at = now
         if rule_name:
             self._last_rule_heal_at[rule_name] = now
+            if hp is not None:
+                self._last_rule_heal_hp[rule_name] = hp
 
     def evaluate(
         self,
@@ -348,7 +374,8 @@ class VitalsPolicy:
         """Start the cooldown; call only after successful dispatch."""
         timestamp = decision.timestamp if now is None else now
         if decision.action is VitalsAction.HEAL:
-            self.record_rule_heal(decision.rule_name, timestamp)
+            self.record_rule_heal(
+                decision.rule_name, timestamp, decision.hp_percent)
         elif decision.action is VitalsAction.BURN_MANA:
             self._last_burn_at = timestamp
 

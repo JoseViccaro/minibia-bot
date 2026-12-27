@@ -1023,7 +1023,7 @@ class MiniBiaAgent:
             # Share cooldown with the policy so the same tick does
             # not heal twice when it reaches vitals evaluation.
             self.vitals_policy.record_rule_heal(
-                rule.name if rule else None, now)
+                rule.name if rule else None, now, hp)
             logger.info(
                 "Heal press: %s (HP %.1f%%, fast%s)", spell, hp,
                 f", rule={rule.name}" if rule else "")

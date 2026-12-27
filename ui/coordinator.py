@@ -248,6 +248,11 @@ class AgentCoordinator:
         if self._active_profile is None:
             raise ProfileError("no profile selected to confirm")
         with self._state_lock:
+            # A mode queued before confirmation (e.g. APPLY MODE with
+            # the stale .env selector while idle) must never override
+            # the profile's initial mode when START drains the queue
+            # (live 2026-12-27: CAVEBOT confirmed, MANUAL_ASSIST ran).
+            self._discard_queued_mode_switches()
             self._profile_confirmed = True
             mode = self._active_profile.initial_mode
             if hasattr(self.agent, "set_mode"):
@@ -458,7 +463,38 @@ class AgentCoordinator:
                     f"mode {mode.value} is not allowed for profile "
                     f"{self._active_profile.name!r}; allowed: "
                     f"{[m.value for m in self._active_profile.allowed_modes]}")
+        if self._status != CoordinatorStatus.RUNNING:
+            # Apply now, visibly: queueing while idle/paused left a
+            # stale switch to fire on START, after profile confirm.
+            self._apply_mode_switch(mode)
+            return
         self._command_queue.put(("set_mode", mode))
+
+    def _discard_queued_mode_switches(self) -> None:
+        kept = []
+        while not self._command_queue.empty():
+            item = self._command_queue.get_nowait()
+            if item[0] != "set_mode":
+                kept.append(item)
+        for item in kept:
+            self._command_queue.put(item)
+
+    def _apply_mode_switch(self, mode: BotMode) -> None:
+        if hasattr(self.agent, "set_mode"):
+            self.agent.set_mode(mode)
+        self.config = replace(self.config, bot_mode=mode)
+        agent_config = getattr(self.agent, "config", None)
+        if getattr(agent_config, "bot_mode", None) != mode:
+            self.agent.config = self.config
+        if hasattr(self.agent.perception, "mode"):
+            self.agent.perception.mode = mode
+        if self.control_degraded_reason:
+            logger.warning(
+                "Mode %s requested; effective mode %s (%s)",
+                mode.value, self.effective_mode.value,
+                self.control_degraded_reason)
+        else:
+            logger.info(f"Bot mode switched to: {mode.value}")
 
     def load_route(self, route: Optional[Route]) -> None:
         """Enqueue route load command."""
@@ -482,25 +518,7 @@ class AgentCoordinator:
             try:
                 cmd_type, payload = self._command_queue.get_nowait()
                 if cmd_type == "set_mode":
-                    mode: BotMode = payload
-                    # Delegate to the agent so the real control interface
-                    # is swapped, not just config/perception labels.
-                    if hasattr(self.agent, "set_mode"):
-                        self.agent.set_mode(mode)
-                    self.config = replace(self.config, bot_mode=mode)
-                    agent_config = getattr(self.agent, "config", None)
-                    if getattr(agent_config, "bot_mode", None) != mode:
-                        self.agent.config = self.config
-                    if hasattr(self.agent.perception, "mode"):
-                        self.agent.perception.mode = mode
-                    if self.control_degraded_reason:
-                        logger.warning(
-                            "Mode %s requested; effective mode %s (%s)",
-                            mode.value, self.effective_mode.value,
-                            self.control_degraded_reason,
-                        )
-                    else:
-                        logger.info(f"Bot mode switched to: {mode.value}")
+                    self._apply_mode_switch(payload)
                 elif cmd_type == "load_route":
                     route: Optional[Route] = payload
                     # Relative-origin routes (recorded by walking) anchor

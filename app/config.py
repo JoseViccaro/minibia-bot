@@ -613,8 +613,15 @@ class BotConfig:
         return rois
 
     def make_battle_detector(self) -> "BattleDetector":
+        import logging
+
         from perception.battle_detector import BattleDetector
-        from perception.ocr import default_ocr_reader
+        from perception.ocr import default_ocr_reader, ocr_engine_name
+
+        _reader = default_ocr_reader(
+            enabled=self.ocr_enabled, language=self.ocr_language)
+        logging.getLogger("minibia.agent").info(
+            "OCR engine: %s", ocr_engine_name(_reader))
 
         # Desktop cards measured ~112px under a ~60px header; only
         # replace the generic defaults, explicit env values win.
@@ -649,9 +656,7 @@ class BotConfig:
             reference_width=reference_width,
             scale_row_height=scale_row,
             scale_header_height=scale_header,
-            ocr_reader=default_ocr_reader(
-                enabled=self.ocr_enabled, language=self.ocr_language
-            ),
+            ocr_reader=_reader,
             known_creature_names=self.known_creature_names,
             known_npc_names=self.known_npc_names,
             known_summon_names=self.known_summon_names,

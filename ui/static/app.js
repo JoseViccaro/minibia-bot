@@ -435,6 +435,8 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await apiCall(`/api/profiles/${profileSelect.value}/select`, "POST");
       renderProfileSummary(res);
+      modeSelect.value = "OBSERVE_ONLY";
+      badgeMode.textContent = "OBSERVE_ONLY";
       logMsg(res.message);
     } catch (e) {}
   });
@@ -443,7 +445,9 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await apiCall("/api/profiles/confirm", "POST");
       renderProfileSummary(res);
-      modeSelect.value = res.requested_mode || modeSelect.value;
+      modeSelect.value = res.requested_mode ||
+        (res.active && res.active.initial_mode) || modeSelect.value;
+      badgeMode.textContent = modeSelect.value;
       logMsg(`${res.message} Press START/RESUME when ready.`);
     } catch (e) {}
   });

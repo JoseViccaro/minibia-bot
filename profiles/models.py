@@ -477,7 +477,8 @@ def default_profiles() -> Tuple[CharacterProfile, ...]:
             HealRule(name="emergency exura vita", hotkey="F3",
                      hp_below_percent=40.0, priority=0),
             HealRule(name="exura vita", hotkey="F3",
-                     hp_below_percent=75.0, priority=10),
+                     hp_below_percent=75.0, priority=10,
+                     cooldown_ms=2500),
         ),
         notes="Curación automática autorizada: exura vita F3 al 75%.",
     )
@@ -504,7 +505,8 @@ def default_profiles() -> Tuple[CharacterProfile, ...]:
             HealRule(name="emergency heal", hotkey="F3",
                      hp_below_percent=40.0, priority=0),
             HealRule(name="heal", hotkey="F3",
-                     hp_below_percent=80.0, priority=10),
+                     hp_below_percent=80.0, priority=10,
+                     cooldown_ms=2500),
         ),
         targeting_rules=(
             TargetingRule(creature="Dwarf Guard", priority=10),

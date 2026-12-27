@@ -290,5 +290,83 @@ class TestScriptProfileGuards(unittest.TestCase):
         self.assertEqual(profiles["impulso"].cave_script.actions, ())
 
 
+class TestLiveFixes20261227(unittest.TestCase):
+    """Live PR #53: stale mode override, overheal, OCR diagnosis."""
+
+    def test_stale_queued_mode_never_overrides_confirmed_profile(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        config = BotConfig(
+            bot_mode=BotMode.MANUAL_ASSIST,
+            database_path=os.path.join(tmp.name, "t.db"),
+            profiles_path=os.path.join(tmp.name, "profiles.json"))
+        agent = MagicMock()
+        agent.requested_mode = BotMode.MANUAL_ASSIST
+        agent.effective_mode = BotMode.MANUAL_ASSIST
+        coord = AgentCoordinator(
+            agent=agent, config=config,
+            storage_manager=RouteStorageManager(config.database_path),
+            profile_store=ProfileStore(config.profiles_path))
+        self.addCleanup(coord.stop)
+        # APPLY MODE with stale selector while idle: applies now,
+        # visibly, instead of queueing to fire on START.
+        coord.set_mode(BotMode.MANUAL_ASSIST)
+        self.assertTrue(coord._command_queue.empty())
+        coord.select_profile("tritenks")
+        # Even a switch queued by hand before confirm is discarded.
+        coord._command_queue.put(("set_mode", BotMode.MANUAL_ASSIST))
+        coord.confirm_profile()
+        coord._process_commands()
+        self.assertEqual(coord.config.bot_mode, BotMode.CAVEBOT)
+        agent.set_mode.assert_called_with(BotMode.CAVEBOT)
+        # Manual switch after confirm still works, explicitly.
+        coord.set_mode(BotMode.TARGETING_ONLY)
+        self.assertEqual(coord.config.bot_mode, BotMode.TARGETING_ONLY)
+
+    def test_rule_heal_repeat_guard_stops_overheal(self):
+        pol = VitalsPolicy(VitalsPolicyConfig(
+            heal_hp_threshold_percent=80, emergency_hp_threshold_percent=40,
+            heal_rules=(HealRule(
+                name="heal", hotkey="F3", hp_below_percent=80,
+                priority=10, cooldown_ms=1000),)))
+        perms = ModePermissions(can_heal=True)
+        d = pol.evaluate(player(hp=79), perms, PerceptionQuality(), now=0.0)
+        self.assertTrue(d.executable); pol.record_action(d)
+        # Stuck reading at same HP: no repeat at 1.0/2.0s...
+        for now in (1.0, 2.0):
+            d = pol.evaluate(player(hp=79), perms,
+                             PerceptionQuality(), now=now)
+            self.assertFalse(d.executable, now)
+            self.assertEqual(d.blocked_reason, "heal_cooldown")
+        # ...but allowed after the guard window if still low.
+        d = pol.evaluate(player(hp=79), perms, PerceptionQuality(), now=2.6)
+        self.assertTrue(d.executable); pol.record_action(d)
+        # HP clearly falling bypasses the guard after cooldown.
+        d = pol.evaluate(player(hp=76), perms, PerceptionQuality(), now=3.7)
+        self.assertTrue(d.executable); pol.record_action(d)
+        # Emergency HP bypasses the guard after cooldown.
+        d = pol.evaluate(player(hp=35), perms, PerceptionQuality(), now=4.8)
+        self.assertTrue(d.executable)
+
+    def test_seed_normal_heal_cooldown_is_prudent(self):
+        profiles = {p.id: p for p in default_profiles()}
+        for pid in ("tritenks", "impulso"):
+            normal = [r for r in profiles[pid].heal_rules
+                      if r.hp_below_percent >= 75][0]
+            self.assertGreaterEqual(normal.cooldown_ms, 2500)
+
+    def test_ocr_engine_name_reports_engine_and_availability(self):
+        from perception.ocr import (
+            TesseractOCRReader, UnavailableOCRReader, VisionOCRReader,
+            ocr_engine_name)
+        self.assertIn("apple-vision", ocr_engine_name(
+            VisionOCRReader(enabled=False)))
+        self.assertIn("unavailable", ocr_engine_name(
+            VisionOCRReader(enabled=False)))
+        self.assertIn("tesseract", ocr_engine_name(
+            TesseractOCRReader(enabled=False)))
+        self.assertIn("none unavailable", ocr_engine_name(
+            UnavailableOCRReader("ocr_disabled")))
+
+
 if __name__ == "__main__":
     unittest.main()
