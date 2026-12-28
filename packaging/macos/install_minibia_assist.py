@@ -120,8 +120,12 @@ def _dialog(message: str, buttons=("OK",), default="OK") -> str:
     return default
 
 
+def _step(message: str) -> None:
+    print(message, flush=True)
+
+
 def _fail(message: str) -> int:
-    print(message)
+    print("ERROR: " + message, flush=True)
     if sys.platform == "darwin":
         _dialog(message)
     return 1
@@ -158,16 +162,20 @@ def main() -> int:
             "No encuentro el bot en ~/Documents/minibia-bot con su "
             "entorno .venv. No he cambiado nada.")
 
+    _step("1/5 Respaldando tu configuración...")
     backup_config(repo, home)
+    _step("2/5 Actualizando minibia-bot a la rama de la app...")
     error = update_repo(repo)
     if error:
         return _fail(error + " Tu configuración quedó respaldada.")
 
     # Refresh dependencies quietly; failure is not fatal because
     # the venv already ran the dashboard before.
+    _step("3/5 Refrescando dependencias (puede tardar un poco)...")
     _run([str(python), "-m", "pip", "install", "-e", ".", "-q"],
          cwd=str(repo))
 
+    _step("4/5 Creando las apps en ~/Applications...")
     apps_dir = home / "Applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
     build_app_bundle(apps_dir, APP_NAME, repo)
@@ -176,6 +184,7 @@ def main() -> int:
     # Optional start at login: off unless Jose says yes.
     plist_path = (home / "Library" / "LaunchAgents"
                   / f"{LAUNCH_AGENT_LABEL}.plist")
+    _step("5/5 Preguntando por el arranque al iniciar sesión...")
     if sys.platform == "darwin":
         answer = _dialog(
             "¿Quieres que Minibia Assist arranque solo al iniciar "
@@ -196,11 +205,19 @@ def main() -> int:
                   f"gui/{os.getuid()}/{LAUNCH_AGENT_LABEL}"])
             plist_path.unlink()
 
-    print(f"{APP_NAME} instalado en ~/Applications.")
+    _step(f"{APP_NAME} instalado en ~/Applications. Abriendo la app...")
     if sys.platform == "darwin":
         _run(["open", str(apps_dir / f"{APP_NAME}.app")])
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        print("ERROR inesperado durante la instalación.", flush=True)
+        raise SystemExit(1)
