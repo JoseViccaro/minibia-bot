@@ -24,6 +24,7 @@ from mapping.route_models import Route, Waypoint, WaypointAction
 from mapping.route_recorder import RouteRecorder
 from profiles.models import ProfileError
 from storage.route_storage import RouteStorageManager
+from bridge.state import BridgeStateError, parse_bridge_message
 from ui.coordinator import AgentCoordinator, CoordinatorStatus
 
 logger = get_logger("minibia.ui.server")
@@ -405,6 +406,7 @@ async def get_status() -> Dict[str, Any]:
         "requested_mode": coord.requested_mode.value,
         "control_degraded_reason": coord.control_degraded_reason,
         "profile": coord.profile_summary(),
+        "script": coord.script_summary(),
         "loaded_route": coord.current_route_name,
         "telemetry": coord.latest_telemetry,
         "fps": round(coord._fps, 1),
@@ -587,6 +589,32 @@ async def clear_profile() -> Dict[str, Any]:
     }
 
 
+# Cave script controls (phase 2). Starting requires a confirmed
+# profile and a mode that can move (coordinator enforces both).
+@app.get("/api/script")
+async def script_status() -> Dict[str, Any]:
+    return {"script": get_coordinator().script_summary()}
+
+
+@app.post("/api/script/start")
+async def script_start() -> Dict[str, Any]:
+    try:
+        return {"script": get_coordinator().script_start()}
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@app.post("/api/script/pause")
+async def script_pause() -> Dict[str, Any]:
+    return {"script": get_coordinator().script_pause()}
+
+
+@app.post("/api/script/reset")
+async def script_reset() -> Dict[str, Any]:
+    return {"script": get_coordinator().script_reset()}
+
+
 # REST Endpoints: Routes Management
 @app.get("/api/routes")
 async def list_routes() -> Dict[str, Any]:
@@ -749,3 +777,67 @@ async def websocket_stream(websocket: WebSocket) -> None:
         await ws_manager.disconnect_stream(websocket)
     except Exception:
         await ws_manager.disconnect_stream(websocket)
+
+
+# ---------------------------------------------------------------------------
+# Puente de estado interno (userscript en el cliente web, solo lectura)
+# El userscript corre en https://minibia.com y se conecta a este dashboard
+# local con el mismo token (subprotocolo). Solo se acepta ese origen exacto.
+# ---------------------------------------------------------------------------
+_latest_bridge_state: Optional[dict] = None
+
+
+def _bridge_authorized(websocket: WebSocket) -> bool:
+    origin = websocket.headers.get("origin", "")
+    if origin not in ("https://minibia.com", "https://www.minibia.com"):
+        return False
+    offered = websocket.headers.get("sec-websocket-protocol", "")
+    for proto in (p.strip() for p in offered.split(",")):
+        if proto.startswith(WS_AUTH_SUBPROTOCOL_PREFIX):
+            return _token_matches(proto[len(WS_AUTH_SUBPROTOCOL_PREFIX):])
+    return False
+
+
+@app.get("/api/bridge-state")
+async def bridge_state() -> dict:
+    return {"state": _latest_bridge_state}
+
+
+@app.websocket("/ws/bridge")
+async def websocket_bridge(websocket: WebSocket) -> None:
+    global _latest_bridge_state
+    if not _bridge_authorized(websocket):
+        await websocket.close(code=4401)
+        return
+    await websocket.accept(subprotocol=WS_PUBLIC_SUBPROTOCOL)
+    logger.info("Bridge userscript connected (read-only state feed).")
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                state = parse_bridge_message(raw)
+            except BridgeStateError as exc:
+                logger.warning("Bridge message discarded: %s", exc)
+                continue
+            _latest_bridge_state = {
+                "build": state.build,
+                "player": {
+                    "name": state.player_name,
+                    "position": state.position,
+                    "health": state.health,
+                    "maxHealth": state.max_health,
+                    "mana": state.mana,
+                    "maxMana": state.max_mana,
+                },
+                "creatures": [
+                    {"id": c.id, "name": c.name, "healthPercent": c.health_percent,
+                     "position": c.position, "type": c.type}
+                    for c in state.creatures
+                ],
+                "chat": state.chat,
+            }
+            logger.info(state.summary())
+    except WebSocketDisconnect:
+        logger.info("Bridge userscript disconnected.")
+    except Exception:
+        logger.info("Bridge userscript connection closed.")

@@ -129,6 +129,13 @@ class RouteConfig:
     # a fall/teleport to another area. Stop and alert instead of
     # steering from a place the route never recorded.
     max_position_jump_tiles: float = 8.0
+    # Click navigation: the client pathfinds, so there is no
+    # per-step confirmation.  Only sustained lack of distance
+    # progress (this watchdog) is stuck evidence; odometry
+    # drift must not declare false blocked steps (live
+    # 2026-12-28: step_blocked/STUCK/recovery fought the
+    # client's own pathfinding and skipped waypoints).
+    click_no_progress_seconds: float = 20.0
 
     def __post_init__(self) -> None:
         if self.loop_mode not in ("route", "loop", "stop"):
@@ -142,6 +149,7 @@ class RouteConfig:
             "no_progress_seconds",
             "recovery_stage_timeout_seconds",
             "skip_cooldown_seconds",
+            "click_no_progress_seconds",
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be > 0")
@@ -356,6 +364,7 @@ class RouteController:
         can_move: bool,
         now: Optional[float] = None,
         direct_steering: bool = False,
+        click_navigation: bool = False,
     ) -> RouteDecision:
         ts = time.time() if now is None else now
         events: List[RouteEvent] = []
@@ -400,8 +409,15 @@ class RouteController:
             return self._decision(position, ts, events, can_move)
         self._last_reliable_position = position
 
-        # 1. Evidence from the previously dispatched step.
-        blocked_now = self._consume_pending_evidence(position, ts, events)
+        # 1. Evidence from the previously dispatched step.  In
+        # click mode (outside recovery) there is no per-step
+        # evidence: the client walks asynchronously and drift
+        # would fabricate blocked steps.
+        if click_navigation and self._stage is RecoveryStage.NONE:
+            self._clear_pending_steps()
+            blocked_now = False
+        else:
+            blocked_now = self._consume_pending_evidence(position, ts, events)
         if self._status is RouteStatus.FAILED:
             return self._decision(position, ts, events, can_move)
 
@@ -450,9 +466,22 @@ class RouteController:
 
         # 3. Stuck detection -> enter / advance the ladder.
         if self._stage is RecoveryStage.NONE:
-            reason = self._stuck_reason(distance, ts, stuck_reason, blocked_now)
-            if reason is not None:
-                self._enter_ladder(reason, ts, events)
+            if click_navigation:
+                # Watchdog only: sustained no distance progress.
+                if (
+                    self._last_progress_at is not None
+                    and ts - self._last_progress_at
+                    >= self.config.click_no_progress_seconds
+                ):
+                    self._enter_ladder(
+                        "click navigation: no progress for "
+                        f"{self.config.click_no_progress_seconds:.0f}s",
+                        ts, events,
+                    )
+            else:
+                reason = self._stuck_reason(distance, ts, stuck_reason, blocked_now)
+                if reason is not None:
+                    self._enter_ladder(reason, ts, events)
         # No timeout escalation: recovery advances only on repeated
         # real blocked-step evidence (see _consume_pending_evidence),
         # never because a stage merely lasted a while.
@@ -467,14 +496,15 @@ class RouteController:
         if self._status is RouteStatus.FAILED:
             return self._decision(position, ts, events, can_move)
         if direction is not None and target is not None:
-            if not self._pending_steps:
-                self._evidence_anchor = position
-            self._pending_steps.append(_PendingStep(
-                before=position, target=target, direction=direction,
-                stage=self._stage, ordered_at=ts,
-                ordered_tick=self._tick_seq,
-                waypoint_index=self.follower.current_waypoint_index,
-            ))
+            if not (click_navigation and self._stage is RecoveryStage.NONE):
+                if not self._pending_steps:
+                    self._evidence_anchor = position
+                self._pending_steps.append(_PendingStep(
+                    before=position, target=target, direction=direction,
+                    stage=self._stage, ordered_at=ts,
+                    ordered_tick=self._tick_seq,
+                    waypoint_index=self.follower.current_waypoint_index,
+                ))
             self._status = (
                 RouteStatus.RECOVERING
                 if self._stage is not RecoveryStage.NONE

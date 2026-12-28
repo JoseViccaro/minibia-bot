@@ -5,9 +5,9 @@ layout preset, allowed/initial mode, hotkeys, vitals thresholds,
 known creatures, associated route -- plus the validated data model
 for the next phases: multiple healing rules, per-creature targeting
 rules and cave-script actions. Rules/scripts are represented and
-validated here; their full execution engines land in later phases
-(see the redesign document), so nothing here is free text that
-silently does nothing: invalid data is rejected at save time.
+validated here and executed by the phase-2 engines (vitals policy,
+combat manager, cave-script executor); invalid data is rejected at
+save time.
 """
 from __future__ import annotations
 
@@ -366,7 +366,10 @@ class CharacterProfile:
             "route_name": self.route_name,
             "known_creatures": list(self.known_creatures),
             "heal_rules": len(self.heal_rules),
+            "heal_rule_names": [r.name for r in self.sorted_heal_rules],
             "targeting_rules": len(self.targeting_rules),
+            "targeting_creatures": [
+                r.creature for r in self.sorted_targeting_rules],
             "cave_script": self.cave_script.name,
             "cave_actions": len(self.cave_script.actions),
         }
@@ -395,6 +398,9 @@ class CharacterProfile:
             known_creature_names=(
                 self.known_creatures or base.known_creature_names),
             player_character_name=self.name,
+            heal_rules=self.sorted_heal_rules,
+            targeting_rules=self.sorted_targeting_rules,
+            cave_script=self.cave_script,
         )
 
     # -- serialization -------------------------------------------------
@@ -471,7 +477,8 @@ def default_profiles() -> Tuple[CharacterProfile, ...]:
             HealRule(name="emergency exura vita", hotkey="F3",
                      hp_below_percent=40.0, priority=0),
             HealRule(name="exura vita", hotkey="F3",
-                     hp_below_percent=75.0, priority=10),
+                     hp_below_percent=75.0, priority=10,
+                     cooldown_ms=2500),
         ),
         notes="Curación automática autorizada: exura vita F3 al 75%.",
     )
@@ -498,7 +505,8 @@ def default_profiles() -> Tuple[CharacterProfile, ...]:
             HealRule(name="emergency heal", hotkey="F3",
                      hp_below_percent=40.0, priority=0),
             HealRule(name="heal", hotkey="F3",
-                     hp_below_percent=80.0, priority=10),
+                     hp_below_percent=80.0, priority=10,
+                     cooldown_ms=2500),
         ),
         targeting_rules=(
             TargetingRule(creature="Dwarf Guard", priority=10),

@@ -136,8 +136,24 @@ Each profile carries layout, allowed/initial mode, attack/heal/
 mana-burn hotkeys, HP/mana thresholds, known creatures, associated
 route, plus validated heal rules, per-creature targeting rules and
 cave-script actions (walk/stand/rope/shovel/ladder/wait/
-check_supplies/label/goto; execution engines for rules/scripts are
-the next redesign phases).
+check_supplies/label/goto).
+
+Since phase 2 those rules and scripts **execute**: heal rules fire
+by priority with per-rule hotkey/cooldown/mana gate in both the tick
+policy and the 5 Hz fast-heal thread (log: `rule=<name>`);
+targeting rules order the attacker queue by creature priority and
+support `ignore`, `only_if_attacking`, a per-creature spell hotkey
+(cast once per target), `keep_distance` and
+`ignore_if_unreachable=false` (loot is recorded as data only). The
+cave-script executor runs actions step by step from the dashboard
+(**▶/⏸/↺ Script**, `POST /api/script/start|pause|reset`): it pauses
+during combat, delegates `walk` to click navigation + WASD fallback
++ stuck recovery, and fails closed -- `rope`/`shovel`/`ladder`
+without an explicit hotkey and `check_supplies` with unknown
+inventory pause with a visible reason instead of improvising.
+Starting a script requires a confirmed profile and a mode that can
+move, so a heal-only profile can never run one. Without a profile
+(or without rules) behaviour is exactly the legacy `.env` one.
 
 Selecting a profile is safe by construction: the bot pauses, forces
 `OBSERVE_ONLY` and shows the profile summary; the profile's initial

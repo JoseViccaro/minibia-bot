@@ -280,6 +280,14 @@ class BattleDetector:
         self.scale_row_height = scale_row_height
         self.scale_header_height = scale_header_height
         self.health_detector = HealthDetector()
+        # Dynamic panel location: opening Main Backpack pushes
+        # Battle down inside the fixed right-column ROI (live
+        # 2026-12-27: backpack rows read as unclassified entities,
+        # battle degraded permanently, zero Attack press).  Cache
+        # the located header offset so later ticks crop straight
+        # to Battle instead of rescanning/reading the backpack.
+        self._panel_offset: Optional[int] = None
+        self._panel_crop_size: Optional[Tuple[int, int]] = None
 
     def effective_geometry(self, crop_width: int) -> Tuple[int, int]:
         """(row_height, header_height) scaled to the actual crop width."""
@@ -298,6 +306,115 @@ class BattleDetector:
         return self.detect(battle_crop).entities
 
     def detect(self, battle_crop: Any) -> BattleDetectionResult:
+        pixels = _to_pixels(battle_crop)
+        if pixels and pixels[0]:
+            height, width = len(pixels), len(pixels[0])
+            if (
+                self._panel_offset
+                and self._panel_crop_size == (width, height)
+                and 0 < self._panel_offset < height
+            ):
+                cropped = self._detect_once(
+                    _slice(battle_crop, self._panel_offset, height)
+                )
+                if cropped.quality.is_reliable or (
+                    cropped.entities
+                    and all(
+                        e.entity_type is not EntityType.UNKNOWN
+                        for e in cropped.entities
+                    )
+                ):
+                    return self._offset_result(cropped, self._panel_offset)
+                self._panel_offset = None
+                self._panel_crop_size = None
+            result = self._detect_once(battle_crop)
+            if (
+                result.quality.is_reliable and result.panel_confirmed
+            ) or not self.ocr_reader.available:
+                return result
+            located = self._locate_panel(battle_crop, pixels)
+            if located is not None:
+                offset, candidate = located
+                # A located Battle header is panel ground truth:
+                # a reliable reading from it wins even if rows
+                # above it (backpack) happened to classify.
+                if candidate.quality.is_reliable or self._result_score(candidate) > self._result_score(result):
+                    self._panel_offset = offset or None
+                    self._panel_crop_size = (width, height)
+                    return self._offset_result(candidate, offset)
+            return result
+        return self._detect_once(battle_crop)
+
+    @staticmethod
+    def _result_score(result: BattleDetectionResult) -> Tuple[int, int, int]:
+        classified = sum(
+            1 for e in result.entities
+            if e.entity_type is not EntityType.UNKNOWN
+        )
+        unknown = len(result.entities) - classified
+        return (
+            2 if result.quality.is_reliable else 1 if classified else 0,
+            classified,
+            -unknown,
+        )
+
+    @staticmethod
+    def _offset_result(
+        result: BattleDetectionResult, offset: int
+    ) -> BattleDetectionResult:
+        if not offset:
+            return result
+        from dataclasses import replace
+
+        return replace(
+            result,
+            entities=[
+                replace(
+                    e,
+                    bounds=(e.bounds[0], e.bounds[1] + offset,
+                            e.bounds[2], e.bounds[3]),
+                )
+                for e in result.entities
+            ],
+        )
+
+    def _locate_panel(
+        self, battle_crop: Any, pixels
+    ) -> Optional[Tuple[int, BattleDetectionResult]]:
+        """Find the Battle header displaced inside the ROI.
+
+        Scan horizontal strips for the exact header word, then
+        re-detect from each candidate.  Only a candidate that
+        beats the fixed-ROI reading is used by the caller, so a
+        stray "Battle" button/label cannot hijack perception;
+        no confident candidate keeps the honest degraded result.
+        """
+        height, width = len(pixels), len(pixels[0])
+        _, header_px = self.effective_geometry(width)
+        strip_h = max(24, min(48, header_px or 32))
+        step = max(12, strip_h // 2)
+        candidates: List[int] = []
+        y = step
+        while y + 12 <= height:
+            reading = self.ocr_reader.read(
+                _slice(battle_crop, y, min(height, y + strip_h)), psm=6
+            )
+            if reading.available and "battle" in _normalize(
+                reading.text
+            ).split():
+                if not candidates or y - candidates[-1] > strip_h:
+                    candidates.append(y)
+            y += step
+        best: Optional[Tuple[int, BattleDetectionResult]] = None
+        for offset in candidates:
+            candidate = self._detect_once(
+                _slice(battle_crop, offset, height)
+            )
+            if best is None or self._result_score(candidate) > self._result_score(best[1]):
+                best = (offset, candidate)
+        return best
+
+    def _detect_once(self, battle_crop: Any) -> BattleDetectionResult:
         pixels = _to_pixels(battle_crop)
         if not pixels or not pixels[0]:
             return BattleDetectionResult(
@@ -352,14 +469,14 @@ class BattleDetector:
                     ";".join(sorted(set(reasons))),
                     confidence=min(confidences) if confidences else 0.0,
                 ),
-                panel_confirmed or True,
+                panel_confirmed,
             )
         return BattleDetectionResult(
             entities,
             SubsystemQuality.ok(
                 confidence=min(confidences) if confidences else None
             ),
-            True,
+            panel_confirmed,
         )
 
     # -- row reading -----------------------------------------------------

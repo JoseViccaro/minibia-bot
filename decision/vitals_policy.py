@@ -29,7 +29,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from core.models import ModePermissions, PerceptionQuality, PlayerState
 
@@ -51,6 +51,9 @@ class VitalsPolicyConfig:
     mana_burn_min_hp_percent: float = 80.0
     mana_burn_spell: str = "utani hur"
     mana_burn_cooldown_seconds: float = 10.0
+    # Phase-2 profile heal rules (profiles.models.HealRule). Empty =
+    # legacy single-threshold behaviour exactly.
+    heal_rules: Tuple[Any, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -92,6 +95,7 @@ class VitalsDecision:
     hp_percent: Optional[float] = None
     mana_percent: Optional[float] = None
     timestamp: float = 0.0
+    rule_name: Optional[str] = None
 
     @property
     def wants_action(self) -> bool:
@@ -108,6 +112,7 @@ class VitalsDecision:
             "hp_percent": self.hp_percent,
             "mana_percent": self.mana_percent,
             "timestamp": self.timestamp,
+            "rule_name": self.rule_name,
         }
 
 
@@ -117,10 +122,68 @@ class VitalsPolicy:
     def __init__(self, config: Optional[VitalsPolicyConfig] = None) -> None:
         self.config = config or VitalsPolicyConfig()
         self._last_heal_at: Optional[float] = None
+        self._last_rule_heal_at: Dict[str, float] = {}
+        self._last_rule_heal_hp: Dict[str, float] = {}
         self._last_burn_at: Optional[float] = None
         self._last_reliable_hp: Optional[float] = None
         self._last_reliable_hp_at: Optional[float] = None
         self.last_decision: VitalsDecision = VitalsDecision()
+
+
+    # -- heal rules (phase 2) -----------------------------------------
+    @property
+    def _rules(self) -> Tuple[Any, ...]:
+        return tuple(sorted(
+            (r for r in self.config.heal_rules if r.enabled),
+            key=lambda r: r.priority))
+
+    # Live 2026-12-27: rule heal fired 7x in ~9s at a stuck 78.8% HP
+    # reading, mana 92% -> 59%. The bar reading lags the heal, so a
+    # 1s cooldown alone overheals. Same rule may repeat only after
+    # this window, unless HP is emergency-low or clearly falling.
+    REPEAT_GUARD_SECONDS = 2.5
+    REPEAT_FALLING_POINTS = 2.0
+
+    def _rule_cooling(
+        self, rule: Any, now: float, hp: Optional[float] = None
+    ) -> bool:
+        last = self._last_rule_heal_at.get(rule.name)
+        if last is None:
+            return False
+        if now - last < rule.cooldown_ms / 1000.0:
+            return True
+        if hp is None or now - last >= self.REPEAT_GUARD_SECONDS:
+            return False
+        if hp <= self.config.emergency_hp_threshold_percent:
+            return False
+        last_hp = self._last_rule_heal_hp.get(rule.name)
+        if last_hp is not None and hp <= last_hp - self.REPEAT_FALLING_POINTS:
+            return False
+        return True
+
+    def select_heal_rule(
+        self, hp: float, mana: float, now: float
+    ) -> Optional[Any]:
+        """Highest-priority matching rule not on cooldown, or None.
+
+        Used by the fast-heal thread too, so rule priority/cooldown
+        behave identically at 5 Hz and on the full tick.
+        """
+        for rule in self._rules:
+            if hp <= rule.hp_below_percent and mana >= rule.mana_above_percent:
+                if not self._rule_cooling(rule, now, hp):
+                    return rule
+        return None
+
+    def record_rule_heal(
+        self, rule_name: Optional[str], now: float,
+        hp: Optional[float] = None,
+    ) -> None:
+        self._last_heal_at = now
+        if rule_name:
+            self._last_rule_heal_at[rule_name] = now
+            if hp is not None:
+                self._last_rule_heal_hp[rule_name] = hp
 
     def evaluate(
         self,
@@ -142,18 +205,33 @@ class VitalsPolicy:
             # minute, keep healing on cooldown until vitals recover
             # and show HP above threshold. A wasted heal costs mana;
             # a missed one can cost the character.
+            repeat_rule = None
+            if self._rules and self._last_reliable_hp is not None:
+                # Mana is unknown on this path; pick by HP only, the
+                # same bounded repeat as legacy (never blind beyond
+                # the last reliable reading + 60s window).
+                for rule in self._rules:
+                    if self._last_reliable_hp <= rule.hp_below_percent:
+                        repeat_rule = rule
+                        break
+            repeat_cooling = (
+                self._rule_cooling(repeat_rule, timestamp)
+                if repeat_rule is not None else self._cooling_down(
+                    self._last_heal_at, cfg.heal_cooldown_seconds, timestamp))
             if (
                 permissions.can_heal
                 and self._last_reliable_hp is not None
                 and self._last_reliable_hp <= cfg.heal_hp_threshold_percent
                 and self._last_reliable_hp_at is not None
                 and timestamp - self._last_reliable_hp_at <= 60.0
-                and not self._cooling_down(
-                    self._last_heal_at, cfg.heal_cooldown_seconds, timestamp)
+                and not repeat_cooling
+                and (not self._rules or repeat_rule is not None)
             ):
                 decision = VitalsDecision(
                     action=VitalsAction.HEAL,
-                    spell_or_item=cfg.heal_spell_or_item,
+                    spell_or_item=(
+                        repeat_rule.hotkey if repeat_rule
+                        else cfg.heal_spell_or_item),
                     reason="heal_repeat_vitals_unreliable",
                     executable=True,
                     emergency=(
@@ -161,6 +239,7 @@ class VitalsPolicy:
                         <= cfg.emergency_hp_threshold_percent),
                     hp_percent=round(self._last_reliable_hp, 1),
                     timestamp=timestamp,
+                    rule_name=repeat_rule.name if repeat_rule else None,
                 )
                 self.last_decision = decision
                 return decision
@@ -180,8 +259,54 @@ class VitalsPolicy:
         self._last_reliable_hp = hp
         self._last_reliable_hp_at = timestamp
 
-        # 1. Healing first, always.
-        if hp <= cfg.heal_hp_threshold_percent:
+        # 1. Healing first, always. With profile rules, the
+        # highest-priority matching rule (HP + mana conditions, own
+        # cooldown/hotkey) wins; without rules this is exactly the
+        # legacy single-threshold behaviour.
+        if self._rules:
+            matching = [
+                r for r in self._rules
+                if hp <= r.hp_below_percent]
+            if matching:
+                emergency = hp <= cfg.emergency_hp_threshold_percent
+                rule = self.select_heal_rule(hp, mana, timestamp)
+                if rule is None:
+                    # Every matching rule is cooling down or mana
+                    # gated: healing still owns the tick (no combat
+                    # or route movement while a heal is due).
+                    top = matching[0]
+                    blocked = (
+                        "heal_cooldown"
+                        if any(mana >= r.mana_above_percent
+                               for r in matching)
+                        else "mana_below_heal_rule")
+                    decision = VitalsDecision(
+                        action=VitalsAction.HEAL,
+                        spell_or_item=top.hotkey,
+                        reason=f"heal_rule:{top.name}",
+                        executable=False, blocked_reason=blocked,
+                        emergency=emergency,
+                        hp_percent=round(hp, 1),
+                        mana_percent=round(mana, 1),
+                        timestamp=timestamp, rule_name=top.name)
+                    self.last_decision = decision
+                    return decision
+                blocked = None
+                if not permissions.can_heal:
+                    blocked = "mode_does_not_allow_heal"
+                decision = VitalsDecision(
+                    action=VitalsAction.HEAL,
+                    spell_or_item=rule.hotkey,
+                    reason=f"heal_rule:{rule.name}",
+                    executable=blocked is None,
+                    blocked_reason=blocked,
+                    emergency=emergency,
+                    hp_percent=round(hp, 1),
+                    mana_percent=round(mana, 1),
+                    timestamp=timestamp, rule_name=rule.name)
+                self.last_decision = decision
+                return decision
+        elif hp <= cfg.heal_hp_threshold_percent:
             emergency = hp <= cfg.emergency_hp_threshold_percent
             blocked = None
             if not permissions.can_heal:
@@ -249,7 +374,8 @@ class VitalsPolicy:
         """Start the cooldown; call only after successful dispatch."""
         timestamp = decision.timestamp if now is None else now
         if decision.action is VitalsAction.HEAL:
-            self._last_heal_at = timestamp
+            self.record_rule_heal(
+                decision.rule_name, timestamp, decision.hp_percent)
         elif decision.action is VitalsAction.BURN_MANA:
             self._last_burn_at = timestamp
 

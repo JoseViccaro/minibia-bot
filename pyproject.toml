@@ -60,6 +60,7 @@ dashboard = [
 [tool.setuptools]
 packages = [
     "app",
+    "bridge",
     "control",
     "core",
     "decision",

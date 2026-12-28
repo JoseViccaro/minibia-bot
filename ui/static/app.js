@@ -174,6 +174,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (t.profile && typeof renderProfileSummary === "function") {
       renderProfileSummary(t.profile);
     }
+    if (t.script && typeof renderScriptSummary === "function") {
+      renderScriptSummary(t.script);
+    }
 
     // Route
     if (t.route) {
@@ -403,7 +406,10 @@ document.addEventListener("DOMContentLoaded", () => {
       (data.pending_confirmation
         ? " · PAUSED in OBSERVE_ONLY — confirm the character to enable it"
         : " · confirmed") +
-      (data.route_warning ? ` · ⚠ ${data.route_warning}` : "");
+      (data.route_warning ? ` · ⚠ ${data.route_warning}` : "") +
+      ` · heal rules: ${(active.heal_rule_names || []).join(", ") || "none"}` +
+      ` · targeting: ${(active.targeting_creatures || []).join(", ") || "none"}` +
+      ` · script: ${active.cave_script || "none"} (${active.cave_actions || 0} actions)`;
   }
 
   async function refreshProfiles() {
@@ -429,6 +435,8 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await apiCall(`/api/profiles/${profileSelect.value}/select`, "POST");
       renderProfileSummary(res);
+      modeSelect.value = "OBSERVE_ONLY";
+      badgeMode.textContent = "OBSERVE_ONLY";
       logMsg(res.message);
     } catch (e) {}
   });
@@ -437,7 +445,9 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await apiCall("/api/profiles/confirm", "POST");
       renderProfileSummary(res);
-      modeSelect.value = res.requested_mode || modeSelect.value;
+      modeSelect.value = res.requested_mode ||
+        (res.active && res.active.initial_mode) || modeSelect.value;
+      badgeMode.textContent = modeSelect.value;
       logMsg(`${res.message} Press START/RESUME when ready.`);
     } catch (e) {}
   });
@@ -499,7 +509,34 @@ document.addEventListener("DOMContentLoaded", () => {
       logMsg(`Profile ${res.profile.name} saved.` +
         (res.pending_confirmation ? " Re-confirm to re-enable actuation." : ""));
       profileEditor.hidden = true;
-      refreshProfiles();
+      const scriptSummary = document.getElementById("script-summary");
+  function renderScriptSummary(sc) {
+    if (!scriptSummary) return;
+    const cur = sc.current_action
+      ? `${sc.current_action.type}${sc.current_action.label ? ":" + sc.current_action.label : ""}`
+      : "-";
+    scriptSummary.textContent =
+      `Cave script: ${sc.name || "none"} · ${sc.status} · ` +
+      `step ${sc.index}/${sc.total_actions} · ${cur}` +
+      (sc.pause_reason ? ` · ⚠ ${sc.pause_reason}` : "") +
+      (sc.supplies_result ? ` · supplies: ${sc.supplies_result.result}` : "");
+  }
+  window.renderScriptSummary = renderScriptSummary;
+  const scriptBtn = (id, path) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("click", async () => {
+      try {
+        const res = await apiCall(path, "POST");
+        renderScriptSummary(res.script);
+        logMsg(`Cave script: ${res.script.status}`);
+      } catch (e) { logMsg(`Script: ${e.message}`, true); }
+    });
+  };
+  scriptBtn("btn-script-start", "/api/script/start");
+  scriptBtn("btn-script-pause", "/api/script/pause");
+  scriptBtn("btn-script-reset", "/api/script/reset");
+
+  refreshProfiles();
     } catch (e) { logMsg(`Save failed: ${e.message}`, true); }
   });
 

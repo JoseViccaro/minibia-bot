@@ -99,6 +99,18 @@ class CombatConfig:
     # again.  Require this many consecutive reliable empty
     # readings before confirming every hostile dead/gone.
     empty_battle_confirm_ticks: int = 3
+    # Identity hysteresis (live 2026-12-27/28): battle readings
+    # flickered rotworm/rotworm#2/poison-spider in and out, each
+    # shrink/swap looked like a death and F1 (a toggle) was
+    # re-pressed every ~1.4s on the same fight.  A disappearance
+    # or incarnation change must persist this many consecutive
+    # reliable readings before it earns a press/resolution.
+    absent_confirm_ticks: int = 2
+    incarnation_confirm_ticks: int = 2
+    # Never re-press for a "new" target this soon after the last
+    # press while any hostile HP is dropping: damage proves the
+    # toggle is on, whatever identity churn claims.
+    min_new_target_press_interval_seconds: float = 2.5
     target_strategy: TargetStrategy = TargetStrategy.CLOSEST
     max_combat_range: float = 7.0
     # Deprecated: persistent targeting never switches for an HP gap.
@@ -115,6 +127,9 @@ class CombatConfig:
     # window (live 2026-12-26 ~20s beside a full-HP rotworm,
     # active=None). Retry it after this long instead.
     unreachable_sole_hostile_retry_seconds: float = 3.0
+    # Phase-2 profile targeting rules (profiles.models.TargetingRule).
+    # Empty = legacy first-seen queue exactly.
+    targeting_rules: Tuple[Any, ...] = ()
 
     def __post_init__(self) -> None:
         if self.attack_cooldown_ms < 0:
@@ -125,6 +140,10 @@ class CombatConfig:
             )
         if self.empty_battle_confirm_ticks < 1:
             raise ValueError("empty_battle_confirm_ticks must be >= 1")
+        if self.absent_confirm_ticks < 1 or self.incarnation_confirm_ticks < 1:
+            raise ValueError("confirm ticks must be >= 1")
+        if self.min_new_target_press_interval_seconds < 0:
+            raise ValueError("min_new_target_press_interval_seconds must be >= 0")
         if self.max_combat_range <= 0:
             raise ValueError("max_combat_range must be > 0")
         for name in (
@@ -162,6 +181,7 @@ class TargetRecord:
     distance_at_mark: Optional[float] = None
     damaging_while_unreachable: bool = False
     resolved_at: Optional[float] = None
+    absent_streak: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -207,6 +227,11 @@ class CombatManager:
         # and the client target died with it.  The next active
         # target deserves its own press.
         self._press_for_new_incarnation = False
+        self._pending_incarnation_signature: Optional[Tuple[Tuple[str, int], ...]] = None
+        self._pending_incarnation_count = 0
+        self._pending_hp_jump = False
+        self._pending_hp_jump_at: Optional[float] = None
+        self._last_any_press_at: Optional[float] = None
         self._records: Dict[str, TargetRecord] = {}
         self._history: List[TargetRecord] = []  # resolved, newest last
         self._events: List[Dict[str, Any]] = []
@@ -224,6 +249,9 @@ class CombatManager:
         # combat progress and must not let the retry toggle a
         # working attack off.
         self._last_any_hp_progress_at: Optional[float] = None
+        self._last_player_damage_at: Optional[float] = None
+        self._force_resolve_absent = False
+        self._spell_cast_for: Optional[str] = None
 
     # -- basic accessors (pre-existing API) ---------------------------
     @property
@@ -254,6 +282,38 @@ class CombatManager:
             return None
         return self._records.get(self._active_target_id)
 
+
+    # -- targeting rules (phase 2) ------------------------------------
+    def rule_for(self, name: str) -> Optional[Any]:
+        lowered = (name or "").strip().lower()
+        for rule in self.config.targeting_rules:
+            if rule.creature.strip().lower() == lowered:
+                return rule
+        return None
+
+    @property
+    def active_rule(self) -> Optional[Any]:
+        record = self.active_record
+        return self.rule_for(record.entity.name) if record else None
+
+    def _rule_ignored(self, name: str) -> bool:
+        rule = self.rule_for(name)
+        return rule is not None and rule.stance == "ignore"
+
+    def spell_press_reason(self) -> Optional[str]:
+        """Rule spell hotkey to cast once per target engagement."""
+        rule = self.active_rule
+        record = self.active_record
+        if (rule is None or record is None or not rule.spell_hotkey
+                or self._status is not EngagementStatus.ATTACKING
+                or self._spell_cast_for == record.entity.id):
+            return None
+        return rule.spell_hotkey
+
+    def record_spell_cast(self) -> None:
+        record = self.active_record
+        self._spell_cast_for = record.entity.id if record else None
+
     def can_attack(self, timestamp: Optional[float] = None) -> bool:
         now = time.time() if timestamp is None else timestamp
         cooldown_sec = self.config.attack_cooldown_ms / 1000.0
@@ -272,6 +332,10 @@ class CombatManager:
         self._engaged_target_id = None
         self._last_press_at = None
         self._retry_count = 0
+        self._spell_cast_for = None
+        # Explicit reset (pause/mode switch) means toggle state
+        # is unknown: the next press must not be hysteresis-held.
+        self._last_any_press_at = None
 
     def attack_press_reason(
         self, timestamp: Optional[float] = None
@@ -310,6 +374,14 @@ class CombatManager:
         if not self.can_attack(now):
             return None
         if self._engaged_target_id != record.entity.id:
+            if (
+                self._last_any_press_at is not None
+                and now - self._last_any_press_at
+                < self.config.min_new_target_press_interval_seconds
+                and self._last_any_hp_progress_at is not None
+                and self._last_any_hp_progress_at > self._last_any_press_at
+            ):
+                return None
             return "new_target"
         if self._last_press_at is None:
             return "new_target"
@@ -350,6 +422,7 @@ class CombatManager:
             self._retry_count = 0
         self._engaged_target_id = engaged
         self._last_press_at = now
+        self._last_any_press_at = now
         record = self._records.get(target_id or self._active_target_id or "")
         if record is not None:
             if record.attacks_dispatched == 0:
@@ -394,7 +467,13 @@ class CombatManager:
         is what the agent uses. Unreachable-marked hostiles are skipped.
         """
         valid = [h for h in hostiles if self._in_scope(player_pos, h)
-                 and not self._is_unreachable(h.id)]
+                 and not self._is_unreachable(h.id)
+                 and not self._rule_ignored(h.name)]
+        if self.config.targeting_rules and valid:
+            return min(valid, key=lambda h: (
+                self.rule_for(h.name).priority
+                if self.rule_for(h.name) else 1000,
+                self._distance(player_pos, h)))
         if not valid:
             return None
         strategy = self.config.target_strategy
@@ -456,6 +535,11 @@ class CombatManager:
         if not battle_reliable:
             return self._status
 
+        if self.config.targeting_rules:
+            # Ignored-by-rule creatures are not attackers: they
+            # neither queue nor block route/script progress.
+            hostiles = [h for h in hostiles
+                        if not self._rule_ignored(h.name)]
         if hostiles:
             self._empty_reliable_streak = 0
         elif self._records or self._active_target_id is not None:
@@ -472,6 +556,7 @@ class CombatManager:
             ):
                 return self._status
             self._empty_reliable_streak = 0
+            self._force_resolve_absent = True
 
         present = {h.id: h for h in hostiles}
         # Composition signature by creature name+count, not id:
@@ -494,29 +579,76 @@ class CombatManager:
             self._last_battle_change_at = now
         if composition_changed and self._prev_battle_signature is not None:
             prev_total = sum(c for _, c in self._prev_battle_signature)
-            # A shrink (or a same-size composition swap) means
-            # something died: the active stable id may now be a
-            # different individual and the client-side target is
-            # gone, so the next active target gets its own press.
-            # A pure arrival does not press (that would toggle a
-            # working attack off); it only re-anchors progress.
+            # A shrink (or a same-size composition swap) may mean
+            # something died -- or merely that OCR flickered an
+            # entity in/out (live churn re-pressed F1 every tick
+            # or two).  Require the new composition to persist
+            # for incarnation_confirm_ticks reliable readings
+            # before earning a press.  A pure arrival never
+            # presses; it only re-anchors progress.
             if len(hostiles) <= prev_total and hostiles:
+                if self._pending_incarnation_signature == signature:
+                    self._pending_incarnation_count += 1
+                else:
+                    self._pending_incarnation_signature = signature
+                    self._pending_incarnation_count = 1
+                if (
+                    self._pending_incarnation_count
+                    >= self.config.incarnation_confirm_ticks
+                ):
+                    self._press_for_new_incarnation = True
+                    self._pending_incarnation_signature = None
+                    self._pending_incarnation_count = 0
+            else:
+                self._pending_incarnation_signature = None
+                self._pending_incarnation_count = 0
+        elif (
+            self._pending_incarnation_signature is not None
+            and signature == self._pending_incarnation_signature
+            and hostiles
+        ):
+            self._pending_incarnation_count += 1
+            if (
+                self._pending_incarnation_count
+                >= self.config.incarnation_confirm_ticks
+            ):
                 self._press_for_new_incarnation = True
+                self._pending_incarnation_signature = None
+                self._pending_incarnation_count = 0
+        prev_total = (
+            sum(c for _, c in self._prev_battle_signature)
+            if self._prev_battle_signature is not None else len(hostiles)
+        )
         self._prev_battle_signature = signature
         self._prev_present_ids = set(present)
         player_damaged = (
             self._prev_player_hp_percent is not None
             and player.hp_percentage < self._prev_player_hp_percent
         )
+        if player_damaged:
+            self._last_player_damage_at = now
         self._prev_player_hp_percent = player.hp_percentage
 
         self._ingest(player, present, now)
-        self._resolve_absent(present, now)
+        self._resolve_absent(present, now, prev_total=prev_total)
+        self._force_resolve_absent = False
         self._handle_unreachable(player, present, now, player_damaged)
         if evaluate_evidence:
             self._evaluate_unreachable_evidence(
                 player, now, can_move, position_reliable
             )
+        if self._pending_hp_jump and self._pending_hp_jump_at is not None and now > self._pending_hp_jump_at:
+            # Confirm only if the jump persisted a further
+            # reliable reading without HP progress (progress
+            # proves the toggle is already hitting something).
+            if (
+                self._last_any_hp_progress_at is not None
+                and self._last_any_hp_progress_at >= now - 0.001
+            ):
+                self._pending_hp_jump = False
+            elif not composition_changed:
+                self._press_for_new_incarnation = True
+                self._pending_hp_jump = False
         self._pick_active(player, now, position_reliable)
         if self._press_for_new_incarnation:
             self._press_for_new_incarnation = False
@@ -539,6 +671,8 @@ class CombatManager:
         self, player: PlayerState, present: Dict[str, Entity], now: float
     ) -> None:
         for hostile in present.values():
+            if self._rule_ignored(hostile.name):
+                continue
             record = self._records.get(hostile.id)
             if record is None:
                 self._sequence += 1
@@ -576,9 +710,13 @@ class CombatManager:
                     record.unreachable_until = None
                     record.damaging_while_unreachable = False
                 if self._active_target_id == hostile.id:
-                    self._press_for_new_incarnation = True
+                    # Same hysteresis as composition changes: a
+                    # one-tick HP jump can be identity churn.
+                    self._pending_hp_jump = True
+                    self._pending_hp_jump_at = now
             record.entity = hostile
             record.last_seen_at = now
+            record.absent_streak = 0
             if hostile.hp_percentage < record.best_hp_percent - 0.1:
                 record.best_hp_percent = hostile.hp_percentage
                 record.last_hp_progress_at = now
@@ -604,14 +742,28 @@ class CombatManager:
                 # lost, not dead; it must not block the route forever.
                 self._resolve(record, TargetState.LOST, now, keep=True)
 
-    def _resolve_absent(self, present: Dict[str, Entity], now: float) -> None:
+    def _resolve_absent(self, present: Dict[str, Entity], now: float, prev_total: Optional[int] = None) -> None:
         for target_id, record in list(self._records.items()):
             if target_id in present:
                 continue
             if record.state is TargetState.CONFIRMED_DEAD_OR_GONE:
                 continue
-            # Reliable reading without it: confirmed dead or gone.
-            # (Unreliable readings never reach here.)
+            # One reliable reading without it can be OCR flicker
+            # (entity returns next tick under the same id);
+            # resolving instantly churned identity and F1.
+            # Require absent_confirm_ticks consecutive absences.
+            record.absent_streak += 1
+            known = prev_total if prev_total is not None else len(present)
+            # A genuine shrink (fewer hostiles than known) is a
+            # death: resolve now so the queue advances.  Same/
+            # larger total with one id missing is identity churn
+            # (swap/flicker): require confirmation.
+            if (
+                not self._force_resolve_absent
+                and len(present) >= known
+                and record.absent_streak < self.config.absent_confirm_ticks
+            ):
+                continue
             self._resolve(record, TargetState.CONFIRMED_DEAD_OR_GONE, now)
 
     def _resolve(
@@ -727,6 +879,16 @@ class CombatManager:
         self, record: TargetRecord, reason: UnreachableReason,
         player: PlayerState, now: float,
     ) -> None:
+        rule = self.rule_for(record.entity.name)
+        if rule is not None and not rule.ignore_if_unreachable:
+            # Profile says never ignore this creature: keep it
+            # active/queued and restart evidence instead of parking.
+            record.last_hp_progress_at = now
+            record.blocked_steps = 0
+            record.approach_last_progress_at = now
+            self._event("unreachable_suppressed_by_rule", record, now,
+                        reason=reason.value)
+            return
         record.state = TargetState.UNREACHABLE
         record.unreachable_reason = reason
         record.unreachable_since = now
@@ -805,7 +967,7 @@ class CombatManager:
             )
             self._mark_unreachable(record, reason, player, now)
 
-    def _queue(self, player: PlayerState) -> List[TargetRecord]:
+    def _queue(self, player: PlayerState, now: Optional[float] = None) -> List[TargetRecord]:
         queued = [
             r for r in self._records.values()
             if r.state in (
@@ -814,6 +976,27 @@ class CombatManager:
                 TargetState.ATTACKING,
             )
         ]
+        if self.config.targeting_rules:
+            now = time.time() if now is None else now
+            def _engageable(r: TargetRecord) -> bool:
+                rule = self.rule_for(r.entity.name)
+                if rule is None or not rule.only_if_attacking:
+                    return True
+                if r.state in (TargetState.APPROACHING,
+                               TargetState.ATTACKING):
+                    return True
+                return (
+                    self._last_player_damage_at is not None
+                    and now - self._last_player_damage_at <= 10.0)
+            queued = [r for r in queued if _engageable(r)]
+            # Rule priority first (lower wins), then appearance
+            # order. Persistence still holds: _pick_active keeps a
+            # live active target instead of toggling to a newcomer.
+            queued.sort(key=lambda r: (
+                self.rule_for(r.entity.name).priority
+                if self.rule_for(r.entity.name) else 1000,
+                r.sequence))
+            return queued
         priority = self.config.target_queue_priority
         if priority is TargetQueuePriority.LOWEST_HP:
             queued.sort(key=lambda r: (
@@ -838,7 +1021,7 @@ class CombatManager:
             TargetState.APPROACHING,
             TargetState.ATTACKING,
         ):
-            queue = self._queue(player)
+            queue = self._queue(player, now)
             record = queue[0] if queue else None
         if record is None:
             self._active_target_id = None
@@ -913,6 +1096,14 @@ class CombatManager:
             "engaged_target_id": self._engaged_target_id,
             "queue_priority": self.config.target_queue_priority.value,
             "active_target": active.to_dict() if active else None,
+            "active_rule": (
+                {"creature": self.active_rule.creature,
+                 "priority": self.active_rule.priority,
+                 "stance": self.active_rule.stance,
+                 "spell_hotkey": self.active_rule.spell_hotkey,
+                 "loot": self.active_rule.loot}
+                if self.active_rule else None),
+            "targeting_rules": len(self.config.targeting_rules),
             "queue": queue,
             "unreachable": unreachable,
             "damaging_unreachable": [

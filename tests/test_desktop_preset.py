@@ -72,7 +72,10 @@ class TestDesktopPreset(unittest.TestCase):
             battle = bounds["battle_list"]
             self.assertGreater(battle.left, width * 0.80)
             self.assertGreater(battle.top, height * 0.50)
-            self.assertLess(battle.top + battle.height, height * 0.80)
+            # Battle ROI extends to the frame bottom; the
+            # detector locates the header dynamically when an
+            # open backpack displaces the panel.
+            self.assertLessEqual(battle.top + battle.height, height)
             chat = bounds["chat"]
             self.assertGreater(chat.top, height * 0.80)
             self.assertLess(chat.left, width * 0.20)

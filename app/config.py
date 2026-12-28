@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from core.models import BotMode, Position
 
@@ -214,6 +214,13 @@ class BotConfig:
     # OBSERVE_ONLY until confirmed in the dashboard.
     profiles_path: str = "data/profiles.json"
     active_profile: Optional[str] = None
+    # Phase-2 rule/script engines, populated only from a character
+    # profile (profiles.models objects). Empty/None = legacy .env
+    # behaviour exactly: single heal threshold, first-seen targeting,
+    # recorded route only.
+    heal_rules: Tuple[Any, ...] = ()
+    targeting_rules: Tuple[Any, ...] = ()
+    cave_script: Optional[Any] = None
 
     combat_attack_cooldown_ms: int = 1000
     # Attack hotkey toggles targeting: press once per target,
@@ -504,6 +511,7 @@ class BotConfig:
             unreachable_sole_hostile_retry_seconds=(
                 self.unreachable_sole_hostile_retry_seconds
             ),
+            targeting_rules=self.targeting_rules,
         )
 
     @property
@@ -521,6 +529,7 @@ class BotConfig:
             mana_burn_min_hp_percent=self.mana_burn_min_hp_percent,
             mana_burn_spell=self.mana_burn_spell,
             mana_burn_cooldown_seconds=self.mana_burn_cooldown_ms / 1000.0,
+            heal_rules=self.heal_rules,
         )
 
     @property
@@ -604,8 +613,15 @@ class BotConfig:
         return rois
 
     def make_battle_detector(self) -> "BattleDetector":
+        import logging
+
         from perception.battle_detector import BattleDetector
-        from perception.ocr import default_ocr_reader
+        from perception.ocr import default_ocr_reader, ocr_engine_name
+
+        _reader = default_ocr_reader(
+            enabled=self.ocr_enabled, language=self.ocr_language)
+        logging.getLogger("minibia.agent").info(
+            "OCR engine: %s", ocr_engine_name(_reader))
 
         # Desktop cards measured ~112px under a ~60px header; only
         # replace the generic defaults, explicit env values win.
@@ -640,9 +656,7 @@ class BotConfig:
             reference_width=reference_width,
             scale_row_height=scale_row,
             scale_header_height=scale_header,
-            ocr_reader=default_ocr_reader(
-                enabled=self.ocr_enabled, language=self.ocr_language
-            ),
+            ocr_reader=_reader,
             known_creature_names=self.known_creature_names,
             known_npc_names=self.known_npc_names,
             known_summon_names=self.known_summon_names,

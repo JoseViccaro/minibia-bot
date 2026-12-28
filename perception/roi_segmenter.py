@@ -125,7 +125,7 @@ def web_client_desktop_rois() -> Dict[str, ROIDefinition]:
     rois = dict(DEFAULT_ROIS)
     rois[ROIType.VIEWPORT.value] = roi(ROIType.VIEWPORT.value, 365, 70, 1650, 1255)
     rois[ROIType.VITALS.value] = roi(ROIType.VITALS.value, 2055, 428, 375, 86)
-    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 2055, 900, 375, 395)
+    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 2055, 900, 375, 796)
     rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 2055, 1365, 375, 325)
     rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 365, 1430, 1650, 260)
     rois[ROIType.MINIMAP.value] = roi(ROIType.MINIMAP.value, 2055, 78, 350, 340)
@@ -138,7 +138,10 @@ def web_client_desktop_fullscreen_rois() -> Dict[str, ROIDefinition]:
     Logical frame 1470x956 (screenshot 2932x1866): left panels end
     ~x178, chat starts there with tabs on top, right column battle
     panel header at y474 with 44px monster cards under a 26px
-    header, backpack below at y769.  The windowed web_desktop
+    header, backpack below at y769.  Battle ROI extends to the
+    frame bottom and the detector locates the Battle header
+    dynamically, so an open backpack displacing the panel does
+    not sink perception.  The windowed web_desktop
     preset misaligns here (battle ROI fell on the cards without
     the header; chat tab centres shifted by one tab), so fullscreen
     is its own layout: keep the game fullscreen with Battle open.
@@ -154,7 +157,7 @@ def web_client_desktop_fullscreen_rois() -> Dict[str, ROIDefinition]:
     # vitals ROI sat below the bars (equipment), reading HP 0% and
     # then FAILED -- healing stopped after one cast, near death.
     rois[ROIType.VITALS.value] = roi(ROIType.VITALS.value, 1245, 246, 213, 40)
-    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1227, 474, 224, 295)
+    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1227, 474, 224, 482)
     rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 1227, 769, 224, 183)
     rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 178, 806, 1049, 146)
     return rois
@@ -172,7 +175,10 @@ def web_client_desktop_safari_rois() -> Dict[str, ROIDefinition]:
     visible the window sits ~25px lower (2026-12-26 11:43 capture,
     1 Rotworm, Console active) than without it (11:31 capture);
     detectors anchor on the HP bar / scan tab-strip offsets so
-    both variants read.  Keep Safari maximised, Battle open.
+    both variants read.  Battle ROI extends to the frame bottom;
+    the detector locates the Battle header dynamically when an
+    open Main Backpack pushes it down (live 2026-12-27).
+    Keep Safari maximised, Battle open.
     """
     W, H = 1470, 956
     def roi(name, x, y, w, h):
@@ -181,7 +187,7 @@ def web_client_desktop_safari_rois() -> Dict[str, ROIDefinition]:
     rois = web_client_desktop_rois()
     rois[ROIType.VIEWPORT.value] = roi(ROIType.VIEWPORT.value, 285, 111, 880, 649)
     rois[ROIType.VITALS.value] = roi(ROIType.VITALS.value, 1245, 283, 213, 44)
-    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1245, 520, 225, 340)
+    rois[ROIType.BATTLE_LIST.value] = roi(ROIType.BATTLE_LIST.value, 1245, 520, 225, 422)
     rois[ROIType.INVENTORY.value] = roi(ROIType.INVENTORY.value, 1245, 831, 225, 111)
     rois[ROIType.CHAT.value] = roi(ROIType.CHAT.value, 215, 803, 1030, 165)
     rois[ROIType.MINIMAP.value] = roi(ROIType.MINIMAP.value, 1245, 111, 225, 166)
