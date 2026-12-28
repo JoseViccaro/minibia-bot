@@ -421,5 +421,85 @@ class TestUninstaller(unittest.TestCase):
                 uninstaller.stop_running(support, wait_seconds=0.1))
 
 
+class TestDependencyInstall(unittest.TestCase):
+    """Step 4/6 must not abort over optional OCR (2026-12-28)."""
+
+    def _fake(self, tmp):
+        home = Path(tmp)
+        repo = home / "Documents" / "minibia-bot"
+        runtime = home / "runtime"
+        for base in (repo, runtime):
+            site = base / ".venv" / "lib" / "python3.9" / "site-packages"
+            site.mkdir(parents=True)
+        return home, repo, runtime
+
+    def test_optional_ocr_failure_warns_and_installs(self):
+        installer = _load_installer()
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo, runtime = self._fake(tmp)
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                joined = " ".join(cmd)
+                if "ocrmac" in joined:
+                    return MagicMock(
+                        returncode=1, stdout="",
+                        stderr="ERROR: No matching distribution "
+                               "found for ocrmac")
+                return MagicMock(returncode=0, stdout="ok",
+                                 stderr="")
+
+            with patch.object(installer, "_run", fake_run):
+                ok, warnings, error = installer.install_dependencies(
+                    runtime, repo, home)
+            self.assertTrue(ok)
+            self.assertEqual(error, "")
+            self.assertTrue(any("OCR nativo" in w for w in warnings))
+            log = (installer.support_dir(home) / "install.log")
+            self.assertIn("ocrmac", log.read_text())
+
+    def test_core_failure_retries_and_shows_real_pip_lines(self):
+        installer = _load_installer()
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo, runtime = self._fake(tmp)
+            pip_calls = []
+
+            def fake_run(cmd, **kwargs):
+                if "pip" in cmd:
+                    pip_calls.append(cmd)
+                    return MagicMock(
+                        returncode=1, stdout="",
+                        stderr="ERROR: wheel build failed xyz")
+                return MagicMock(returncode=1, stdout="",
+                                 stderr="ModuleNotFoundError")
+
+            with patch.object(installer, "_run", fake_run):
+                ok, _warnings, error = installer.install_dependencies(
+                    runtime, repo, home)
+            self.assertFalse(ok)
+            self.assertEqual(len(pip_calls), 2)  # one retry
+            self.assertIn("wheel build failed xyz", error)
+            self.assertNotIn("sin internet", error)
+            self.assertIn("install.log", error)
+
+    def test_seed_copies_packages_but_not_editable_pointers(self):
+        installer = _load_installer()
+        with tempfile.TemporaryDirectory() as tmp:
+            _home, repo, runtime = self._fake(tmp)
+            src = (repo / ".venv" / "lib" / "python3.9"
+                   / "site-packages")
+            (src / "fastapi").mkdir()
+            (src / "__editable__.minibia.pth").write_text(
+                "/Users/x/Documents/minibia-bot")
+            copied = installer.seed_site_packages(repo, runtime)
+            dst = (runtime / ".venv" / "lib" / "python3.9"
+                   / "site-packages")
+            self.assertEqual(copied, 1)
+            self.assertTrue((dst / "fastapi").is_dir())
+            self.assertFalse(
+                (dst / "__editable__.minibia.pth").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

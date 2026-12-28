@@ -130,6 +130,115 @@ def ensure_runtime_venv(runtime: Path, base_python: str):
 
 
 
+# Dependencies MANUAL_ASSIST truly needs: dashboard + screen
+# capture/vitals. Native OCR (ocrmac/pytesseract) is optional:
+# on Jose's Python 3.9 `pip install .[dashboard,perception]`
+# failed at step 4/6 (2026-12-28) and aborted the whole
+# install. Optional extras must never block the app.
+CORE_REQUIREMENTS = [".[dashboard]", "numpy>=1.20.0",
+                     "opencv-python>=4.7.0", "Pillow>=9.0.0",
+                     "mss>=9.0.0"]
+OPTIONAL_REQUIREMENTS = ["pytesseract>=0.3.10",
+                         "ocrmac>=1.0; sys_platform == 'darwin'"]
+
+
+def _site_packages(venv: Path) -> Path | None:
+    for candidate in sorted(venv.glob("lib/python*/site-packages")):
+        return candidate
+    return None
+
+
+def seed_site_packages(repo: Path, runtime: Path) -> int:
+    """Copy already-installed packages from the Documents venv.
+
+    Same interpreter creates both venvs, so binaries match.
+    This makes the install work even if pip cannot reach the
+    network or a wheel is unavailable for this Python.
+    Returns how many top-level entries were copied.
+    """
+    src = _site_packages(repo / ".venv")
+    dst = _site_packages(runtime / ".venv")
+    if src is None or dst is None or src == dst:
+        return 0
+    copied = 0
+    for entry in src.iterdir():
+        # Editable-install pointers reference ~/Documents:
+        # importing through them would hit TCC again.
+        if entry.name.startswith("__editable__"):
+            continue
+        target = dst / entry.name
+        if target.exists():
+            continue
+        if entry.is_dir():
+            shutil.copytree(entry, target, symlinks=True)
+        else:
+            shutil.copy2(entry, target)
+        copied += 1
+    return copied
+
+
+def _pip_install(python: Path, requirements, runtime: Path,
+                 log: Path):
+    """One pip run, full output appended to install.log."""
+    cmd = [str(python), "-m", "pip", "install", *requirements]
+    result = _run(cmd, cwd=str(runtime))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(f"\n$ {' '.join(cmd)}\n")
+        fh.write(result.stdout or "")
+        fh.write(result.stderr or "")
+        fh.write(f"[pip exit {result.returncode}]\n")
+    return result
+
+
+def _last_lines(text: str, count: int = 6) -> str:
+    lines = [line for line in (text or "").splitlines()
+             if line.strip()]
+    return "\n".join(lines[-count:])
+
+
+def install_dependencies(runtime: Path, repo: Path, home: Path):
+    """(ok, warnings, error): core first, OCR optional.
+
+    Retries the core install once. If pip still fails but the
+    seeded packages import, the app installs with a warning
+    instead of aborting. Real pip output lands in install.log
+    and the error shows its last lines, never a guessed cause.
+    """
+    python = runtime / ".venv" / "bin" / "python"
+    log = support_dir(home) / "install.log"
+    warnings = []
+    seeded = seed_site_packages(repo, runtime)
+    if seeded:
+        _step(f"   Reutilizados {seeded} paquetes ya instalados.")
+    result = _pip_install(python, CORE_REQUIREMENTS, runtime, log)
+    if result.returncode != 0:
+        _step("   Reintentando la instalación de dependencias...")
+        result = _pip_install(python, CORE_REQUIREMENTS, runtime, log)
+    if result.returncode != 0:
+        probe = _run([str(python), "-c",
+                      "import fastapi, uvicorn, numpy, cv2, "
+                      "PIL, mss"])
+        if probe.returncode != 0:
+            detail = _last_lines(
+                (result.stdout or "") + (result.stderr or ""))
+            return False, warnings, (
+                "No pude instalar las dependencias imprescindibles. "
+                f"Registro completo: {log}\nÚltimas líneas:\n"
+                + detail)
+        warnings.append(
+            "pip no pudo completar, pero los paquetes ya "
+            "instalados funcionan; sigo con esos.")
+    optional = _pip_install(
+        python, OPTIONAL_REQUIREMENTS, runtime, log)
+    if optional.returncode != 0:
+        warnings.append(
+            "OCR nativo no instalado (opcional): la curación "
+            "funciona igual; battle/chat pueden leer peor. "
+            f"Detalle en {log}.")
+    return True, warnings, ""
+
+
 def app_executable_script(repo: Path, stop: bool = False,
                           home: Path | None = None) -> str:
     python = repo / ".venv" / "bin" / "python"
@@ -339,14 +448,11 @@ def main() -> int:
         return _fail(error)
 
     _step("4/6 Instalando dependencias (puede tardar un poco)...")
-    pip = _run([str(runtime_python), "-m", "pip", "install",
-                "-e", ".[dashboard,perception]", "-q"],
-               cwd=str(runtime))
-    if pip.returncode != 0 and venv_created:
-        return _fail(
-            "No pude instalar las dependencias (¿sin internet?). "
-            "Reintenta con conexión; tu configuración quedó "
-            "respaldada.")
+    ok, warnings, error = install_dependencies(runtime, repo, home)
+    for warning in warnings:
+        _step("   Aviso: " + warning)
+    if not ok:
+        return _fail(error + "\nTu configuración quedó respaldada.")
 
     _step("5/6 Creando las apps en ~/Applications...")
     apps_dir = home / "Applications"
