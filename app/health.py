@@ -55,9 +55,10 @@ def _macos_permission_checks(
             "Sin permiso de Accesibilidad: macOS descarta las "
             "pulsaciones y el bot no puede curar.",
             "" if trusted else
-            "Ajustes del Sistema > Privacidad y seguridad > "
-            "Accesibilidad: activa «Minibia Assist» (o el Python "
-            "del bot) y reabre la app.",
+            "La app pide este permiso al abrirse y macOS la "
+            "añade a Privacidad y seguridad > Accesibilidad: "
+            "activa el interruptor de «Minibia Assist» y "
+            "reabre la app.",
         ))
     except Exception as exc:  # pragma: no cover - macOS only path
         checks.append(HealthCheck(
@@ -80,9 +81,10 @@ def _macos_permission_checks(
             "Sin permiso de Grabación de pantalla: el bot no ve "
             "el juego y no curará.",
             "" if granted else
-            "Ajustes del Sistema > Privacidad y seguridad > "
-            "Grabación de pantalla: activa «Minibia Assist» (o el "
-            "Python del bot) y reabre la app.",
+            "La app pide este permiso al abrirse y macOS la "
+            "añade a Privacidad y seguridad > Grabación de "
+            "pantalla: activa el interruptor de «Minibia "
+            "Assist» y reabre la app.",
         ))
     except Exception as exc:  # pragma: no cover - macOS only path
         checks.append(HealthCheck(
@@ -93,6 +95,154 @@ def _macos_permission_checks(
             "Grabación de pantalla.",
         ))
     return checks
+
+
+def _ax_trusted_with_prompt(
+    load_cdll: Callable[[str], Any] = ctypes.CDLL,
+) -> bool:
+    """AXIsProcessTrustedWithOptions(prompt=True) via ctypes.
+
+    Newer macOS has no "+" button in Privacy > Accessibility:
+    only apps that have *requested* the permission appear in the
+    list.  Calling this once at startup registers Minibia Assist
+    there (and shows the system prompt) so Jose can flip the
+    switch.  Returns whether the process is trusted now.
+    """
+    app_services = load_cdll(
+        "/System/Library/Frameworks/ApplicationServices.framework/"
+        "ApplicationServices"
+    )
+    core_foundation = load_cdll(
+        "/System/Library/Frameworks/CoreFoundation.framework/"
+        "CoreFoundation"
+    )
+    cf_string_create = core_foundation.CFStringCreateWithCString
+    cf_string_create.restype = ctypes.c_void_p
+    cf_string_create.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    # kCFStringEncodingUTF8 = 0x08000100.
+    key = cf_string_create(
+        None, b"AXTrustedCheckOptionPrompt", 0x08000100)
+    if not key:
+        raise OSError("CFStringCreateWithCString failed")
+    try:
+        true_value = ctypes.c_void_p.in_dll(
+            core_foundation, "kCFBooleanTrue").value
+        keys = (ctypes.c_void_p * 1)(key)
+        values = (ctypes.c_void_p * 1)(true_value)
+        cf_dict_create = core_foundation.CFDictionaryCreate
+        cf_dict_create.restype = ctypes.c_void_p
+        cf_dict_create.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p), ctypes.c_long,
+            ctypes.c_void_p, ctypes.c_void_p]
+        # NULL callbacks: no retain/release; key/value outlive
+        # the call below, which is all we need.
+        options = cf_dict_create(None, keys, values, 1, None, None)
+        if not options:
+            raise OSError("CFDictionaryCreate failed")
+        try:
+            ax_with_options = (
+                app_services.AXIsProcessTrustedWithOptions)
+            ax_with_options.restype = ctypes.c_bool
+            ax_with_options.argtypes = [ctypes.c_void_p]
+            return bool(ax_with_options(options))
+        finally:
+            core_foundation.CFRelease(
+                ctypes.c_void_p(options))
+    finally:
+        core_foundation.CFRelease(ctypes.c_void_p(key))
+
+
+def _cg_request_screen_capture(
+    load_cdll: Callable[[str], Any] = ctypes.CDLL,
+) -> bool:
+    """CGRequestScreenCaptureAccess: prompt + list registration."""
+    quartz = load_cdll(
+        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+    )
+    quartz.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+    return bool(quartz.CGRequestScreenCaptureAccess())
+
+
+def request_macos_permissions(
+    *,
+    system: Optional[str] = None,
+    load_cdll: Callable[[str], Any] = ctypes.CDLL,
+    ax_trusted: Optional[Callable[[], bool]] = None,
+    ax_prompt: Optional[Callable[[], bool]] = None,
+    screen_preflight: Optional[Callable[[], bool]] = None,
+    screen_request: Optional[Callable[[], bool]] = None,
+) -> List[Dict[str, str]]:
+    """Ask macOS for the two permissions, once per app start.
+
+    Without asking, the app never appears in Privacy &
+    Security > Accessibility / Screen Recording on newer macOS
+    (there is no "+" to add it by hand), so Jose could not grant
+    anything.  Already-granted permissions are not re-asked.
+    Never raises: a failed request is reported as unknown and
+    the health banner keeps saying what is missing.
+    """
+    system = system if system is not None else platform.system()
+    if system != "Darwin":
+        return []
+    results: List[Dict[str, str]] = []
+
+    def _check(name: str, label: str,
+               granted_now: Callable[[], bool],
+               request: Callable[[], bool]) -> None:
+        try:
+            if granted_now():
+                results.append({
+                    "name": name, "status": "granted",
+                    "message": f"Permiso de {label} concedido."})
+                return
+            now_granted = bool(request())
+        except Exception as exc:
+            results.append({
+                "name": name, "status": "unknown",
+                "message": (
+                    f"No se pudo solicitar el permiso de {label} "
+                    f"({type(exc).__name__}); el panel seguirá "
+                    "avisando si falta.")})
+            return
+        results.append({
+            "name": name,
+            "status": "granted" if now_granted else "requested",
+            "message": (
+                f"Permiso de {label} concedido." if now_granted else
+                f"Permiso de {label} solicitado a macOS: "
+                "«Minibia Assist» debe aparecer ahora en "
+                "Privacidad y seguridad para activar su "
+                "interruptor; después reabre la app."),
+        })
+
+    def _default_ax_trusted() -> bool:
+        app_services = load_cdll(
+            "/System/Library/Frameworks/"
+            "ApplicationServices.framework/ApplicationServices")
+        app_services.AXIsProcessTrusted.restype = ctypes.c_bool
+        return bool(app_services.AXIsProcessTrusted())
+
+    def _default_screen_preflight() -> bool:
+        quartz = load_cdll(
+            "/System/Library/Frameworks/CoreGraphics.framework/"
+            "CoreGraphics")
+        quartz.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        return bool(quartz.CGPreflightScreenCaptureAccess())
+
+    _check(
+        "accessibility", "Accesibilidad",
+        ax_trusted or _default_ax_trusted,
+        ax_prompt or (lambda: _ax_trusted_with_prompt(load_cdll)),
+    )
+    _check(
+        "screen_recording", "Grabación de pantalla",
+        screen_preflight or _default_screen_preflight,
+        screen_request or (
+            lambda: _cg_request_screen_capture(load_cdll)),
+    )
+    return results
 
 
 def check_port_available(host: str, port: int) -> HealthCheck:

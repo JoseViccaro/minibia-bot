@@ -19,7 +19,9 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app.config import BotConfig
-from app.health import HealthCheck, collect_health
+from app.health import (
+    HealthCheck, collect_health, request_macos_permissions,
+)
 from app.launcher import (
     RestartPolicy, backup_config, dashboard_url, write_login_code,
 )
@@ -72,6 +74,60 @@ class TestHealthChecks(unittest.TestCase):
         self.assertEqual(by_name["heal_key"]["status"], "warn")
         self.assertEqual(
             by_name["platform_permissions"]["status"], "unknown")
+
+
+class TestRequestMacosPermissions(unittest.TestCase):
+    """Newer macOS: no "+" in Privacy lists; the app must ask
+    or it never appears there for Jose to grant (2026-12-28)."""
+
+    def test_missing_permissions_are_requested_once(self):
+        calls = []
+        results = request_macos_permissions(
+            system="Darwin",
+            ax_trusted=lambda: False,
+            ax_prompt=lambda: calls.append("ax") or False,
+            screen_preflight=lambda: False,
+            screen_request=lambda: calls.append("screen") or False,
+        )
+        self.assertEqual(calls, ["ax", "screen"])
+        self.assertEqual(
+            [r["status"] for r in results],
+            ["requested", "requested"])
+        for result in results:
+            self.assertIn("Privacidad y seguridad",
+                          result["message"])
+
+    def test_granted_permissions_are_not_reasked(self):
+        def forbidden():
+            raise AssertionError("must not prompt when granted")
+        results = request_macos_permissions(
+            system="Darwin",
+            ax_trusted=lambda: True,
+            ax_prompt=forbidden,
+            screen_preflight=lambda: True,
+            screen_request=forbidden,
+        )
+        self.assertEqual(
+            [r["status"] for r in results],
+            ["granted", "granted"])
+
+    def test_request_failure_never_raises(self):
+        def boom():
+            raise OSError("no framework")
+        results = request_macos_permissions(
+            system="Darwin",
+            ax_trusted=lambda: False,
+            ax_prompt=boom,
+            screen_preflight=boom,
+            screen_request=boom,
+        )
+        self.assertEqual(
+            [r["status"] for r in results],
+            ["unknown", "unknown"])
+
+    def test_non_macos_is_a_noop(self):
+        self.assertEqual(
+            request_macos_permissions(system="Linux"), [])
 
 
 class TestHealBlockers(unittest.TestCase):

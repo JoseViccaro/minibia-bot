@@ -39,10 +39,15 @@ y registros (borra solo el código y el entorno del runtime);
 
 ## Primera vez: permisos
 
-Al lanzarse como app, macOS puede pedir de nuevo **Accesibilidad**
-y **Grabación de pantalla** para «Minibia Assist» (antes estaban
-concedidos a Terminal). El panel muestra un aviso arriba con qué
-falta y dónde activarlo; sin esos permisos no cura, y lo dice.
+Al abrirse, la app **solicita a macOS** los permisos de
+**Accesibilidad** y **Grabación de pantalla** si aún no están
+concedidos. Esto es necesario porque en macOS nuevo no hay botón
+«+» en Privacidad y seguridad: solo aparecen las apps que han
+pedido el permiso. Tras la solicitud, «Minibia Assist» aparece en
+Ajustes del Sistema > Privacidad y seguridad > Accesibilidad y
+> Grabación de pantalla: activa su interruptor en ambas listas y
+reabre la app. El panel muestra un aviso arriba con qué falta;
+sin esos permisos no cura, y lo dice.
 
 ## Si algo falla
 

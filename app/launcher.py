@@ -215,6 +215,18 @@ def run(repo: Path, support: Optional[Path] = None,
     support.mkdir(parents=True, exist_ok=True)
     _LOG_FILE = support / "launcher.log"
     _log(f"Arranque del lanzador (repo={repo}).")
+    # Ask macOS for Accessibility + Screen Recording once per
+    # app open: newer macOS has no "+" in Privacy settings, so
+    # without asking, Minibia Assist never appears in the lists
+    # and Jose cannot grant anything.  Granted permissions are
+    # not re-asked; failures only log, the banner still warns.
+    try:
+        from app.health import request_macos_permissions
+        for result in request_macos_permissions():
+            _log(result["message"])
+    except Exception:
+        _log("No se pudieron solicitar los permisos de macOS:\n"
+             + traceback.format_exc())
     stop_file = support / "stop-requested"
     login_code_file = support / "login-code"
     watchdog_pid_file = support / "watchdog.pid"
