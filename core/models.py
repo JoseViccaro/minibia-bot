@@ -559,6 +559,9 @@ class GameState:
     visible_entities: List[Entity] = field(default_factory=list)
     battle_list: List[Entity] = field(default_factory=list)
     chat_messages: List[ChatMessage] = field(default_factory=list)
+    # Chat input unlocked/focused (keys type instead of walking);
+    # None = unknown. Actuation must pause while True.
+    chat_input_active: Optional[bool] = None
     mode: BotMode = BotMode.OBSERVE_ONLY
     perception_quality: PerceptionQuality = field(default_factory=PerceptionQuality)
 
@@ -576,6 +579,7 @@ class GameState:
             "visible_entities": [e.to_dict() for e in self.visible_entities],
             "battle_list": [e.to_dict() for e in self.battle_list],
             "chat_messages": [m.to_dict() for m in self.chat_messages],
+            "chat_input_active": self.chat_input_active,
             "mode": self.mode.value,
             "perception_quality": self.perception_quality.to_dict(),
         }

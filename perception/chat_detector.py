@@ -41,6 +41,11 @@ class ChatDetectionResult:
     active_channel: Optional[str] = None
     unread_channels: Tuple[str, ...] = ()
     panel_confirmed: bool = False
+    # True: chat input unlocked/focused, typed keys go to the chat
+    # box instead of moving the character (live 2026-12-28: WASD
+    # kept writing after chatting). False: locked placeholder
+    # ("Press Enter to unlock.") visible. None: panel unreadable.
+    input_active: Optional[bool] = None
 
 
 class ChatDetector:
@@ -125,6 +130,7 @@ class ChatDetector:
 
         lines = list(reading.lines)
         panel_confirmed = self._panel_confirmed(lines)
+        input_active = self._input_active(lines, panel_confirmed)
         if self.require_panel_confirmation and not panel_confirmed:
             return ChatDetectionResult(
                 quality=SubsystemQuality.unknown("chat_panel_not_confirmed"),
@@ -181,6 +187,7 @@ class ChatDetector:
             active_channel=active_channel,
             unread_channels=unread,
             panel_confirmed=panel_confirmed,
+            input_active=input_active,
         )
 
     # -- panel / tabs ------------------------------------------------------
@@ -195,6 +202,35 @@ class ChatDetector:
             or "press enter to unlock" in text
             or "enter player name" in text
         )
+
+    def _input_active(
+        self, lines: Sequence[str], panel_confirmed: bool
+    ) -> Optional[bool]:
+        """Locked placeholder visible => input inactive.
+
+        The client shows "Press Enter to unlock." (desktop) /
+        "Press Enter to chat..." (vertical) only while the chat
+        input is locked; unlocking it (Enter or click) replaces
+        the placeholder with the typed text/cursor and movement
+        keys start writing instead of walking. So: placeholder
+        seen (fuzzy, OCR garbles small grey text) => False;
+        panel confirmed without it => True; panel unconfirmed
+        => None (unknown, never guessed).
+        """
+        compact = "".join(
+            ch for ch in " ".join(lines).lower() if ch.isalnum()
+        )
+        if (
+            "pressenter" in compact
+            or "entertounlock" in compact
+            or "entertochat" in compact
+        ):
+            return False
+        if "enterplayername" in compact:
+            return True
+        if panel_confirmed:
+            return True
+        return None
 
     def _is_tab_or_input_line(self, line: str) -> bool:
         lowered = line.strip().lower()
