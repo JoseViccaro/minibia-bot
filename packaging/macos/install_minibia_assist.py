@@ -286,8 +286,11 @@ def find_sdk() -> str | None:
     headers, but the SDK still gives clang the right libc
     headers and libraries.
     """
-    xcrun = _run(["xcrun", "--show-sdk-path"])
-    if xcrun.returncode == 0:
+    try:
+        xcrun = _run(["xcrun", "--show-sdk-path"])
+    except OSError:
+        xcrun = None  # No xcrun at all (non-macOS / no CLT).
+    if xcrun is not None and xcrun.returncode == 0:
         sdk = xcrun.stdout.strip()
         if sdk and Path(sdk).is_dir():
             return sdk
