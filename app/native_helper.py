@@ -31,6 +31,7 @@ from __future__ import annotations
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -55,6 +56,7 @@ class NativeHelper:
         self.socket_path = socket_path or default_socket_path()
         self.timeout = timeout
         self._permissions_cache: Optional[Dict[str, bool]] = None
+        self._permissions_cache_at = 0.0
 
     def available(self) -> bool:
         return bool(self.socket_path
@@ -93,7 +95,10 @@ class NativeHelper:
 
     def permissions(self, refresh: bool = False) -> Optional[Dict[str, bool]]:
         """{'accessibility': bool, 'screen_recording': bool} or None."""
-        if self._permissions_cache is not None and not refresh:
+        # Short TTL, never forever: a permission Jose grants in
+        # Settings must be seen in hot, without reopening.
+        if self._permissions_cache is not None and not refresh \
+                and time.monotonic() - self._permissions_cache_at < 2.0:
             return self._permissions_cache
         reply = self._request("PERMISSIONS")
         if not reply or not reply.startswith("OK"):
@@ -105,6 +110,7 @@ class NativeHelper:
             elif part.startswith("screen="):
                 result["screen_recording"] = part[7:] == "1"
         self._permissions_cache = result
+        self._permissions_cache_at = time.monotonic()
         return result
 
     def request_permissions(self) -> Optional[Dict[str, bool]]:

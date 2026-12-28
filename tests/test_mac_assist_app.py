@@ -716,5 +716,78 @@ class TestDependencyInstall(unittest.TestCase):
                 (dst / "__editable__.minibia.pth").exists())
 
 
+class TestStableSigningIdentity(unittest.TestCase):
+    """Ad-hoc cdhash DR orphaned TCC grants on every recompile
+    (Jose loop 2026-12-28/29: switch on, ax_raw=0).  Identity
+    must be identifier-only DR + one automated tccutil reset."""
+
+    def test_sign_uses_identifier_designated_requirement(self):
+        installer = _load_installer()
+        calls = []
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:3] == ["codesign", "--verify", "--strict"]:
+                return MagicMock(returncode=1, stdout="", stderr="")
+            if cmd[:3] == ["codesign", "-d", "-r-"]:
+                return MagicMock(returncode=0, stdout="",
+                                 stderr='designated => cdhash H"abc"')
+            return MagicMock(returncode=0, stdout="", stderr="")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(installer.sys, "platform", "darwin"), \
+                patch.object(installer, "_run", fake_run):
+            installer.sign_app_bundle(
+                Path(tmp) / "Minibia Assist.app",
+                "Minibia Assist", Path(tmp))
+        sign = [c for c in calls if "--sign" in c]
+        self.assertEqual(len(sign), 1)
+        self.assertIn("--requirements", sign[0])
+        self.assertIn(
+            '=designated => identifier '
+            '"com.joseviccaro.minibia-assist"', sign[0])
+        self.assertNotIn("cdhash", " ".join(sign[0]))
+
+    def test_tcc_reset_runs_once_per_identity(self):
+        installer = _load_installer()
+        calls = []
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return MagicMock(returncode=0, stdout="", stderr="")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(installer.sys, "platform", "darwin"), \
+                patch.object(installer, "_run", fake_run):
+            installer.reset_tcc_once(Path(tmp))
+            installer.reset_tcc_once(Path(tmp))
+        resets = [c for c in calls if c[:2] == ["tccutil", "reset"]]
+        self.assertEqual(len(resets), 2)  # AX + ScreenCapture, once
+        self.assertIn("com.joseviccaro.minibia-assist", resets[0])
+
+    def test_health_rechecks_and_recovers_degraded_control(self):
+        coord = AgentCoordinator.__new__(AgentCoordinator)
+        coord.config = BotConfig()
+        import threading as _t
+        coord._state_lock = _t.Lock()
+        coord._status = __import__(
+            "ui.coordinator", fromlist=["CoordinatorStatus"]
+        ).CoordinatorStatus.IDLE
+        agent = MagicMock()
+        agent.control_degraded_reason = "active_control_unavailable:x"
+        agent.requested_mode = BotMode.MANUAL_ASSIST
+        coord.agent = agent
+        coord._agent_telemetry = lambda *a, **k: {
+            "ready": False, "blockers": []}
+        ok_health = {"checks": [
+            {"name": "accessibility", "status": "ok"},
+            {"name": "screen_recording", "status": "ok"}]}
+        with patch("app.health.collect_health",
+                   return_value=ok_health) as collect:
+            coord.health_summary()
+            coord.health_summary()  # within TTL: cached
+            self.assertEqual(collect.call_count, 1)
+            coord._health_cache_at -= 10  # expire TTL
+            coord.health_summary()
+            self.assertEqual(collect.call_count, 2)
+        agent.set_mode.assert_called_with(BotMode.MANUAL_ASSIST)
+
+
 if __name__ == "__main__":
     unittest.main()

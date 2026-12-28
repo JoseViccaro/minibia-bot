@@ -419,22 +419,106 @@ def app_executable_script(repo: Path, stop: bool = False,
     )
 
 
-def sign_app_bundle(bundle: Path) -> None:
-    """Ad-hoc sign + clear quarantine so macOS launches the app.
+def bundle_identifier(name: str) -> str:
+    return "com.joseviccaro." + name.lower().replace(" ", "-")
 
-    A preserved, already-sealed bundle is left untouched:
-    re-signing changes the cdhash and TCC would drop the
-    Accessibility/Screen Recording grant Jose already gave.
+
+# Signing identity version.  v1 was plain ad-hoc: TCC pins the
+# grant to the cdhash, and every launcher recompile/re-sign
+# changed it, orphaning the Accessibility/Screen Recording
+# grant Jose had just given (the 2026-12-28/29 loop: switch on,
+# ax_raw=0 screen_raw=0).  v2 signs ad-hoc with a designated
+# requirement of identifier only, so the TCC grant survives
+# reinstalls and recompiles.  Local personal app, never
+# distributed; identifier-only DR is the stable identity.
+SIGNING_IDENTITY_VERSION = "v2-identifier-dr"
+
+
+def _designated_requirement(bundle: Path) -> str:
+    result = _run(["codesign", "-d", "-r-", str(bundle)])
+    return (result.stdout or "") + (result.stderr or "")
+
+
+def _log_signing_diag(bundle: Path, home: Path) -> None:
+    """cdhash/DR into install.log so identity is verifiable."""
+    result = _run(["codesign", "-dvvv", str(bundle)])
+    detail = (result.stdout or "") + (result.stderr or "")
+    keep = [line for line in detail.splitlines()
+            if line.startswith(("Identifier=", "CDHash=",
+                                "Signature=", "TeamIdentifier="))]
+    log = support_dir(home) / "install.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"\nDIAG firma {bundle.name} "
+                     f"identidad={SIGNING_IDENTITY_VERSION}\n")
+            fh.write("\n".join(keep) + "\n")
+            fh.write(_designated_requirement(bundle).strip()
+                     + "\n")
+    except OSError:
+        pass
+
+
+def reset_tcc_once(home: Path) -> None:
+    """Clear stale TCC entries once, when identity changes.
+
+    Grants recorded against the old cdhash DR never match the
+    new identifier DR, and a stale denied entry suppresses the
+    system prompt (Accessibility list stayed empty).  tccutil
+    reset for our own bundle id needs no sudo and no manual
+    Settings step; a marker makes it run exactly once per
+    signing identity version.
     """
     if sys.platform != "darwin":
         return
+    marker = support_dir(home) / "tcc-reset.marker"
+    try:
+        if marker.is_file() and \
+                marker.read_text().strip() == \
+                SIGNING_IDENTITY_VERSION:
+            return
+    except OSError:
+        pass
+    identifier = bundle_identifier(APP_NAME)
+    for service in ("Accessibility", "ScreenCapture"):
+        _run(["tccutil", "reset", service, identifier])
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(SIGNING_IDENTITY_VERSION + "\n",
+                          encoding="utf-8")
+    except OSError:
+        pass
+
+
+def sign_app_bundle(bundle: Path, name: str = APP_NAME,
+                    home: Path | None = None) -> None:
+    """Sign with a stable designated requirement (identifier).
+
+    Already-sealed with the identifier DR: leave untouched.
+    Otherwise (re)sign ad-hoc with
+    ``designated => identifier "<bundle id>"`` so TCC keeps
+    the grant across reinstalls/recompiles instead of pinning
+    it to a cdhash that changes under Jose.
+    """
+    if sys.platform != "darwin":
+        return
+    identifier = bundle_identifier(name)
+    requirement = f'designated => identifier "{identifier}"'
     verify = _run(["codesign", "--verify", "--strict",
                    str(bundle)])
-    if verify.returncode == 0:
+    if verify.returncode == 0 and \
+            f'identifier "{identifier}"' in \
+            _designated_requirement(bundle):
+        if home is not None:
+            _log_signing_diag(bundle, home)
         return
     _run(["xattr", "-dr", "com.apple.quarantine", str(bundle)])
     _run(["codesign", "--force", "--deep", "--sign", "-",
+          "--identifier", identifier,
+          "--requirements", f"={requirement}",
           str(bundle)])
+    if home is not None:
+        _log_signing_diag(bundle, home)
 
 
 ICON_NAME = "AppIcon.icns"
@@ -481,8 +565,7 @@ def build_app_bundle(apps_dir: Path, name: str, repo: Path,
     info = {
         "CFBundleName": name,
         "CFBundleDisplayName": name,
-        "CFBundleIdentifier":
-            "com.joseviccaro." + name.lower().replace(" ", "-"),
+        "CFBundleIdentifier": bundle_identifier(name),
         "CFBundleVersion": "1.0",
         "CFBundleShortVersionString": "1.0",
         "CFBundleExecutable": executable_name,
@@ -676,10 +759,14 @@ def main() -> int:
               "reinstala.")
     sign_app_bundle(build_app_bundle(
         apps_dir, APP_NAME, runtime, home=home,
-        native_binary=native_binary))
+        native_binary=native_binary), APP_NAME, home)
     sign_app_bundle(build_app_bundle(
         apps_dir, STOP_APP_NAME, runtime, stop=True, home=home,
-        native_binary=native_binary))
+        native_binary=native_binary), STOP_APP_NAME, home)
+    # Identity changed (cdhash DR -> identifier DR): clear the
+    # orphaned TCC entries once so the first launch prompts
+    # cleanly and the grant then persists across reinstalls.
+    reset_tcc_once(home)
 
     # Optional start at login: off unless Jose says yes.
     plist_path = (home / "Library" / "LaunchAgents"
