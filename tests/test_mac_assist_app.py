@@ -328,6 +328,8 @@ class TestInstallerShapes(unittest.TestCase):
 
             with patch.object(installer, "find_clang",
                               return_value="/fake/clang"), \
+                    patch.object(installer, "find_sdk",
+                                 return_value="/fake/MacOSX.sdk"), \
                     patch.object(installer, "_run", fake_run):
                 binary, error = installer.compile_native_launcher(
                     repo, home)
@@ -348,6 +350,62 @@ class TestInstallerShapes(unittest.TestCase):
                     repo, home)
                 self.assertIsNone(binary)
                 self.assertIn("clang", error)
+
+    def test_native_launcher_compiles_without_framework_headers(self):
+        # Jose 2026-12-28: clang had no SDK sysroot, searched
+        # /System/Library/Frameworks (no headers) and died on
+        # 'ApplicationServices/ApplicationServices.h'.  The
+        # launcher must not include framework headers (dlopen
+        # at runtime) and the installer must pass -isysroot.
+        installer = _load_installer()
+        source = (REPO_ROOT / "packaging" / "macos"
+                  / "minibia_assist_launcher.c").read_text()
+        self.assertNotIn("#include <ApplicationServices/", source)
+        self.assertNotIn("#include <CoreGraphics/", source)
+        self.assertNotIn("#include <mach-o/", source)
+        self.assertIn("dlopen", source)
+        self.assertIn("AXIsProcessTrustedWithOptions", source)
+        self.assertIn("CGRequestScreenCaptureAccess", source)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            repo = home / "Documents" / "minibia-bot"
+            (repo / "packaging" / "macos").mkdir(parents=True)
+            (repo / "packaging" / "macos"
+             / "minibia_assist_launcher.c").write_text(source)
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                out = Path(cmd[cmd.index("-o") + 1])
+                out.write_bytes(b"compiled")
+                return MagicMock(returncode=0, stdout="",
+                                 stderr="")
+
+            with patch.object(installer, "find_clang",
+                              return_value="/fake/clang"), \
+                    patch.object(installer, "find_sdk",
+                                 return_value="/fake/MacOSX.sdk"), \
+                    patch.object(installer, "_run", fake_run):
+                binary, error = installer.compile_native_launcher(
+                    repo, home)
+            self.assertEqual(error, "")
+            self.assertIsNotNone(binary)
+            first = calls[0]
+            self.assertIn("-isysroot", first)
+            self.assertEqual(
+                first[first.index("-isysroot") + 1],
+                "/fake/MacOSX.sdk")
+            self.assertNotIn("-framework", first)
+            # SDK detection: xcrun wins when it answers.
+            with patch.object(
+                    installer, "_run",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout="/fake/MacOSX.sdk\n", stderr="")), \
+                    patch.object(installer.Path, "is_dir",
+                                 return_value=True):
+                self.assertEqual(installer.find_sdk(),
+                                 "/fake/MacOSX.sdk")
 
     def test_runtime_sync_outside_documents_preserves_state(self):
         # TCC: Finder-launched app cannot read ~/Documents

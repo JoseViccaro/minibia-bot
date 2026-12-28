@@ -30,11 +30,16 @@
  * The same binary serves "Parar Minibia Assist.app": if the
  * executable path contains "Parar", it passes --stop.
  */
-#include <ApplicationServices/ApplicationServices.h>
-#include <CoreGraphics/CoreGraphics.h>
+/* No framework headers on purpose: on Jose's Mac clang found
+ * no SDK sysroot and 'ApplicationServices/ApplicationServices.h'
+ * was not found (2026-12-28), so compilation failed and the
+ * installer degraded to the script bundle TCC never registers.
+ * The permission APIs are resolved with dlopen/dlsym at runtime
+ * instead, so this file only needs plain C/POSIX headers and
+ * links against libSystem alone. */
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <mach-o/dyld.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -89,20 +94,71 @@ static char *read_conf(const char *path, const char *key) {
     return result;
 }
 
+/* Permission APIs resolved at runtime (see header comment). */
+typedef const void *CFTypeRef;
+typedef CFTypeRef (*CFDictionaryCreateFn)(
+    const void *, const void **, const void **, long,
+    const void *, const void *);
+typedef void (*CFReleaseFn)(CFTypeRef);
+typedef bool (*AXTrustedFn)(void);
+typedef bool (*AXTrustedOptionsFn)(CFTypeRef);
+typedef bool (*CGAccessFn)(void);
+
+static void *sym(void *handle, const char *name) {
+    return handle ? dlsym(handle, name) : NULL;
+}
+
 static void request_permissions(bool stop_app) {
     if (stop_app) {
         return; /* Stopping needs no permissions. */
     }
-    if (!AXIsProcessTrusted()) {
-        const void *keys[] = {kAXTrustedCheckOptionPrompt};
-        const void *values[] = {kCFBooleanTrue};
-        CFDictionaryRef options = CFDictionaryCreate(
+    void *app_services = dlopen(
+        "/System/Library/Frameworks/ApplicationServices.framework/"
+        "ApplicationServices", RTLD_NOW | RTLD_GLOBAL);
+    void *core_graphics = dlopen(
+        "/System/Library/Frameworks/CoreGraphics.framework/"
+        "CoreGraphics", RTLD_NOW | RTLD_GLOBAL);
+    void *core_foundation = dlopen(
+        "/System/Library/Frameworks/CoreFoundation.framework/"
+        "CoreFoundation", RTLD_NOW | RTLD_GLOBAL);
+    AXTrustedFn ax_trusted = (AXTrustedFn)sym(
+        app_services, "AXIsProcessTrusted");
+    AXTrustedOptionsFn ax_trusted_options =
+        (AXTrustedOptionsFn)sym(
+            app_services, "AXIsProcessTrustedWithOptions");
+    CGAccessFn cg_preflight = (CGAccessFn)sym(
+        core_graphics, "CGPreflightScreenCaptureAccess");
+    CGAccessFn cg_request = (CGAccessFn)sym(
+        core_graphics, "CGRequestScreenCaptureAccess");
+    CFDictionaryCreateFn cf_dict_create =
+        (CFDictionaryCreateFn)sym(
+            core_foundation, "CFDictionaryCreate");
+    CFReleaseFn cf_release = (CFReleaseFn)sym(
+        core_foundation, "CFRelease");
+    /* Data symbols: dlsym returns their address; the CFString /
+     * CFBoolean constants are pointers stored at that address,
+     * the callback tables are structs passed by address. */
+    const void **prompt_key = (const void **)sym(
+        app_services, "kAXTrustedCheckOptionPrompt");
+    const void **cf_true = (const void **)sym(
+        core_foundation, "kCFBooleanTrue");
+    const void *key_callbacks = sym(
+        core_foundation, "kCFTypeDictionaryKeyCallBacks");
+    const void *value_callbacks = sym(
+        core_foundation, "kCFTypeDictionaryValueCallBacks");
+
+    if (ax_trusted && ax_trusted()) {
+        log_line("Permiso de Accesibilidad concedido.");
+    } else if (ax_trusted_options && cf_dict_create &&
+               prompt_key && cf_true) {
+        const void *keys[] = {*prompt_key};
+        const void *values[] = {*cf_true};
+        CFTypeRef options = cf_dict_create(
             NULL, keys, values, 1,
-            &kCFTypeDictionaryKeyCallBacks,
-            &kCFTypeDictionaryValueCallBacks);
-        bool trusted = AXIsProcessTrustedWithOptions(options);
-        if (options) {
-            CFRelease(options);
+            key_callbacks, value_callbacks);
+        bool trusted = ax_trusted_options(options);
+        if (options && cf_release) {
+            cf_release(options);
         }
         log_line(trusted
             ? "Permiso de Accesibilidad concedido."
@@ -111,10 +167,13 @@ static void request_permissions(bool stop_app) {
               "seguridad > Accesibilidad; activa su interruptor "
               "y reabre la app.");
     } else {
-        log_line("Permiso de Accesibilidad concedido.");
+        log_line("Aviso: no pude solicitar el permiso de "
+                 "Accesibilidad (API no disponible).");
     }
-    if (!CGPreflightScreenCaptureAccess()) {
-        bool granted = CGRequestScreenCaptureAccess();
+    if (cg_preflight && cg_preflight()) {
+        log_line("Permiso de Grabación de pantalla concedido.");
+    } else if (cg_request) {
+        bool granted = cg_request();
         log_line(granted
             ? "Permiso de Grabación de pantalla concedido."
             : "Permiso de Grabación de pantalla solicitado a "
@@ -122,7 +181,8 @@ static void request_permissions(bool stop_app) {
               "Privacidad y seguridad > Grabación de pantalla; "
               "activa su interruptor y reabre la app.");
     } else {
-        log_line("Permiso de Grabación de pantalla concedido.");
+        log_line("Aviso: no pude solicitar el permiso de "
+                 "Grabación de pantalla (API no disponible).");
     }
 }
 
@@ -159,12 +219,11 @@ int main(int argc, char **argv) {
         }
     }
 
-    char exe_path[4096];
-    uint32_t exe_size = sizeof(exe_path);
-    bool stop_app = false;
-    if (_NSGetExecutablePath(exe_path, &exe_size) == 0) {
-        stop_app = strstr(exe_path, "Parar") != NULL;
-    }
+    /* LaunchServices passes the full executable path as
+     * argv[0]; that is how the same binary knows it is the
+     * "Parar Minibia Assist" app. */
+    bool stop_app = argc > 0 && argv[0] &&
+                    strstr(argv[0], "Parar") != NULL;
     log_line(stop_app ? "Abriendo Parar Minibia Assist..."
                       : "Abriendo Minibia Assist (lanzador nativo)...");
 

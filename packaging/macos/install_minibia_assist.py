@@ -276,6 +276,32 @@ def find_clang() -> str | None:
     return None
 
 
+def find_sdk() -> str | None:
+    """macOS SDK path for clang -isysroot, or None.
+
+    Without a sysroot clang searches /System/Library/Frameworks,
+    which ships no headers, and compilation died on
+    'ApplicationServices/ApplicationServices.h' file not found
+    (Jose, 2026-12-28).  The launcher no longer needs framework
+    headers, but the SDK still gives clang the right libc
+    headers and libraries.
+    """
+    xcrun = _run(["xcrun", "--show-sdk-path"])
+    if xcrun.returncode == 0:
+        sdk = xcrun.stdout.strip()
+        if sdk and Path(sdk).is_dir():
+            return sdk
+    candidates = [
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/"
+        "MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    ]
+    for candidate in candidates:
+        if Path(candidate).is_dir():
+            return candidate
+    return None
+
+
 def _native_source(repo: Path) -> Path | None:
     here = Path(__file__).resolve().parent
     for base in (here, repo / "packaging" / "macos"):
@@ -310,15 +336,19 @@ def compile_native_launcher(repo: Path, home: Path):
             "este Mac")
     cache_dir.mkdir(parents=True, exist_ok=True)
     tmp_binary = cache_dir / (NATIVE_BINARY_NAME + ".tmp")
-    frameworks = ["-framework", "ApplicationServices",
-                  "-framework", "CoreGraphics"]
-    attempts = [
-        [clang, "-O2", "-mmacosx-version-min=12.0",
-         "-arch", "arm64", "-arch", "x86_64",
-         str(source), "-o", str(tmp_binary), *frameworks],
-        [clang, "-O2", "-mmacosx-version-min=12.0",
-         str(source), "-o", str(tmp_binary), *frameworks],
-    ]
+    # No -framework flags: the launcher resolves the permission
+    # APIs with dlopen at runtime, so it links libSystem alone
+    # and compiles even when the SDK has no framework headers.
+    sdk = find_sdk()
+    sysroot = ["-isysroot", sdk] if sdk else []
+    attempts = []
+    for extra in (sysroot, []):
+        for arch in (["-arch", "arm64", "-arch", "x86_64"], []):
+            cmd = [clang, "-O2", "-mmacosx-version-min=12.0",
+                   *extra, *arch,
+                   str(source), "-o", str(tmp_binary)]
+            if cmd not in attempts:
+                attempts.append(cmd)
     log = support_dir(home) / "install.log"
     last = None
     for cmd in attempts:
