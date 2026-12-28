@@ -1030,6 +1030,11 @@ class MiniBiaAgent:
         hp = float(getattr(vitals, "hp_percent", 100.0))
         mana = float(getattr(vitals, "mana_percent", 100.0))
         now = time.time()
+        # Occluded-bar guard (loot container over vitals, live
+        # 2026-12-28): a plunge from full HP to ~0 is not a heal
+        # trigger. Same plausibility check as the tick policy.
+        if not self.vitals_policy.hp_reading_plausible(hp, now):
+            return
         # Profile heal rules: same priority/cooldown selection as
         # the tick policy. No rules = legacy threshold + 1s gate.
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)

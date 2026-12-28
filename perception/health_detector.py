@@ -12,6 +12,8 @@ class VitalsResult:
     mana_percent: float
     is_critical: bool
     confidence: float
+    hp_bar_seen: bool = True
+    mana_bar_seen: bool = True
 
 
 class HealthDetector:
@@ -27,12 +29,12 @@ class HealthDetector:
     def detect(self, vitals_crop: Any) -> VitalsResult:
         """Process vitals ROI and extract HP and Mana percentages."""
         if vitals_crop is None:
-            return VitalsResult(hp_percent=0.0, mana_percent=0.0, is_critical=True, confidence=0.0)
+            return VitalsResult(hp_percent=0.0, mana_percent=0.0, is_critical=True, confidence=0.0, hp_bar_seen=False, mana_bar_seen=False)
 
         # Separate vitals crop into upper (HP) and lower (Mana) halves
         hp_crop, mana_crop = self._split_vitals_crop(vitals_crop)
         if hp_crop is None or mana_crop is None:
-            return VitalsResult(hp_percent=0.0, mana_percent=0.0, is_critical=True, confidence=0.0)
+            return VitalsResult(hp_percent=0.0, mana_percent=0.0, is_critical=True, confidence=0.0, hp_bar_seen=False, mana_bar_seen=False)
 
         hp_pct = self.parse_hp(hp_crop)
         mana_pct = self.parse_mana(mana_crop)
@@ -43,9 +45,9 @@ class HealthDetector:
         # colour.  Both seen => high; one seen => still readable (the
         # other may legitimately be empty); none seen => fail closed
         # instead of inventing vitals from a non-bar crop.
-        seen = sum(
-            1 for pct in (hp_pct, mana_pct) if pct >= 2.0
-        )
+        hp_seen = hp_pct >= 2.0
+        mana_seen = mana_pct >= 2.0
+        seen = sum((hp_seen, mana_seen))
         if seen == 2:
             confidence = 0.95
         elif seen == 1:
@@ -54,12 +56,25 @@ class HealthDetector:
             confidence = 0.60
         else:
             confidence = 0.0
+        if not hp_seen:
+            # Live 2026-12-28 (MANUAL_ASSIST): opening a loot
+            # container with 3+ items covers the HP bar while the
+            # mana bar stays visible. That read HP 0% at 0.90
+            # confidence and cast a heal at full HP. An absent HP
+            # bar means HP is UNKNOWN (covered/absent), not zero:
+            # cap confidence below the reliable gate. A real descent
+            # crosses the heal threshold while the bar is still
+            # visible, and the policy's repeat-heal then covers the
+            # unreliable tail, so this does not starve real heals.
+            confidence = min(confidence, 0.60)
 
         return VitalsResult(
             hp_percent=hp_pct,
             mana_percent=mana_pct,
             is_critical=is_critical,
             confidence=confidence,
+            hp_bar_seen=hp_seen,
+            mana_bar_seen=mana_seen,
         )
 
     def parse_hp(self, hp_bar_crop: Any) -> float:

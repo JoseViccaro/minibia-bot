@@ -127,7 +127,57 @@ class VitalsPolicy:
         self._last_burn_at: Optional[float] = None
         self._last_reliable_hp: Optional[float] = None
         self._last_reliable_hp_at: Optional[float] = None
+        self._suspect_hp_since: Optional[float] = None
         self.last_decision: VitalsDecision = VitalsDecision()
+
+    # Live 2026-12-28 (MANUAL_ASSIST): a loot container covering the
+    # vitals read HP 0% at full health and cast a heal. A plunge
+    # from high HP to near-zero within seconds, with no intermediate
+    # readings, is an occluded bar until proven otherwise: exact 0
+    # is death (healing is useless) or occlusion, never a heal
+    # trigger on its own; 0<HP<=5 is accepted after a short
+    # confirmation window so a real emergency still heals. A real
+    # descent is gradual through the threshold and never trips this.
+    SUSPECT_FROM_HP = 85.0
+    SUSPECT_TO_HP = 5.0
+    SUSPECT_WINDOW_SECONDS = 3.0
+    SUSPECT_CONFIRM_SECONDS = 3.0
+
+    def hp_reading_plausible(self, hp: float, now: float) -> bool:
+        """False for an implausible plunge (occluded HP bar).
+
+        Shared by the tick policy and the 5 Hz fast-heal thread.
+        Plausible readings update the last-reliable anchor; suspect
+        ones do not, so closing the overlay back to full HP simply
+        resumes normal operation.
+        """
+        prev, prev_at = self._last_reliable_hp, self._last_reliable_hp_at
+        if self._suspect_hp_since is not None and hp <= self.SUSPECT_TO_HP:
+            # Overlay still covering the bar (or real near-death):
+            # exact 0 never heals; a small positive reading is
+            # accepted once it persists past the confirm window.
+            if hp > 0.0 and now - self._suspect_hp_since >= self.SUSPECT_CONFIRM_SECONDS:
+                self._suspect_hp_since = None
+                self._last_reliable_hp, self._last_reliable_hp_at = hp, now
+                return True
+            return False
+        if (
+            prev is not None and prev_at is not None
+            and prev >= self.SUSPECT_FROM_HP
+            and hp <= self.SUSPECT_TO_HP
+            and now - prev_at <= self.SUSPECT_WINDOW_SECONDS
+        ):
+            if self._suspect_hp_since is None:
+                self._suspect_hp_since = now
+            if hp > 0.0 and now - self._suspect_hp_since >= self.SUSPECT_CONFIRM_SECONDS:
+                self._suspect_hp_since = None
+                self._last_reliable_hp, self._last_reliable_hp_at = hp, now
+                return True
+            return False
+        if hp > self.SUSPECT_TO_HP:
+            self._suspect_hp_since = None
+        self._last_reliable_hp, self._last_reliable_hp_at = hp, now
+        return True
 
 
     # -- heal rules (phase 2) -----------------------------------------
@@ -256,8 +306,16 @@ class VitalsPolicy:
 
         hp = player.hp_percentage
         mana = player.mana_percentage
-        self._last_reliable_hp = hp
-        self._last_reliable_hp_at = timestamp
+        if not self.hp_reading_plausible(hp, timestamp):
+            decision = VitalsDecision(
+                reason="implausible_hp_drop",
+                blocked_reason="implausible_hp_drop",
+                hp_percent=None,
+                mana_percent=round(mana, 1),
+                timestamp=timestamp,
+            )
+            self.last_decision = decision
+            return decision
 
         # 1. Healing first, always. With profile rules, the
         # highest-priority matching rule (HP + mana conditions, own
