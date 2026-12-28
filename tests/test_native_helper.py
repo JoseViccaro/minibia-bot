@@ -1,8 +1,13 @@
 """Native helper protocol: Python asks, app process executes."""
 import socket
+import sys
 import threading
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32" or not hasattr(socket, "AF_UNIX"),
+    reason="native helper is macOS/Unix-socket only")
 
 from app.native_helper import NativeHelper
 
