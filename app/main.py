@@ -367,10 +367,9 @@ class MiniBiaAgent:
         if self._control_degraded_reason:
             blockers.append(blocker(
                 "control_unavailable",
-                "Sin control de teclas: "
-                f"{self._control_degraded_reason}",
-                "Concede Accesibilidad a Minibia Assist y reabre "
-                "la app."))
+                self._control_degraded_reason,
+                "Reabre Minibia Assist y acepta el aviso de "
+                "macOS."))
         if getattr(self, "actuation_paused", False):
             blockers.append(blocker(
                 "paused", "Bot en pausa.",
@@ -385,15 +384,13 @@ class MiniBiaAgent:
             blockers.append(blocker(
                 "screen_paused",
                 "Pausado: no se ve la pantalla del juego.",
-                "Deja la ventana del juego abierta sin minimizar "
-                "(otra pestaña activa en el navegador también lo "
-                "oculta) o tráela al frente."))
+                "Deja su ventana abierta sin minimizar, con la "
+                "pestaña del juego activa."))
         if self._chat_input_active:
             blockers.append(blocker(
                 "chat_active",
-                "Chat desbloqueado: no pulso teclas mientras "
-                "escribes.",
-                "Bloquea el chat con el candado para reanudar."))
+                "Chat desbloqueado.",
+                "Bloquéalo con el candado para reanudar."))
         if self._last_quality is None:
             blockers.append(blocker(
                 "no_perception_yet",
@@ -412,16 +409,15 @@ class MiniBiaAgent:
                     self, "_background_heal_ready", False):
                 blockers.append(blocker(
                     "vitals_unreliable",
-                    "No leo las barras de vida con confianza: "
-                    "no curo sobre una lectura dudosa.",
-                    "Descubre las barras (cierra mochila/loot que "
-                    "las tape) y deja el juego al frente."))
+                    "No leo tu vida con confianza.",
+                    "Descubre las barras y deja el juego al "
+                    "frente."))
             if not quality.capture.is_reliable:
                 blockers.append(blocker(
                     "capture_failed",
-                    "La captura de pantalla falla.",
-                    "Revisa el permiso de Grabación de pantalla "
-                    "y reabre la app."))
+                    "No puedo capturar la pantalla.",
+                    "Revisa Grabación de pantalla y reabre la "
+                    "app."))
         return {
             "ready": not blockers,
             "blockers": blockers,

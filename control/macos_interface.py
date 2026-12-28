@@ -129,6 +129,20 @@ class MacOSGameInterface(GameInterface):
         self._held_move_keycodes: list = []
         self._mouse_poster = mouse_poster
         self._pid_poster = pid_poster
+        # Native helper: privileged ops must run in the app
+        # process, TCC judges the Python child otherwise.
+        if poster is None and trusted is None:
+            from app.native_helper import shared_helper
+            helper = shared_helper()
+            if helper is not None and helper.available():
+                poster = helper.post_key
+                if pid_poster is None:
+                    self._pid_poster = helper.post_key_to_pid
+                if mouse_poster is None:
+                    self._mouse_poster = helper.click
+                trusted = lambda: bool(
+                    (helper.permissions(refresh=True) or {})
+                    .get("accessibility"))
         if poster is None or trusted is None:
             quartz, app_services = _load_frameworks()
             if mouse_poster is None:
@@ -182,9 +196,7 @@ class MacOSGameInterface(GameInterface):
                     return True
         if not trusted():
             raise MacOSControlUnavailable(
-                "accessibility_permission_missing: grant Accessibility "
-                "to Terminal/Python in System Settings > Privacy & "
-                "Security > Accessibility, then restart the bot"
+                "Falta el permiso de Accesibilidad de Minibia Assist."
             )
         self._poster = poster
         try:

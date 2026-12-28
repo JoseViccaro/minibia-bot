@@ -179,6 +179,10 @@ def list_windows() -> List[GameWindow]:
     """All windows via CGWindowListCopyWindowInfo ([] on failure)."""
     if sys.platform != "darwin":
         return []
+    from app.native_helper import shared_helper
+    helper = shared_helper()
+    if helper is not None:
+        return [GameWindow(**w) for w in helper.list_windows()]
     try:
         cg, cf = _load()
         info = cg.CGWindowListCopyWindowInfo(
@@ -235,6 +239,12 @@ def capture_window(window: GameWindow) -> Optional[Any]:
     """RGB numpy frame of one window, or None (fail closed)."""
     if sys.platform != "darwin" or window is None:
         return None
+    from app.native_helper import shared_helper
+    helper = shared_helper()
+    if helper is not None:
+        return helper.capture_window(
+            window.window_id, window.x, window.y,
+            window.width, window.height)
     try:
         import numpy as np
     except ImportError:

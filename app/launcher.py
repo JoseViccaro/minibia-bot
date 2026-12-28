@@ -221,9 +221,16 @@ def run(repo: Path, support: Optional[Path] = None,
     # and Jose cannot grant anything.  Granted permissions are
     # not re-asked; failures only log, the banner still warns.
     try:
-        from app.health import request_macos_permissions
-        for result in request_macos_permissions():
-            _log(result["message"])
+        from app.native_helper import shared_helper
+        helper = shared_helper()
+        if helper is not None and helper.available():
+            # Native app process asks: TCC identity is the app.
+            perms = helper.request_permissions() or {}
+            _log(f"Permisos vía ayudante nativo: {perms}")
+        else:
+            from app.health import request_macos_permissions
+            for result in request_macos_permissions():
+                _log(result["message"])
     except Exception:
         _log("No se pudieron solicitar los permisos de macOS:\n"
              + traceback.format_exc())

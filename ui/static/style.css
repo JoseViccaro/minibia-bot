@@ -472,6 +472,7 @@ body.dark-theme {
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.5;
+  white-space: pre-line;
   border: 1px solid var(--bg-panel-border);
   background: var(--bg-panel);
   color: var(--text-muted);

@@ -40,6 +40,32 @@ def _macos_permission_checks(
 ) -> List[HealthCheck]:
     """Accessibility (key posting) + Screen Recording (capture)."""
     checks: List[HealthCheck] = []
+    # Helper first: permissions belong to the app process, the
+    # Python child is judged separately by TCC and always denied.
+    from app.native_helper import shared_helper
+    helper = shared_helper()
+    if helper is not None:
+        perms = helper.permissions(refresh=True)
+        if perms is not None:
+            ax = perms["accessibility"]
+            checks.append(HealthCheck(
+                "accessibility", OK if ax else FAIL,
+                "Accesibilidad concedida." if ax else
+                "Falta el permiso de Accesibilidad.",
+                "" if ax else
+                "Reabre Minibia Assist y acepta el aviso de "
+                "macOS. Si aparece en Privacidad y seguridad > "
+                "Accesibilidad, activa su interruptor."))
+            scr = perms["screen_recording"]
+            checks.append(HealthCheck(
+                "screen_recording", OK if scr else FAIL,
+                "Grabación de pantalla concedida." if scr else
+                "Falta el permiso de Grabación de pantalla.",
+                "" if scr else
+                "Activa «Minibia Assist» en Privacidad y "
+                "seguridad > Grabación de pantalla y reabre "
+                "la app."))
+            return checks
     try:
         app_services = load_cdll(
             "/System/Library/Frameworks/ApplicationServices.framework/"
@@ -50,15 +76,10 @@ def _macos_permission_checks(
         checks.append(HealthCheck(
             "accessibility",
             OK if trusted else FAIL,
-            "Accesibilidad concedida: el bot puede pulsar la tecla "
-            "de curación." if trusted else
-            "Sin permiso de Accesibilidad: macOS descarta las "
-            "pulsaciones y el bot no puede curar.",
+            "Accesibilidad concedida." if trusted else
+            "Falta el permiso de Accesibilidad.",
             "" if trusted else
-            "La app pide este permiso al abrirse y macOS la "
-            "añade a Privacidad y seguridad > Accesibilidad: "
-            "activa el interruptor de «Minibia Assist» y "
-            "reabre la app.",
+            "Reabre Minibia Assist y acepta el aviso de macOS.",
         ))
     except Exception as exc:  # pragma: no cover - macOS only path
         checks.append(HealthCheck(
@@ -76,15 +97,11 @@ def _macos_permission_checks(
         checks.append(HealthCheck(
             "screen_recording",
             OK if granted else FAIL,
-            "Grabación de pantalla concedida: el bot ve las barras "
-            "de vida." if granted else
-            "Sin permiso de Grabación de pantalla: el bot no ve "
-            "el juego y no curará.",
+            "Grabación de pantalla concedida." if granted else
+            "Falta el permiso de Grabación de pantalla.",
             "" if granted else
-            "La app pide este permiso al abrirse y macOS la "
-            "añade a Privacidad y seguridad > Grabación de "
-            "pantalla: activa el interruptor de «Minibia "
-            "Assist» y reabre la app.",
+            "Activa «Minibia Assist» en Privacidad y seguridad > "
+            "Grabación de pantalla y reabre la app.",
         ))
     except Exception as exc:  # pragma: no cover - macOS only path
         checks.append(HealthCheck(

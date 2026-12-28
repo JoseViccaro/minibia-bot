@@ -185,6 +185,18 @@ class ScreenCapture:
             return self._capture_mock()
 
     def _capture_mss(self) -> Any:
+        # Native helper first on macOS: capture must run in the
+        # app process or TCC denies the Python child.
+        from app.native_helper import shared_helper
+        helper = shared_helper()
+        if helper is not None:
+            b = self.bounds
+            frame = helper.capture_screen(
+                b.left, b.top, b.width, b.height)
+            if frame is not None:
+                return frame
+            raise CaptureRegionError(
+                "native helper could not capture the screen")
         bounds = self.get_scaled_bounds()
         monitor = {
             "left": bounds.left,

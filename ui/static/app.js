@@ -162,17 +162,29 @@ document.addEventListener("DOMContentLoaded", () => {
         "✓ Curación lista: si tu vida baja del umbral, curo solo.";
       return;
     }
-    const parts = [];
+    // One short line per blocker, deduplicated: permission
+    // failures already named by a blocker are not repeated.
+    const lines = [];
+    const seen = new Set();
+    const add = (text) => {
+      const key = text.toLowerCase();
+      if (!seen.has(key)) { seen.add(key); lines.push(text); }
+    };
     (heal.blockers || []).forEach((b) => {
-      parts.push(b.message + (b.action ? ` ${b.action}` : ""));
+      add("• " + b.message + (b.action ? ` ${b.action}` : ""));
     });
+    const blockerText = lines.join(" ").toLowerCase();
     failed.forEach((c) => {
-      parts.push(c.message + (c.action ? ` ${c.action}` : ""));
+      const topic = c.name === "accessibility" ? "accesibilidad"
+        : c.name === "screen_recording" ? "grabación" : null;
+      if (topic && blockerText.includes(topic)) return;
+      add("• " + c.message + (c.action ? ` ${c.action}` : ""));
     });
     healthBanner.className =
       "health-banner " + (failed.length ? "health-fail" : "health-blocked");
     healthBanner.textContent =
-      "⚠ Ahora mismo NO curaría: " + (parts.join(" ") || "sin datos todavía.");
+      "⚠ Ahora mismo NO curaría:\n" +
+      (lines.join("\n") || "sin datos todavía.");
   }
 
   // Update Telemetry UI

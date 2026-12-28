@@ -46,6 +46,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <poll.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -186,6 +189,271 @@ static void request_permissions(bool stop_app) {
     }
 }
 
+/* ---- Native helper server ------------------------------------
+ * TCC judges the process that calls the privileged API.  The
+ * Python child is judged as Python, not as this bundle, so
+ * capture/key posting from Python were denied even with the
+ * app granted (Jose, 2026-12-28).  This process therefore stays
+ * alive serving a Unix socket: Python asks, the app executes.
+ * One request per connection, line protocol (see
+ * app/native_helper.py).  Fail closed: unknown -> ERR. */
+typedef struct { double x, y; } HPoint;
+typedef struct { double width, height; } HSize;
+typedef struct { HPoint origin; HSize size; } HRect;
+typedef void *(*EventCreateFn)(void *, unsigned short, bool);
+typedef void *(*MouseCreateFn)(void *, unsigned int, HPoint, unsigned int);
+typedef void (*EventPostFn)(unsigned int, void *);
+typedef void (*EventPostPidFn)(int, void *);
+typedef void (*EventFlagsFn)(void *, unsigned long long);
+typedef void *(*CaptureFn)(HRect, unsigned int, unsigned int, unsigned int);
+typedef unsigned long (*ImageDimFn)(void *);
+typedef void *(*ImageProviderFn)(void *);
+typedef void *(*CopyDataFn)(void *);
+typedef long (*CFCountFn)(void *);
+typedef void *(*CFAtFn)(void *, long);
+typedef void *(*CFDictGetFn)(void *, void *);
+typedef void *(*CFStrCreateFn)(void *, const char *, unsigned int);
+typedef bool (*CFStrGetFn)(void *, char *, long, unsigned int);
+typedef bool (*CFNumGetFn)(void *, long, void *);
+typedef bool (*CFBoolGetFn)(void *);
+typedef const unsigned char *(*CFDataPtrFn)(void *);
+typedef long (*CFDataLenFn)(void *);
+typedef void *(*WindowInfoFn)(unsigned int, unsigned int);
+
+static void *g_cg, *g_cf, *g_as;
+static void load_frameworks(void) {
+    if (g_cg) return;
+    g_as = dlopen("/System/Library/Frameworks/ApplicationServices"
+                  ".framework/ApplicationServices", RTLD_NOW|RTLD_GLOBAL);
+    g_cg = dlopen("/System/Library/Frameworks/CoreGraphics"
+                  ".framework/CoreGraphics", RTLD_NOW|RTLD_GLOBAL);
+    g_cf = dlopen("/System/Library/Frameworks/CoreFoundation"
+                  ".framework/CoreFoundation", RTLD_NOW|RTLD_GLOBAL);
+}
+static bool ax_trusted_now(void) {
+    load_frameworks();
+    AXTrustedFn f = (AXTrustedFn)sym(g_as, "AXIsProcessTrusted");
+    return f && f();
+}
+static bool screen_granted_now(void) {
+    load_frameworks();
+    CGAccessFn f = (CGAccessFn)sym(g_cg, "CGPreflightScreenCaptureAccess");
+    return f && f();
+}
+static void reply_perms(int fd) {
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "OK ax=%d screen=%d\n",
+                     ax_trusted_now() ? 1 : 0,
+                     screen_granted_now() ? 1 : 0);
+    (void)!write(fd, buf, (size_t)n);
+}
+static bool post_key(int pid, int keycode, int down,
+                     unsigned long long flags) {
+    load_frameworks();
+    EventCreateFn create = (EventCreateFn)sym(g_cg, "CGEventCreateKeyboardEvent");
+    EventFlagsFn set_flags = (EventFlagsFn)sym(g_cg, "CGEventSetFlags");
+    EventPostFn post = (EventPostFn)sym(g_cg, "CGEventPost");
+    EventPostPidFn post_pid = (EventPostPidFn)sym(g_cg, "CGEventPostToPid");
+    CFReleaseFn release = (CFReleaseFn)sym(g_cf, "CFRelease");
+    if (!create || !post || (pid > 0 && !post_pid)) return false;
+    void *event = create(NULL, (unsigned short)keycode, down != 0);
+    if (!event) return false;
+    if (flags && set_flags) set_flags(event, flags);
+    if (pid > 0) post_pid(pid, event); else post(0, event);
+    if (release) release(event);
+    return true;
+}
+static bool post_click(double x, double y, int down) {
+    load_frameworks();
+    MouseCreateFn create = (MouseCreateFn)sym(g_cg, "CGEventCreateMouseEvent");
+    EventPostFn post = (EventPostFn)sym(g_cg, "CGEventPost");
+    CFReleaseFn release = (CFReleaseFn)sym(g_cf, "CFRelease");
+    if (!create || !post) return false;
+    HPoint point = {x, y};
+    void *event = create(NULL, down ? 1u : 2u, point, 0);
+    if (!event) return false;
+    post(0, event);
+    if (release) release(event);
+    return true;
+}
+static bool send_capture(int fd, unsigned int window_id,
+                         double x, double y, double w, double h) {
+    load_frameworks();
+    CaptureFn capture = (CaptureFn)sym(g_cg, "CGWindowListCreateImage");
+    ImageDimFn get_w = (ImageDimFn)sym(g_cg, "CGImageGetWidth");
+    ImageDimFn get_h = (ImageDimFn)sym(g_cg, "CGImageGetHeight");
+    ImageDimFn get_row = (ImageDimFn)sym(g_cg, "CGImageGetBytesPerRow");
+    ImageDimFn get_bpp = (ImageDimFn)sym(g_cg, "CGImageGetBitsPerPixel");
+    ImageProviderFn provider = (ImageProviderFn)sym(g_cg, "CGImageGetDataProvider");
+    CopyDataFn copy_data = (CopyDataFn)sym(g_cg, "CGDataProviderCopyData");
+    CFDataPtrFn data_ptr = (CFDataPtrFn)sym(g_cf, "CFDataGetBytePtr");
+    CFDataLenFn data_len = (CFDataLenFn)sym(g_cf, "CFDataGetLength");
+    CFReleaseFn release = (CFReleaseFn)sym(g_cf, "CFRelease");
+    if (!capture || !get_w || !get_h || !get_row || !provider ||
+        !copy_data || !data_ptr || !data_len) return false;
+    HRect rect = {{x, y}, {w, h}};
+    /* IncludingWindow (1<<3) or OnScreenOnly (1<<0) for screen;
+       BoundsIgnoreFraming (1<<0) | NominalResolution (1<<4). */
+    unsigned int option = window_id ? (1u << 3) : (1u << 0);
+    void *image = capture(rect, option, window_id, (1u << 0) | (1u << 4));
+    if (!image) return false;
+    bool ok = false;
+    unsigned long width = get_w(image), height = get_h(image);
+    unsigned long row = get_row(image);
+    unsigned long bpp = get_bpp ? get_bpp(image) : 32;
+    void *prov = provider(image);
+    void *data = prov ? copy_data(prov) : NULL;
+    if (data && width && height && bpp == 32 && row >= width * 4 &&
+        data_len(data) >= (long)(row * height)) {
+        char header[96];
+        int n = snprintf(header, sizeof(header), "OK %lu %lu %lu\n",
+                         width, height, row);
+        const unsigned char *bytes = data_ptr(data);
+        if (bytes && write(fd, header, (size_t)n) == n) {
+            unsigned long total = row * height, sent = 0;
+            ok = true;
+            while (sent < total) {
+                ssize_t chunk = write(fd, bytes + sent, total - sent);
+                if (chunk <= 0) { ok = false; break; }
+                sent += (unsigned long)chunk;
+            }
+        }
+    }
+    if (data && release) release(data);
+    if (release) release(image);
+    return ok;
+}
+static void cf_str(void *value, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!value) return;
+    CFStrGetFn get = (CFStrGetFn)sym(g_cf, "CFStringGetCString");
+    if (get) get(value, out, (long)cap, 0x08000100u);
+    for (char *p = out; *p; p++)
+        if (*p == '|' || *p == '\n') *p = ' ';
+}
+static long cf_int(void *value) {
+    long out = 0;
+    CFNumGetFn get = (CFNumGetFn)sym(g_cf, "CFNumberGetValue");
+    if (value && get) get(value, 4, &out); /* SInt64 */
+    return out;
+}
+static double cf_double(void *value) {
+    double out = 0;
+    CFNumGetFn get = (CFNumGetFn)sym(g_cf, "CFNumberGetValue");
+    if (value && get) get(value, 13, &out); /* Double */
+    return out;
+}
+static bool send_windows(int fd) {
+    load_frameworks();
+    WindowInfoFn info_fn = (WindowInfoFn)sym(g_cg, "CGWindowListCopyWindowInfo");
+    CFCountFn count = (CFCountFn)sym(g_cf, "CFArrayGetCount");
+    CFAtFn at = (CFAtFn)sym(g_cf, "CFArrayGetValueAtIndex");
+    CFDictGetFn dict_get = (CFDictGetFn)sym(g_cf, "CFDictionaryGetValue");
+    CFStrCreateFn str_create = (CFStrCreateFn)sym(g_cf, "CFStringCreateWithCString");
+    CFBoolGetFn bool_get = (CFBoolGetFn)sym(g_cf, "CFBooleanGetValue");
+    CFReleaseFn release = (CFReleaseFn)sym(g_cf, "CFRelease");
+    if (!info_fn || !count || !at || !dict_get || !str_create) return false;
+    void *info = info_fn((1u << 4), 0); /* ExcludeDesktopElements */
+    if (!info) return false;
+    const char *names[] = {"kCGWindowNumber","kCGWindowOwnerPID",
+        "kCGWindowOwnerName","kCGWindowName","kCGWindowBounds",
+        "kCGWindowIsOnscreen","kCGWindowLayer","X","Y","Width","Height"};
+    void *keys[11];
+    for (int i = 0; i < 11; i++)
+        keys[i] = str_create(NULL, names[i], 0x08000100u);
+    char header[32];
+    int hn = snprintf(header, sizeof(header), "OK %ld\n", count(info));
+    (void)!write(fd, header, (size_t)hn);
+    for (long i = 0; i < count(info); i++) {
+        void *d = at(info, i);
+        if (!d) continue;
+        void *bounds = dict_get(d, keys[4]);
+        char owner[256], title[512], line[1400];
+        cf_str(dict_get(d, keys[2]), owner, sizeof(owner));
+        cf_str(dict_get(d, keys[3]), title, sizeof(title));
+        void *onscreen = dict_get(d, keys[5]);
+        int n = snprintf(line, sizeof(line),
+            "%ld|%ld|%s|%s|%.1f|%.1f|%.1f|%.1f|%d|%ld\n",
+            cf_int(dict_get(d, keys[0])),
+            cf_int(dict_get(d, keys[1])), owner, title,
+            bounds ? cf_double(dict_get(bounds, keys[7])) : 0.0,
+            bounds ? cf_double(dict_get(bounds, keys[8])) : 0.0,
+            bounds ? cf_double(dict_get(bounds, keys[9])) : 0.0,
+            bounds ? cf_double(dict_get(bounds, keys[10])) : 0.0,
+            (onscreen && bool_get && bool_get(onscreen)) ? 1 : 0,
+            cf_int(dict_get(d, keys[6])));
+        if (n > 0) (void)!write(fd, line, (size_t)n);
+    }
+    for (int i = 0; i < 11; i++) if (keys[i] && release) release(keys[i]);
+    if (release) release(info);
+    return true;
+}
+static void handle_client(int fd, bool stop_app) {
+    char buf[1024];
+    ssize_t len = read(fd, buf, sizeof(buf) - 1);
+    if (len <= 0) return;
+    buf[len] = '\0';
+    char cmd[32] = "";
+    sscanf(buf, "%31s", cmd);
+    bool ok = false;
+    if (strcmp(cmd, "PING") == 0) {
+        reply_perms(fd); return;
+    } else if (strcmp(cmd, "PERMISSIONS") == 0) {
+        reply_perms(fd); return;
+    } else if (strcmp(cmd, "REQUEST_PERMISSIONS") == 0) {
+        request_permissions(stop_app);
+        reply_perms(fd); return;
+    } else if (strcmp(cmd, "KEY") == 0) {
+        int code = 0, down = 0; unsigned long long flags = 0;
+        ok = sscanf(buf, "%*s %d %d %llu", &code, &down, &flags) >= 2
+             && post_key(0, code, down, flags);
+    } else if (strcmp(cmd, "KEYPID") == 0) {
+        int pid = 0, code = 0, down = 0; unsigned long long flags = 0;
+        ok = sscanf(buf, "%*s %d %d %d %llu", &pid, &code, &down, &flags) >= 3
+             && pid > 0 && post_key(pid, code, down, flags);
+    } else if (strcmp(cmd, "CLICK") == 0) {
+        double x = 0, y = 0; int down = 0;
+        ok = sscanf(buf, "%*s %lf %lf %d", &x, &y, &down) == 3
+             && post_click(x, y, down);
+    } else if (strcmp(cmd, "CAPTURE_SCREEN") == 0) {
+        double x = 0, y = 0, w = 0, h = 0;
+        ok = sscanf(buf, "%*s %lf %lf %lf %lf", &x, &y, &w, &h) == 4
+             && send_capture(fd, 0, x, y, w, h);
+        if (ok) return;
+    } else if (strcmp(cmd, "CAPTURE_WINDOW") == 0) {
+        unsigned int wid = 0; double x = 0, y = 0, w = 0, h = 0;
+        ok = sscanf(buf, "%*s %u %lf %lf %lf %lf", &wid, &x, &y, &w, &h) == 5
+             && send_capture(fd, wid, x, y, w, h);
+        if (ok) return;
+    } else if (strcmp(cmd, "LIST_WINDOWS") == 0) {
+        if (send_windows(fd)) return;
+    }
+    const char *reply = ok ? "OK\n" : "ERR\n";
+    (void)!write(fd, reply, strlen(reply));
+}
+static int start_helper_server(const char *support) {
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/helper.sock", support);
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) { close(fd); return -1; }
+    strcpy(addr.sun_path, path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        listen(fd, 8) != 0) {
+        close(fd); return -1;
+    }
+    chmod(path, 0600);
+    setenv("MINIBIA_HELPER_SOCKET", path, 1);
+    log_line("Ayudante nativo escuchando (permisos/captura/teclas "
+             "con identidad de la app).");
+    return fd;
+}
+
+
 int main(int argc, char **argv) {
     const char *home = getenv("HOME");
     if (!home || !*home) {
@@ -275,6 +543,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, forward_signal);
     signal(SIGHUP, forward_signal);
 
+    int helper_fd = stop_app ? -1 : start_helper_server(support);
     pid_t child = fork();
     if (child < 0) {
         log_line("ERROR: fork fallo al lanzar el bot.");
@@ -289,10 +558,29 @@ int main(int argc, char **argv) {
     g_child = child;
 
     int status = 0;
-    while (waitpid(child, &status, 0) < 0) {
-        if (errno != EINTR) {
-            break;
+    for (;;) {
+        pid_t done = waitpid(child, &status, WNOHANG);
+        if (done == child) break;
+        if (done < 0 && errno != EINTR) break;
+        if (helper_fd >= 0) {
+            struct pollfd pfd = {helper_fd, POLLIN, 0};
+            if (poll(&pfd, 1, 200) > 0 && (pfd.revents & POLLIN)) {
+                int client = accept(helper_fd, NULL, NULL);
+                if (client >= 0) {
+                    handle_client(client, stop_app);
+                    close(client);
+                }
+            }
+        } else {
+            struct timespec ts = {0, 200000000};
+            nanosleep(&ts, NULL);
         }
+    }
+    if (helper_fd >= 0) {
+        char path[4096];
+        snprintf(path, sizeof(path), "%s/helper.sock", support);
+        close(helper_fd);
+        unlink(path);
     }
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
     char msg[128];
