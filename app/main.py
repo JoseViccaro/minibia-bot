@@ -199,6 +199,12 @@ class MiniBiaAgent:
         # Chat input unlocked: keys type instead of walking, so no
         # actuation (not even healing) until it locks again.
         self._chat_input_active = False
+        # Heal-readiness tracking for the dashboard banner: why
+        # MANUAL_ASSIST would or would not heal right now.
+        self._game_foreground = False
+        self._last_quality = None
+        self._last_tick_at: Optional[float] = None
+        self.actuation_paused = False
         # Click-and-wait navigation state (live 2026-12-28):
         # one click toward the waypoint, then wait for the
         # client to pathfind.  Re-click only on waypoint change
@@ -328,6 +334,75 @@ class MiniBiaAgent:
 
     def vitals_telemetry(self) -> Dict[str, Any]:
         return self.vitals_policy.telemetry()
+
+    def heal_status(self) -> Dict[str, Any]:
+        """Why MANUAL_ASSIST can or cannot heal right now.
+
+        Fail-closed gates, in plain Spanish for the dashboard
+        banner.  ``ready`` only when every gate passes; each
+        blocker names the action that clears it.
+        """
+        from app.health import blocker
+
+        blockers: List[Dict[str, str]] = []
+        if not self.permissions.can_heal:
+            blockers.append(blocker(
+                "mode",
+                f"Modo {self._effective_mode.value}: no cura.",
+                "Elige MANUAL_ASSIST y pulsa Apply Mode."))
+        if self._control_degraded_reason:
+            blockers.append(blocker(
+                "control_unavailable",
+                "Sin control de teclas: "
+                f"{self._control_degraded_reason}",
+                "Concede Accesibilidad a Minibia Assist y reabre "
+                "la app."))
+        if getattr(self, "actuation_paused", False):
+            blockers.append(blocker(
+                "paused", "Bot en pausa.",
+                "Pulsa RESUME en el panel."))
+        if getattr(self, "_alert_paused", False):
+            blockers.append(blocker(
+                "alert_paused",
+                "Pausado por una alerta (jugador/GM/mensaje).",
+                "Revisa el juego y pulsa RESUME si es seguro."))
+        if self._chat_input_active:
+            blockers.append(blocker(
+                "chat_active",
+                "Chat desbloqueado: no pulso teclas mientras "
+                "escribes.",
+                "Bloquea el chat con el candado para reanudar."))
+        if self._last_quality is None:
+            blockers.append(blocker(
+                "no_perception_yet",
+                "Aún sin lectura del juego.",
+                "Pulsa START y trae el juego al frente."))
+        else:
+            quality = self._last_quality
+            if quality.looks_like_game_not_foreground:
+                blockers.append(blocker(
+                    "game_not_foreground",
+                    "El juego no está al frente: no curo a ciegas.",
+                    "Trae la ventana del juego al frente."))
+            elif not quality.vitals.is_reliable:
+                blockers.append(blocker(
+                    "vitals_unreliable",
+                    "No leo las barras de vida con confianza: "
+                    "no curo sobre una lectura dudosa.",
+                    "Descubre las barras (cierra mochila/loot que "
+                    "las tape) y deja el juego al frente."))
+            if not quality.capture.is_reliable:
+                blockers.append(blocker(
+                    "capture_failed",
+                    "La captura de pantalla falla.",
+                    "Revisa el permiso de Grabación de pantalla "
+                    "y reabre la app."))
+        return {
+            "ready": not blockers,
+            "blockers": blockers,
+            "mode": self._effective_mode.value,
+            "last_tick_at": self._last_tick_at,
+        }
 
     def route_telemetry(self) -> Dict[str, Any]:
         data = self.route_controller.telemetry()
@@ -1129,6 +1204,8 @@ class MiniBiaAgent:
         game_state: GameState = perception_tick.game_state  # type: ignore[assignment]
 
         quality = game_state.perception_quality
+        self._last_quality = quality
+        self._last_tick_at = game_state.timestamp or time.time()
         # Fast-heal thread may only act while the game is foreground;
         # with the dashboard in front its vitals ROI reads dashboard
         # pixels and the repeat-heal policy spammed F3 (live).
@@ -1642,6 +1719,22 @@ def run_dashboard(host: Optional[str] = None, port: Optional[int] = None) -> Non
     # explicit DASHBOARD_TOKEN (an ephemeral token is loopback-only).
     validate_dashboard_bind(server_host, config.dashboard_token)
 
+    # Startup health: permissions/layout/heal key/token. Problems
+    # do not stop the dashboard opening -- the banner must be able
+    # to show them -- but they are logged loudly and healing stays
+    # fail-closed until cleared.
+    from app.health import collect_health
+    for check in collect_health(config)["checks"]:
+        line = f"Health [{check['name']}] {check['status']}: {check['message']}"
+        if check["action"]:
+            line += f" -> {check['action']}"
+        if check["status"] == "fail":
+            logger.error(line)
+        elif check["status"] in ("warn", "unknown"):
+            logger.warning(line)
+        else:
+            logger.info(line)
+
     logger.info(f"Starting MiniBia Dashboard at http://{server_host}:{server_port}")
     uvicorn.run(app, host=server_host, port=server_port)
 
@@ -1673,7 +1766,11 @@ def main() -> None:
         port = args.port or config.dashboard_port
         url = f"http://{host}:{port}"
         logger.info(f"Opening MiniBia Dashboard at {url}")
-        webbrowser.open(url)
+        # Under the Mac app launcher, it opens the browser itself
+        # (with the one-time login code) once the port answers.
+        import os
+        if not os.getenv("MINIBIA_NO_BROWSER"):
+            webbrowser.open(url)
         run_dashboard(host=host, port=port)
         return
 

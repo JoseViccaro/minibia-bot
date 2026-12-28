@@ -104,6 +104,26 @@ ephemeral token is printed in the server console at startup — paste it
 into the dashboard when prompted. See
 [Dashboard security](#dashboard-security).
 
+### Minibia Assist app (macOS, no Terminal)
+
+Double-click `packaging/macos/Instalar Minibia Assist.command`
+(right-click > Open if macOS blocks it). It backs up `.env` and
+profiles, updates this repo, and creates **Minibia Assist.app**
+and **Parar Minibia Assist.app** in `~/Applications`. Opening the
+app starts the dashboard in the background under a watchdog
+(restarts on crash, bounded), opens the browser already logged
+in via a one-time local code (no token copying, token never in a
+URL), and optionally starts at login (LaunchAgent, off by
+default). Stop it from the dashboard button or the stop app.
+
+The dashboard banner always says whether healing is ready or
+exactly what blocks it (game not foreground, chat unlocked,
+unreliable vitals, missing Accessibility/Screen Recording
+permission, paused, wrong mode). Startup health checks run on
+every launch; the file log is human-readable and rotating
+(`LOG_MAX_BYTES`/`LOG_BACKUP_COUNT`). See
+[`packaging/macos/README.md`](packaging/macos/README.md).
+
 ### Running the bot (observe only)
 
 The default mode is `OBSERVE_ONLY`: it perceives and logs but never sends

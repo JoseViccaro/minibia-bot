@@ -1,0 +1,43 @@
+# Minibia Assist como app de Mac
+
+Sin Terminal: doble clic en **Instalar Minibia Assist.command**
+(si macOS lo bloquea, clic derecho > Abrir). El instalador:
+
+1. Respalda `.env` y perfiles en
+   `~/Library/Application Support/Minibia Assist/backups/`.
+2. Actualiza `~/Documents/minibia-bot` a la rama de la app
+   (si hay cambios sin guardar, no toca nada y avisa).
+3. Crea en `~/Applications`:
+   - **Minibia Assist.app** — abre el panel ya dentro (sin copiar
+     token), en segundo plano, con watchdog que lo reinicia si
+     cae. Abrirla otra vez solo reabre el panel.
+   - **Parar Minibia Assist.app** — lo apaga del todo.
+4. Pregunta si arrancar al iniciar sesión (LaunchAgent).
+   Por defecto **no**.
+
+También se puede apagar desde el panel con el botón
+«⏻ Apagar Minibia Assist».
+
+## Primera vez: permisos
+
+Al lanzarse como app, macOS puede pedir de nuevo **Accesibilidad**
+y **Grabación de pantalla** para «Minibia Assist» (antes estaban
+concedidos a Terminal). El panel muestra un aviso arriba con qué
+falta y dónde activarlo; sin esos permisos no cura, y lo dice.
+
+## Si algo falla
+
+- El aviso del panel dice por qué no curaría y qué hacer.
+- Registro legible y rotado:
+  `~/Library/Application Support/Minibia Assist/minibia-assist.log`
+  (y `logs/bot.log` en el repo).
+- Si el panel se cierra, el watchdog lo reinicia solo; si se
+  cierra 5 veces en 10 minutos, deja de reintentarlo y avisa.
+- Copias de configuración en la carpeta `backups/` de arriba.
+
+## Límites honestos
+
+Esto no hace la percepción infalible: si el juego cambia de
+layout, otra ventana tapa las barras o macOS revoca un permiso,
+no curará — pero lo dirá en el aviso en vez de fallar en
+silencio, y nunca curará sobre una lectura dudosa.

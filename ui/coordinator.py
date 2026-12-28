@@ -141,6 +141,29 @@ class AgentCoordinator:
         reason = getattr(self.agent, "control_degraded_reason", None)
         return reason if isinstance(reason, str) else None
 
+    def health_summary(self) -> Dict[str, Any]:
+        """Startup checks + live heal blockers for the banner."""
+        from app.health import blocker, collect_health
+
+        if getattr(self, "_health_cache", None) is None:
+            self._health_cache = collect_health(self.config)
+        summary = dict(self._health_cache)
+        heal = self._agent_telemetry(
+            "heal_status", {"ready": False, "blockers": []})
+        blockers = list(heal.get("blockers") or [])
+        if self.status is not CoordinatorStatus.RUNNING:
+            blockers.insert(0, blocker(
+                "not_running",
+                f"Bot {self.status.value}: no está curando.",
+                "Pulsa START en el panel."))
+        summary["heal"] = {
+            "ready": bool(heal.get("ready")) and not blockers,
+            "blockers": blockers,
+            "mode": heal.get("mode"),
+        }
+        summary["status"] = self.status.value
+        return summary
+
     # -- Character profiles -------------------------------------------
     def _ensure_profile_store(self) -> ProfileStore:
         if self._profile_store is None:
@@ -803,6 +826,7 @@ class AgentCoordinator:
                 "vitals_telemetry", {"action": "none", "executable": False}
             ),
             "script": self.script_summary(),
+            "health": self.health_summary(),
             "targeting": self._agent_telemetry(
                 "targeting_telemetry",
                 {"engagement_status": "IDLE", "active_target": None,

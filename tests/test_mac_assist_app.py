@@ -1,0 +1,249 @@
+"""Mac app packaging + MANUAL_ASSIST robustness (2026-12-28).
+
+Jose: MANUAL_ASSIST works; make it a real Mac program without
+Terminal and as un-fragile as honestly possible. Covers health
+checks, heal blockers, watchdog policy, config backup, one-time
+local login and the installer bundle/LaunchAgent shapes.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import plistlib
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+from app.config import BotConfig
+from app.health import HealthCheck, collect_health
+from app.launcher import (
+    RestartPolicy, backup_config, dashboard_url, write_login_code,
+)
+from app.main import MiniBiaAgent
+from core.models import (
+    BotMode, PerceptionQuality, SubsystemQuality,
+)
+from perception.mock_source import MockPerceptionSource
+from ui.coordinator import AgentCoordinator
+from ui.server import app, set_coordinator, set_dashboard_token
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_installer():
+    path = REPO_ROOT / "packaging" / "macos" / "install_minibia_assist.py"
+    spec = importlib.util.spec_from_file_location("install_assist", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestHealthChecks(unittest.TestCase):
+    def test_missing_permissions_and_token_warn_honestly(self):
+        config = BotConfig(
+            perception_layout="web_desktop_fullscreen",
+            heal_spell_or_item="F3",
+        )
+        health = collect_health(
+            config, system="Darwin",
+            permission_checks=lambda: [
+                HealthCheck("accessibility", "fail", "sin permiso",
+                            "actívalo"),
+                HealthCheck("screen_recording", "ok", "ok"),
+            ],
+            port_check=lambda h, p: HealthCheck("dashboard_port", "ok", "ok"),
+        )
+        self.assertEqual(health["overall"], "fail")
+        by_name = {c["name"]: c for c in health["checks"]}
+        self.assertEqual(by_name["accessibility"]["status"], "fail")
+        self.assertEqual(by_name["layout"]["status"], "ok")
+        self.assertEqual(by_name["heal_key"]["status"], "ok")
+        # No fixed token: warned, never silently fine.
+        self.assertEqual(by_name["dashboard_token"]["status"], "warn")
+
+    def test_default_layout_and_heal_key_warn(self):
+        health = collect_health(BotConfig(), system="Linux")
+        by_name = {c["name"]: c for c in health["checks"]}
+        self.assertEqual(by_name["layout"]["status"], "warn")
+        self.assertEqual(by_name["heal_key"]["status"], "warn")
+        self.assertEqual(
+            by_name["platform_permissions"]["status"], "unknown")
+
+
+class TestHealBlockers(unittest.TestCase):
+    def _agent(self, mode=BotMode.MANUAL_ASSIST):
+        config = BotConfig(bot_mode=mode, heal_spell_or_item="F3")
+        return MiniBiaAgent(
+            config=config,
+            perception_source=MockPerceptionSource(),
+            game_interface=MagicMock(),
+        )
+
+    def test_ready_only_with_reliable_foreground_vitals(self):
+        agent = self._agent()
+        # No tick yet: not ready, says why.
+        status = agent.heal_status()
+        self.assertFalse(status["ready"])
+        self.assertIn("no_perception_yet",
+                      [b["code"] for b in status["blockers"]])
+
+        agent._last_quality = PerceptionQuality()
+        self.assertTrue(agent.heal_status()["ready"])
+
+        agent._chat_input_active = True
+        status = agent.heal_status()
+        self.assertFalse(status["ready"])
+        self.assertIn("chat_active",
+                      [b["code"] for b in status["blockers"]])
+        agent._chat_input_active = False
+
+        agent._last_quality = PerceptionQuality(
+            vitals=SubsystemQuality.failed("occluded"))
+        status = agent.heal_status()
+        self.assertFalse(status["ready"])
+        self.assertIn("vitals_unreliable",
+                      [b["code"] for b in status["blockers"]])
+
+    def test_observe_only_never_ready(self):
+        agent = self._agent(mode=BotMode.OBSERVE_ONLY)
+        agent._last_quality = PerceptionQuality()
+        status = agent.heal_status()
+        self.assertFalse(status["ready"])
+        self.assertIn("mode", [b["code"] for b in status["blockers"]])
+
+
+class TestLauncher(unittest.TestCase):
+    def test_restart_policy_bounded_with_backoff(self):
+        policy = RestartPolicy(max_restarts=3, window=600)
+        self.assertEqual(policy.note_crash(0.0), 2.0)
+        self.assertEqual(policy.note_crash(10.0), 4.0)
+        self.assertEqual(policy.note_crash(20.0), 8.0)
+        self.assertIsNone(policy.note_crash(30.0))
+        # Old crashes fall out of the window.
+        self.assertIsNotNone(policy.note_crash(10_000.0))
+
+    def test_backup_config_rotates_and_keeps_secrets_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "data").mkdir(parents=True)
+            (repo / ".env").write_text("DASHBOARD_TOKEN=x\n")
+            (repo / "data" / "profiles.json").write_text("{}")
+            dest_root = Path(tmp) / "support"
+            made = backup_config(repo, dest_root, keep=2, now=1_700_000_000)
+            self.assertTrue((made / ".env").exists())
+            self.assertTrue((made / "profiles.json").exists())
+            if os.name == "posix":
+                self.assertEqual(
+                    oct((made / ".env").stat().st_mode)[-3:], "600")
+            for i in range(3):
+                backup_config(repo, dest_root, keep=2,
+                              now=1_700_000_100 + i * 100)
+            backups = list((dest_root / "backups").iterdir())
+            self.assertLessEqual(len(backups), 2)
+
+    def test_login_code_private_and_url_uses_fragment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "login-code"
+            code = write_login_code(path)
+            self.assertGreaterEqual(len(code), 32)
+            self.assertEqual(path.read_text().strip(), code)
+            url = dashboard_url("127.0.0.1", 8000, code)
+            self.assertIn(f"#login={code}", url)
+            self.assertNotIn("?", url)
+
+
+class TestInstallerShapes(unittest.TestCase):
+    def test_app_bundle_and_launch_agent(self):
+        installer = _load_installer()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            repo = home / "Documents" / "minibia-bot"
+            bundle = installer.build_app_bundle(
+                home / "Applications", "Minibia Assist", repo)
+            info = plistlib.loads(
+                (bundle / "Contents" / "Info.plist").read_bytes())
+            self.assertTrue(info["LSUIElement"])
+            script = (bundle / "Contents" / "MacOS"
+                      / "MinibiaAssist").read_text()
+            self.assertIn("-m app.launcher", script)
+            self.assertIn(str(repo), script)
+
+            stop = installer.build_app_bundle(
+                home / "Applications", "Parar Minibia Assist", repo,
+                stop=True)
+            stop_script = (stop / "Contents" / "MacOS"
+                           / "PararMinibiaAssist").read_text()
+            self.assertIn("--stop", stop_script)
+
+            plist = installer.launch_agent_plist(repo, home)
+            self.assertTrue(plist["RunAtLoad"])
+            # Watchdog owns restarts; launchd must not resurrect
+            # an intentionally stopped app.
+            self.assertFalse(plist["KeepAlive"])
+            self.assertIn("--no-browser", plist["ProgramArguments"])
+
+
+class TestLocalLoginEndpoint(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.code_file = Path(self._tmp.name) / "login-code"
+        os.environ["MINIBIA_LOGIN_CODE_FILE"] = str(self.code_file)
+        self.addCleanup(
+            lambda: os.environ.pop("MINIBIA_LOGIN_CODE_FILE", None))
+        config = BotConfig(
+            bot_mode=BotMode.MANUAL_ASSIST,
+            database_path=str(Path(self._tmp.name) / "test.db"),
+        )
+        agent = MiniBiaAgent(
+            config=config,
+            perception_source=MockPerceptionSource(),
+            game_interface=MagicMock(),
+        )
+        self.coordinator = AgentCoordinator(
+            agent=agent, config=config,
+            storage_manager=MagicMock())
+        set_dashboard_token("test-token-123", explicit=True)
+        set_coordinator(self.coordinator)
+        self.addCleanup(set_dashboard_token, None)
+        self.client = TestClient(app)
+
+    def test_one_time_code_exchanges_for_token_once(self):
+        code = write_login_code(self.code_file)
+        res = self.client.post("/api/local-login", json={"code": code})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["token"], "test-token-123")
+        # Consumed: replay fails.
+        res = self.client.post("/api/local-login", json={"code": code})
+        self.assertEqual(res.status_code, 401)
+
+    def test_wrong_code_consumed_and_foreign_origin_rejected(self):
+        code = write_login_code(self.code_file)
+        res = self.client.post(
+            "/api/local-login", json={"code": "x" * 40})
+        self.assertEqual(res.status_code, 401)
+        self.assertFalse(self.code_file.exists())
+        write_login_code(self.code_file)
+        res = self.client.post(
+            "/api/local-login", json={"code": code},
+            headers={"Origin": "https://evil.example"})
+        self.assertEqual(res.status_code, 403)
+
+    def test_health_endpoint_reports_blockers(self):
+        res = self.client.get(
+            "/api/health",
+            headers={"X-Dashboard-Token": "test-token-123"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("checks", data)
+        self.assertFalse(data["heal"]["ready"])
+        codes = [b["code"] for b in data["heal"]["blockers"]]
+        self.assertIn("not_running", codes)
+
+
+if __name__ == "__main__":
+    unittest.main()
