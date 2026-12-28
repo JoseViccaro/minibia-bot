@@ -264,6 +264,91 @@ class TestInstallerShapes(unittest.TestCase):
             self.assertIn("--no-browser", plist["ProgramArguments"])
 
 
+    def test_native_bundle_executable_and_preserved_on_reinstall(self):
+        # TCC never registers a script-executable bundle in
+        # Privacy & Security > Accessibility (Jose, macOS 27.3,
+        # 2026-12-28): the bundle executable must be the native
+        # Mach-O, and an identical reinstall must not rebuild
+        # it (ad-hoc cdhash pins the grant Jose already gave).
+        installer = _load_installer()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            repo = home / "Documents" / "minibia-bot"
+            native = home / "MinibiaAssistLauncher"
+            native.write_bytes(b"\xcf\xfa\xed\xfe fake mach-o")
+            bundle = installer.build_app_bundle(
+                home / "Applications", "Minibia Assist", repo,
+                home=home, native_binary=native)
+            executable = (bundle / "Contents" / "MacOS"
+                          / "MinibiaAssist")
+            self.assertEqual(executable.read_bytes(),
+                             native.read_bytes())
+            self.assertTrue(os.access(executable, os.X_OK))
+            stamp = executable.stat().st_mtime_ns
+            again = installer.build_app_bundle(
+                home / "Applications", "Minibia Assist", repo,
+                home=home, native_binary=native)
+            self.assertEqual(again, bundle)
+            self.assertEqual(executable.stat().st_mtime_ns, stamp)
+            # Paths live outside the bundle so it stays identical.
+            runtime = installer.runtime_dir(home)
+            conf = installer.write_launcher_conf(home, runtime)
+            text = conf.read_text()
+            self.assertIn(f"repo={runtime}", text)
+            self.assertIn(".venv/bin/python", text)
+            self.assertNotIn("Documents", text)
+            # LaunchAgent runs the bundle executable itself.
+            plist = installer.launch_agent_plist(
+                runtime, home, native=True)
+            self.assertIn("Minibia Assist.app",
+                          plist["ProgramArguments"][0])
+            self.assertIn("--no-browser",
+                          plist["ProgramArguments"])
+
+    def test_native_launcher_compiled_once_and_cached(self):
+        installer = _load_installer()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            repo = home / "Documents" / "minibia-bot"
+            (repo / "packaging" / "macos").mkdir(parents=True)
+            source = (REPO_ROOT / "packaging" / "macos"
+                      / "minibia_assist_launcher.c")
+            self.assertTrue(source.is_file())
+            (repo / "packaging" / "macos"
+             / "minibia_assist_launcher.c").write_bytes(
+                 source.read_bytes())
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                out = Path(cmd[cmd.index("-o") + 1])
+                out.write_bytes(b"compiled")
+                return MagicMock(returncode=0, stdout="",
+                                 stderr="")
+
+            with patch.object(installer, "find_clang",
+                              return_value="/fake/clang"), \
+                    patch.object(installer, "_run", fake_run):
+                binary, error = installer.compile_native_launcher(
+                    repo, home)
+                self.assertEqual(error, "")
+                self.assertEqual(binary.read_bytes(), b"compiled")
+                # Second install: cached, clang not run again, so
+                # the cdhash (and Jose's TCC grant) survives.
+                binary2, error2 = \
+                    installer.compile_native_launcher(repo, home)
+                self.assertEqual((binary2, error2), (binary, ""))
+                self.assertEqual(len(calls), 1)
+            # No clang: honest error, installer falls back.
+            with patch.object(installer, "find_clang",
+                              return_value=None):
+                (installer.support_dir(home) / "native"
+                 / "MinibiaAssistLauncher.sha256").unlink()
+                binary, error = installer.compile_native_launcher(
+                    repo, home)
+                self.assertIsNone(binary)
+                self.assertIn("clang", error)
+
     def test_runtime_sync_outside_documents_preserves_state(self):
         # TCC: Finder-launched app cannot read ~/Documents
         # (Jose 2026-12-28, pyvenv.cfg PermissionError), so the

@@ -19,6 +19,7 @@ respaldo antes de cada instalación).
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import plistlib
 import shlex
@@ -239,6 +240,120 @@ def install_dependencies(runtime: Path, repo: Path, home: Path):
     return True, warnings, ""
 
 
+# --- Native bundle executable -----------------------------------
+# A /bin/sh script as CFBundleExecutable loses the bundle
+# identity: the kernel execs sh, sh execs Python, and TCC never
+# attributes the process to "Minibia Assist", so macOS creates
+# no entry in Privacy & Security > Accessibility / Screen
+# Recording and there is nothing to toggle (Jose, macOS 27.3,
+# 2026-12-28).  A tiny compiled Mach-O as CFBundleExecutable
+# requests the permissions itself and forks Python as a child,
+# so TCC judges the bot against the app's grants.
+NATIVE_SOURCE_NAME = "minibia_assist_launcher.c"
+NATIVE_BINARY_NAME = "MinibiaAssistLauncher"
+
+
+def find_clang() -> str | None:
+    """A real clang, never the /usr/bin stub.
+
+    The stub at /usr/bin/clang pops the Command Line Tools
+    install dialog when no toolchain exists; detect the
+    toolchain directory instead of invoking it blindly.
+    """
+    candidates = [
+        "/Library/Developer/CommandLineTools/usr/bin/clang",
+        "/Applications/Xcode.app/Contents/Developer/Toolchains/"
+        "XcodeDefault.xctoolchain/usr/bin/clang",
+    ]
+    for candidate in candidates:
+        if os.access(candidate, os.X_OK):
+            return candidate
+    selected = _run(["xcode-select", "-p"])
+    if selected.returncode == 0 and selected.stdout.strip():
+        clang = Path(selected.stdout.strip()) / "usr/bin/clang"
+        if os.access(clang, os.X_OK):
+            return str(clang)
+    return None
+
+
+def _native_source(repo: Path) -> Path | None:
+    here = Path(__file__).resolve().parent
+    for base in (here, repo / "packaging" / "macos"):
+        source = base / NATIVE_SOURCE_NAME
+        if source.is_file():
+            return source
+    return None
+
+
+def compile_native_launcher(repo: Path, home: Path):
+    """(binary|None, error): compile once, cache by source hash.
+
+    Ad-hoc signing pins the TCC grant to the binary cdhash, so
+    the compiled launcher is cached in Application Support and
+    reused byte-for-byte while the C source is unchanged:
+    reinstalling must not invalidate the permission Jose gave.
+    """
+    source = _native_source(repo)
+    if source is None:
+        return None, "no encuentro el código del lanzador nativo"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    cache_dir = support_dir(home) / "native"
+    binary = cache_dir / NATIVE_BINARY_NAME
+    stamp = cache_dir / (NATIVE_BINARY_NAME + ".sha256")
+    if binary.is_file() and stamp.is_file() \
+            and stamp.read_text().strip() == digest:
+        return binary, ""
+    clang = find_clang()
+    if clang is None:
+        return None, (
+            "no hay compilador clang (Command Line Tools) en "
+            "este Mac")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp_binary = cache_dir / (NATIVE_BINARY_NAME + ".tmp")
+    frameworks = ["-framework", "ApplicationServices",
+                  "-framework", "CoreGraphics"]
+    attempts = [
+        [clang, "-O2", "-mmacosx-version-min=12.0",
+         "-arch", "arm64", "-arch", "x86_64",
+         str(source), "-o", str(tmp_binary), *frameworks],
+        [clang, "-O2", "-mmacosx-version-min=12.0",
+         str(source), "-o", str(tmp_binary), *frameworks],
+    ]
+    log = support_dir(home) / "install.log"
+    last = None
+    for cmd in attempts:
+        last = _run(cmd)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"\n$ {' '.join(cmd)}\n")
+            fh.write(last.stdout or "")
+            fh.write(last.stderr or "")
+            fh.write(f"[clang exit {last.returncode}]\n")
+        if last.returncode == 0 and tmp_binary.is_file():
+            tmp_binary.chmod(0o755)
+            tmp_binary.replace(binary)
+            stamp.write_text(digest + "\n", encoding="utf-8")
+            return binary, ""
+    detail = _last_lines(
+        ((last.stdout or "") + (last.stderr or "")) if last else "")
+    return None, f"clang falló compilando el lanzador: {detail}"
+
+
+def write_launcher_conf(home: Path, runtime: Path) -> Path:
+    """Paths for the native launcher, outside the bundle.
+
+    Keeping them out of the .app makes the bundle byte-identical
+    across installs, which keeps the TCC grant (cdhash-pinned
+    under ad-hoc signing) valid after reinstalling.
+    """
+    conf = support_dir(home) / "launcher.conf"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    python = runtime / ".venv" / "bin" / "python"
+    conf.write_text(
+        f"python={python}\nrepo={runtime}\n", encoding="utf-8")
+    return conf
+
+
 def app_executable_script(repo: Path, stop: bool = False,
                           home: Path | None = None) -> str:
     python = repo / ".venv" / "bin" / "python"
@@ -272,8 +387,17 @@ def app_executable_script(repo: Path, stop: bool = False,
 
 
 def sign_app_bundle(bundle: Path) -> None:
-    """Ad-hoc sign + clear quarantine so macOS launches the app."""
+    """Ad-hoc sign + clear quarantine so macOS launches the app.
+
+    A preserved, already-sealed bundle is left untouched:
+    re-signing changes the cdhash and TCC would drop the
+    Accessibility/Screen Recording grant Jose already gave.
+    """
     if sys.platform != "darwin":
+        return
+    verify = _run(["codesign", "--verify", "--strict",
+                   str(bundle)])
+    if verify.returncode == 0:
         return
     _run(["xattr", "-dr", "com.apple.quarantine", str(bundle)])
     _run(["codesign", "--force", "--deep", "--sign", "-",
@@ -306,26 +430,21 @@ def _icon_bytes(repo: Path) -> bytes | None:
 
 def build_app_bundle(apps_dir: Path, name: str, repo: Path,
                      stop: bool = False,
-                     home: Path | None = None) -> Path:
+                     home: Path | None = None,
+                     native_binary: Path | None = None) -> Path:
     bundle = apps_dir / f"{name}.app"
-    # Rebuild from scratch: a stale bundle/signature must not
-    # survive a reinstall.
-    if bundle.exists():
-        shutil.rmtree(bundle)
-    macos_dir = bundle / "Contents" / "MacOS"
-    macos_dir.mkdir(parents=True, exist_ok=True)
-    icon = _icon_bytes(repo)
-    if icon is not None:
-        resources = bundle / "Contents" / "Resources"
-        resources.mkdir(parents=True, exist_ok=True)
-        (resources / ICON_NAME).write_bytes(icon)
-    (bundle / "Contents" / "PkgInfo").write_text(
-        "APPL????", encoding="ascii")
     executable_name = name.replace(" ", "")
-    executable = macos_dir / executable_name
-    executable.write_text(
-        app_executable_script(repo, stop=stop, home=home), encoding="utf-8")
-    executable.chmod(0o755)
+    if native_binary is not None:
+        # Real Mach-O executable: TCC attributes the process to
+        # this bundle and registers it in Privacy & Security.
+        executable_bytes = Path(native_binary).read_bytes()
+    else:
+        # Fallback only when clang is unavailable (see main):
+        # a script bundle launches, but macOS may not list it
+        # for Accessibility/Screen Recording.
+        executable_bytes = app_executable_script(
+            repo, stop=stop, home=home).encode("utf-8")
+    icon = _icon_bytes(repo)
     info = {
         "CFBundleName": name,
         "CFBundleDisplayName": name,
@@ -343,20 +462,56 @@ def build_app_bundle(apps_dir: Path, name: str, repo: Path,
     }
     if icon is not None:
         info["CFBundleIconFile"] = ICON_NAME
+    # Preserve an identical bundle byte-for-byte: ad-hoc signing
+    # pins the TCC grant to the cdhash, so rebuilding/re-signing
+    # on every reinstall would silently drop the Accessibility
+    # and Screen Recording permissions Jose already granted.
+    existing_exe = bundle / "Contents" / "MacOS" / executable_name
+    existing_plist = bundle / "Contents" / "Info.plist"
+    existing_icon = (bundle / "Contents" / "Resources"
+                     / ICON_NAME)
+    if existing_exe.is_file() and existing_plist.is_file() \
+            and existing_exe.read_bytes() == executable_bytes \
+            and plistlib.loads(existing_plist.read_bytes()) == info \
+            and (icon is None or (existing_icon.is_file()
+                                  and existing_icon.read_bytes()
+                                  == icon)):
+        return bundle
+    if bundle.exists():
+        shutil.rmtree(bundle)
+    macos_dir = bundle / "Contents" / "MacOS"
+    macos_dir.mkdir(parents=True, exist_ok=True)
+    if icon is not None:
+        resources = bundle / "Contents" / "Resources"
+        resources.mkdir(parents=True, exist_ok=True)
+        (resources / ICON_NAME).write_bytes(icon)
+    (bundle / "Contents" / "PkgInfo").write_text(
+        "APPL????", encoding="ascii")
+    executable = macos_dir / executable_name
+    executable.write_bytes(executable_bytes)
+    executable.chmod(0o755)
     with open(bundle / "Contents" / "Info.plist", "wb") as fh:
         plistlib.dump(info, fh)
     return bundle
 
 
-def launch_agent_plist(repo: Path, home: Path) -> dict:
-    python = repo / ".venv" / "bin" / "python"
+def launch_agent_plist(repo: Path, home: Path,
+                       native: bool = False) -> dict:
     support = support_dir(home)
+    if native:
+        # Run the bundle executable itself so TCC attributes
+        # the login-start process to Minibia Assist too.
+        program = [str(home / "Applications"
+                       / f"{APP_NAME}.app" / "Contents" / "MacOS"
+                       / APP_NAME.replace(" ", "")),
+                   "--no-browser"]
+    else:
+        python = repo / ".venv" / "bin" / "python"
+        program = [str(python), "-m", "app.launcher",
+                   "--repo", str(repo), "--no-browser"]
     return {
         "Label": LAUNCH_AGENT_LABEL,
-        "ProgramArguments": [
-            str(python), "-m", "app.launcher",
-            "--repo", str(repo), "--no-browser",
-        ],
+        "ProgramArguments": program,
         "WorkingDirectory": str(repo),
         "RunAtLoad": True,
         # The launcher is the watchdog; launchd must not also
@@ -457,10 +612,32 @@ def main() -> int:
     _step("5/6 Creando las apps en ~/Applications...")
     apps_dir = home / "Applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
+    # Native bundle executable so TCC registers Minibia Assist
+    # in Privacy & Security (a script executable never appears
+    # there).  Without clang, fall back to the script bundle
+    # and say plainly how to grant permissions the old way.
+    write_launcher_conf(home, runtime)
+    native_binary, native_error = compile_native_launcher(
+        repo, home)
+    if native_binary is not None:
+        _step("   Lanzador nativo listo: macOS registrará "
+              "Minibia Assist en Privacidad y seguridad.")
+    else:
+        _step("   Aviso: sin lanzador nativo (" + native_error
+              + "). La app se crea igual, pero macOS puede no "
+              "mostrarla en Accesibilidad/Grabación de "
+              "pantalla. Alternativa que funciona: concede "
+              "esos permisos a Terminal (o Python) en "
+              "Privacidad y seguridad, como cuando el bot "
+              "corría desde Terminal, o instala las Command "
+              "Line Tools con «xcode-select --install» y "
+              "reinstala.")
     sign_app_bundle(build_app_bundle(
-        apps_dir, APP_NAME, runtime, home=home))
+        apps_dir, APP_NAME, runtime, home=home,
+        native_binary=native_binary))
     sign_app_bundle(build_app_bundle(
-        apps_dir, STOP_APP_NAME, runtime, stop=True, home=home))
+        apps_dir, STOP_APP_NAME, runtime, stop=True, home=home,
+        native_binary=native_binary))
 
     # Optional start at login: off unless Jose says yes.
     plist_path = (home / "Library" / "LaunchAgents"
@@ -476,7 +653,9 @@ def main() -> int:
             plist_path.parent.mkdir(parents=True, exist_ok=True)
             support_dir(home).mkdir(parents=True, exist_ok=True)
             with open(plist_path, "wb") as fh:
-                plistlib.dump(launch_agent_plist(runtime, home), fh)
+                plistlib.dump(launch_agent_plist(
+                    runtime, home,
+                    native=native_binary is not None), fh)
             _run(["launchctl", "bootout",
                   f"gui/{os.getuid()}/{LAUNCH_AGENT_LABEL}"])
             _run(["launchctl", "bootstrap", f"gui/{os.getuid()}",

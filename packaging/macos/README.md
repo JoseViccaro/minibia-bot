@@ -39,15 +39,30 @@ y registros (borra solo el código y el entorno del runtime);
 
 ## Primera vez: permisos
 
-Al abrirse, la app **solicita a macOS** los permisos de
+La app lleva un pequeño **ejecutable nativo** (compilado en tu
+Mac durante la instalación, con el clang de las Command Line
+Tools) que al abrirse **solicita a macOS** los permisos de
 **Accesibilidad** y **Grabación de pantalla** si aún no están
 concedidos. Esto es necesario porque en macOS nuevo no hay botón
 «+» en Privacidad y seguridad: solo aparecen las apps que han
-pedido el permiso. Tras la solicitud, «Minibia Assist» aparece en
+pedido el permiso, y un ejecutable script no cuenta como app
+para macOS. Tras la solicitud, «Minibia Assist» aparece en
 Ajustes del Sistema > Privacidad y seguridad > Accesibilidad y
 > Grabación de pantalla: activa su interruptor en ambas listas y
 reabre la app. El panel muestra un aviso arriba con qué falta;
 sin esos permisos no cura, y lo dice.
+
+Reinstalar no borra esos permisos: el ejecutable nativo se
+reutiliza tal cual y la app no se reconstruye si no ha cambiado.
+
+Si tu Mac no tiene clang (Command Line Tools), el instalador lo
+dice y crea la app igualmente con el lanzador script, pero
+macOS puede no mostrarla en las listas de permisos. Alternativas
+que funcionan: instalar las Command Line Tools con
+`xcode-select --install` en Terminal y reinstalar, o conceder
+Accesibilidad y Grabación de pantalla a **Terminal** (o Python)
+en Privacidad y seguridad, como cuando el bot corría desde
+Terminal.
 
 ## Si algo falla
 
