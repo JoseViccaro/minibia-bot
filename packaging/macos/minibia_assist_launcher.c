@@ -49,6 +49,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -108,22 +109,51 @@ typedef bool (*AXTrustedOptionsFn)(CFTypeRef);
 typedef bool (*CGAccessFn)(void);
 
 static void *sym(void *handle, const char *name) {
-    return handle ? dlsym(handle, name) : NULL;
+    if (!handle) return NULL;
+    dlerror();
+    void *result = dlsym(handle, name);
+    if (!result) {
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+                 "DIAG dlsym %s fallo: %s", name,
+                 dlerror() ? dlerror() : "sin detalle");
+        log_line(msg);
+    }
+    return result;
+}
+static void *open_framework(const char *path) {
+    dlerror();
+    void *handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+    if (!handle) {
+        char msg[1024];
+        snprintf(msg, sizeof(msg), "DIAG dlopen %s fallo: %s",
+                 path, dlerror() ? dlerror() : "sin detalle");
+        log_line(msg);
+    }
+    return handle;
 }
 
 static void request_permissions(bool stop_app) {
     if (stop_app) {
         return; /* Stopping needs no permissions. */
     }
-    void *app_services = dlopen(
+    void *app_services = open_framework(
         "/System/Library/Frameworks/ApplicationServices.framework/"
-        "ApplicationServices", RTLD_NOW | RTLD_GLOBAL);
-    void *core_graphics = dlopen(
+        "ApplicationServices");
+    if (!app_services || !sym(app_services, "AXIsProcessTrusted")) {
+        /* AX symbols live in the HIServices subframework; the
+         * umbrella binary may not re-export them. */
+        void *hi = open_framework(
+            "/System/Library/Frameworks/ApplicationServices.framework/"
+            "Frameworks/HIServices.framework/HIServices");
+        if (hi) app_services = hi;
+    }
+    void *core_graphics = open_framework(
         "/System/Library/Frameworks/CoreGraphics.framework/"
-        "CoreGraphics", RTLD_NOW | RTLD_GLOBAL);
-    void *core_foundation = dlopen(
+        "CoreGraphics");
+    void *core_foundation = open_framework(
         "/System/Library/Frameworks/CoreFoundation.framework/"
-        "CoreFoundation", RTLD_NOW | RTLD_GLOBAL);
+        "CoreFoundation");
     AXTrustedFn ax_trusted = (AXTrustedFn)sym(
         app_services, "AXIsProcessTrusted");
     AXTrustedOptionsFn ax_trusted_options =
@@ -223,12 +253,18 @@ typedef void *(*WindowInfoFn)(unsigned int, unsigned int);
 static void *g_cg, *g_cf, *g_as;
 static void load_frameworks(void) {
     if (g_cg) return;
-    g_as = dlopen("/System/Library/Frameworks/ApplicationServices"
-                  ".framework/ApplicationServices", RTLD_NOW|RTLD_GLOBAL);
-    g_cg = dlopen("/System/Library/Frameworks/CoreGraphics"
-                  ".framework/CoreGraphics", RTLD_NOW|RTLD_GLOBAL);
-    g_cf = dlopen("/System/Library/Frameworks/CoreFoundation"
-                  ".framework/CoreFoundation", RTLD_NOW|RTLD_GLOBAL);
+    g_as = open_framework("/System/Library/Frameworks/ApplicationServices"
+                  ".framework/ApplicationServices");
+    if (!g_as || !sym(g_as, "AXIsProcessTrusted")) {
+        void *hi = open_framework(
+            "/System/Library/Frameworks/ApplicationServices.framework/"
+            "Frameworks/HIServices.framework/HIServices");
+        if (hi) g_as = hi;
+    }
+    g_cg = open_framework("/System/Library/Frameworks/CoreGraphics"
+                  ".framework/CoreGraphics");
+    g_cf = open_framework("/System/Library/Frameworks/CoreFoundation"
+                  ".framework/CoreFoundation");
 }
 static bool ax_trusted_now(void) {
     load_frameworks();
@@ -241,6 +277,12 @@ static bool screen_granted_now(void) {
     return f && f();
 }
 static void reply_perms(int fd) {
+    char diag[256];
+    snprintf(diag, sizeof(diag),
+             "DIAG permisos pid=%d ax_raw=%d screen_raw=%d",
+             (int)getpid(), ax_trusted_now() ? 1 : 0,
+             screen_granted_now() ? 1 : 0);
+    log_line(diag);
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "OK ax=%d screen=%d\n",
                      ax_trusted_now() ? 1 : 0,
@@ -494,6 +536,32 @@ int main(int argc, char **argv) {
                     strstr(argv[0], "Parar") != NULL;
     log_line(stop_app ? "Abriendo Parar Minibia Assist..."
                       : "Abriendo Minibia Assist (lanzador nativo)...");
+    {
+        char diag[4400];
+        snprintf(diag, sizeof(diag),
+                 "DIAG identidad pid=%d argv0=%s", (int)getpid(),
+                 argc > 0 && argv[0] ? argv[0] : "(sin argv0)");
+        log_line(diag);
+    }
+    /* Single instance: a second launch must not steal or
+     * unlink helper.sock from the running instance (that left
+     * the dashboard talking to a dead socket and falling back
+     * to Python-identity permission checks, 2026-12-28). */
+    static int lock_fd = -1;
+    bool already_running = false;
+    if (!stop_app) {
+        char lock_path[4096];
+        snprintf(lock_path, sizeof(lock_path), "%s/native.lock",
+                 support);
+        lock_fd = open(lock_path, O_WRONLY | O_CREAT, 0644);
+        if (lock_fd >= 0 &&
+            flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            already_running = true;
+            log_line("DIAG ya hay una instancia nativa en marcha: "
+                     "esta apertura solo reabre el panel, sin "
+                     "tocar el ayudante ni los permisos.");
+        }
+    }
 
     char conf_path[4096];
     snprintf(conf_path, sizeof(conf_path), "%s/launcher.conf",
@@ -507,7 +575,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    request_permissions(stop_app);
+    if (!already_running) request_permissions(stop_app);
 
     if (chdir(repo) != 0) {
         char msg[4400];
@@ -543,7 +611,8 @@ int main(int argc, char **argv) {
     signal(SIGINT, forward_signal);
     signal(SIGHUP, forward_signal);
 
-    int helper_fd = stop_app ? -1 : start_helper_server(support);
+    int helper_fd = (stop_app || already_running)
+        ? -1 : start_helper_server(support);
     pid_t child = fork();
     if (child < 0) {
         log_line("ERROR: fork fallo al lanzar el bot.");

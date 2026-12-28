@@ -532,12 +532,12 @@ def launch_agent_plist(repo: Path, home: Path,
                        native: bool = False) -> dict:
     support = support_dir(home)
     if native:
-        # Run the bundle executable itself so TCC attributes
-        # the login-start process to Minibia Assist too.
-        program = [str(home / "Applications"
-                       / f"{APP_NAME}.app" / "Contents" / "MacOS"
-                       / APP_NAME.replace(" ", "")),
-                   "--no-browser"]
+        # Launch through LaunchServices (open), never the raw
+        # executable path: a direct exec loses the bundle
+        # identity TCC grants permissions against.
+        program = ["/usr/bin/open", "-a",
+                   str(home / "Applications" / f"{APP_NAME}.app"),
+                   "--args", "--no-browser"]
     else:
         python = repo / ".venv" / "bin" / "python"
         program = [str(python), "-m", "app.launcher",
@@ -643,6 +643,15 @@ def main() -> int:
         return _fail(error + "\nTu configuración quedó respaldada.")
 
     _step("5/6 Creando las apps en ~/Applications...")
+    if sys.platform == "darwin":
+        # Rebuilding/opening while the old instance runs just
+        # activates the old process (old binary, old helper
+        # socket): stop it first so the new app really starts.
+        _run(["pkill", "-f",
+              str(home / "Applications" / f"{APP_NAME}.app")])
+        _run(["pkill", "-f", "app.launcher.*--repo"])
+        import time as _time
+        _time.sleep(1)
     apps_dir = home / "Applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
     # Native bundle executable so TCC registers Minibia Assist

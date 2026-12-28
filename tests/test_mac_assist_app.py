@@ -297,13 +297,29 @@ class TestInstallerShapes(unittest.TestCase):
             self.assertIn(f"repo={runtime}", text)
             self.assertIn(str(Path(".venv") / "bin" / "python"), text)
             self.assertNotIn("Documents", text)
-            # LaunchAgent runs the bundle executable itself.
+            # LaunchAgent goes through LaunchServices (open),
+            # never the raw executable: direct exec loses the
+            # bundle identity TCC grants against.
             plist = installer.launch_agent_plist(
                 runtime, home, native=True)
+            self.assertEqual(plist["ProgramArguments"][0],
+                             "/usr/bin/open")
             self.assertIn("Minibia Assist.app",
-                          plist["ProgramArguments"][0])
+                          plist["ProgramArguments"][2])
             self.assertIn("--no-browser",
                           plist["ProgramArguments"])
+
+    def test_native_launcher_single_instance_and_diag(self):
+        # Jose 2026-12-28: second launch stole/unlinked
+        # helper.sock, dashboard fell back to Python-identity
+        # checks and permissions read False despite the toggle.
+        source = (REPO_ROOT / "packaging" / "macos"
+                  / "minibia_assist_launcher.c").read_text()
+        self.assertIn("native.lock", source)
+        self.assertIn("already_running", source)
+        self.assertIn("HIServices.framework", source)
+        self.assertIn("DIAG dlopen", source)
+        self.assertIn("DIAG permisos", source)
 
     def test_native_launcher_compiled_once_and_cached(self):
         installer = _load_installer()
