@@ -7,7 +7,8 @@ if [ ! -f install_minibia_assist.py ]; then
   echo "ERROR: falta install_minibia_assist.py junto a este archivo."
   echo "Pulsa Enter para cerrar."; read _; exit 1
 fi
-PY="$HOME/Documents/minibia-bot/.venv/bin/python"
+PY="$HOME/Library/Application Support/Minibia Assist/runtime/.venv/bin/python"
+[ -x "$PY" ] || PY="$HOME/Documents/minibia-bot/.venv/bin/python"
 [ -x "$PY" ] || PY=/usr/bin/python3
 echo "Usando Python: $PY"
 "$PY" -u install_minibia_assist.py

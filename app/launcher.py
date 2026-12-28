@@ -47,7 +47,8 @@ def support_dir(home: Optional[Path] = None) -> Path:
 def backup_config(repo: Path, dest_root: Path, keep: int = 10,
                   now: Optional[float] = None) -> Optional[Path]:
     """Copy .env + profiles.json to a timestamped backup, rotated."""
-    sources = [repo / ".env", repo / "data" / "profiles.json"]
+    sources = [repo / ".env", repo / "data" / "profiles.json",
+               repo / "data" / "minibia.db"]
     present = [p for p in sources if p.exists()]
     if not present:
         return None
@@ -342,7 +343,10 @@ def run(repo: Path, support: Optional[Path] = None,
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=APP_NAME)
-    parser.add_argument("--repo", default=str(Path.home() / "Documents" / "minibia-bot"))
+    # Default: the runtime outside ~/Documents (TCC blocks
+    # Finder-launched apps from reading Documents).
+    parser.add_argument("--repo",
+                        default=str(support_dir() / "runtime"))
     parser.add_argument("--stop", action="store_true",
                         help="Stop the running watchdog + dashboard")
     parser.add_argument("--no-browser", action="store_true")

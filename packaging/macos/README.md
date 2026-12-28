@@ -6,7 +6,15 @@ Sin Terminal: doble clic en **Instalar Minibia Assist.command**
 1. Respalda `.env` y perfiles en
    `~/Library/Application Support/Minibia Assist/backups/`.
 2. Actualiza `~/Documents/minibia-bot` a la rama de la app
-   (si hay cambios sin guardar, no toca nada y avisa).
+   (si hay cambios sin guardar, no toca nada y avisa) y
+   sincroniza el código a
+   `~/Library/Application Support/Minibia Assist/runtime/`
+   con su propio entorno Python. La app corre desde ahí, no
+   desde Documentos: macOS no deja que una app abierta desde
+   Finder lea `~/Documents` sin permiso expreso, y por eso no
+   hace falta conceder Acceso total al disco. Tu `.env`,
+   perfiles y rutas se copian la primera vez y luego manda la
+   copia del runtime; el repo de Documentos no se borra.
 3. Crea en `~/Applications`:
    - **Minibia Assist.app** — abre el panel ya dentro (sin copiar
      token), en segundo plano, con watchdog que lo reinicia si
@@ -30,7 +38,7 @@ falta y dónde activarlo; sin esos permisos no cura, y lo dice.
 - El aviso del panel dice por qué no curaría y qué hacer.
 - Registro legible y rotado:
   `~/Library/Application Support/Minibia Assist/minibia-assist.log`
-  (y `logs/bot.log` en el repo).
+  (y `runtime/logs/bot.log`).
 - Si el panel se cierra, el watchdog lo reinicia solo; si se
   cierra 5 veces en 10 minutos, deja de reintentarlo y avisa.
 - Copias de configuración en la carpeta `backups/` de arriba.

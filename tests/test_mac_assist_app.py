@@ -185,6 +185,13 @@ class TestInstallerShapes(unittest.TestCase):
             # Never fail in silence: log + dialog on error.
             self.assertIn("launch.log", script)
             self.assertIn("osascript", script)
+            # Logo como icono de la app (pedido por Jose).
+            self.assertEqual(info["CFBundleIconFile"],
+                             "AppIcon.icns")
+            icon = (bundle / "Contents" / "Resources"
+                    / "AppIcon.icns")
+            self.assertTrue(icon.is_file())
+            self.assertEqual(icon.read_bytes()[:4], b"icns")
 
             stop = installer.build_app_bundle(
                 home / "Applications", "Parar Minibia Assist", repo,
@@ -199,6 +206,63 @@ class TestInstallerShapes(unittest.TestCase):
             # an intentionally stopped app.
             self.assertFalse(plist["KeepAlive"])
             self.assertIn("--no-browser", plist["ProgramArguments"])
+
+
+    def test_runtime_sync_outside_documents_preserves_state(self):
+        # TCC: Finder-launched app cannot read ~/Documents
+        # (Jose 2026-12-28, pyvenv.cfg PermissionError), so the
+        # runtime lives in Application Support.
+        installer = _load_installer()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            repo = home / "Documents" / "minibia-bot"
+            (repo / "app").mkdir(parents=True)
+            (repo / "data").mkdir()
+            (repo / "app" / "main.py").write_text("v1")
+            (repo / ".env").write_text("DASHBOARD_TOKEN=x\n")
+            (repo / "data" / "profiles.json").write_text("{}")
+            (repo / "data" / "minibia.db").write_bytes(b"db")
+            runtime = installer.sync_runtime(repo, home)
+            self.assertEqual(
+                runtime, home / "Library" / "Application Support"
+                / "Minibia Assist" / "runtime")
+            self.assertNotIn("Documents", str(runtime))
+            self.assertEqual(
+                (runtime / "app" / "main.py").read_text(), "v1")
+            self.assertTrue((runtime / ".env").exists())
+            self.assertTrue(
+                (runtime / "data" / "profiles.json").exists())
+            self.assertTrue(
+                (runtime / "data" / "minibia.db").exists())
+            # Reinstall: code updates, runtime state wins,
+            # stale code is removed, venv preserved. Idempotent.
+            (repo / "app" / "main.py").write_text("v2")
+            (runtime / ".env").write_text("DASHBOARD_TOKEN=y\n")
+            (runtime / "app" / "stale.py").write_text("old")
+            (runtime / ".venv" / "bin").mkdir(parents=True)
+            (runtime / ".venv" / "bin" / "python").write_text("")
+            installer.sync_runtime(repo, home)
+            installer.sync_runtime(repo, home)
+            self.assertEqual(
+                (runtime / "app" / "main.py").read_text(), "v2")
+            self.assertIn("y", (runtime / ".env").read_text())
+            self.assertFalse((runtime / "app" / "stale.py").exists())
+            self.assertTrue(
+                (runtime / ".venv" / "bin" / "python").exists())
+            # Bundle + LaunchAgent point at the runtime, never
+            # at Documents.
+            bundle = installer.build_app_bundle(
+                home / "Applications", "Minibia Assist", runtime,
+                home=home)
+            script = (bundle / "Contents" / "MacOS"
+                      / "MinibiaAssist").read_text()
+            self.assertIn(str(runtime), script)
+            self.assertNotIn("Documents", script)
+            plist = installer.launch_agent_plist(runtime, home)
+            self.assertNotIn(
+                "Documents", " ".join(plist["ProgramArguments"]))
+            self.assertEqual(plist["WorkingDirectory"],
+                             str(runtime))
 
 
 class TestLocalLoginEndpoint(unittest.TestCase):

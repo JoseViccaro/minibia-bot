@@ -3,10 +3,19 @@
 
 Doble clic en «Instalar Minibia Assist.command»: respalda la
 configuración, actualiza ~/Documents/minibia-bot a la rama de la
-app (solo si no hay cambios sin guardar), crea las apps en
-~/Applications y pregunta si arrancar al iniciar sesión
-(LaunchAgent, apagado por defecto). No mueve ni borra la
-instalación existente: .env, token, perfiles y rutas se quedan.
+app (solo si no hay cambios sin guardar), sincroniza el código a
+~/Library/Application Support/Minibia Assist/runtime con su propio
+.venv, crea las apps en ~/Applications y pregunta si arrancar al
+iniciar sesión (LaunchAgent, apagado por defecto).
+
+El entorno de ejecución vive FUERA de ~/Documents a propósito:
+macOS (TCC) no deja que una app lanzada desde Finder lea
+Documents sin permiso expreso, y el arranque moría con
+«Operation not permitted: .../Documents/minibia-bot/.venv/
+pyvenv.cfg» (2026-12-28). El repo de Documents queda intacto
+como fuente de actualización; .env, perfiles y rutas se copian
+al runtime la primera vez y luego manda el runtime (con
+respaldo antes de cada instalación).
 """
 from __future__ import annotations
 
@@ -29,8 +38,14 @@ def support_dir(home: Path) -> Path:
     return home / "Library" / "Application Support" / APP_NAME
 
 
+def runtime_dir(home: Path) -> Path:
+    """Where the app actually runs: outside ~/Documents (TCC)."""
+    return support_dir(home) / "runtime"
+
+
 def backup_config(repo: Path, home: Path) -> None:
-    sources = [repo / ".env", repo / "data" / "profiles.json"]
+    sources = [repo / ".env", repo / "data" / "profiles.json",
+               repo / "data" / "minibia.db"]
     present = [p for p in sources if p.exists()]
     if not present:
         return
@@ -41,6 +56,78 @@ def backup_config(repo: Path, home: Path) -> None:
         target = dest / src.name
         shutil.copy2(src, target)
         target.chmod(0o600)
+
+
+# Never synced from the repo / never deleted in the runtime:
+# the runtime owns its venv, config and data once installed.
+_RUNTIME_PRESERVE = {".venv", ".env", "data", "logs"}
+_SYNC_IGNORE = {".git", ".venv", ".env", "data", "logs",
+                "__pycache__"}
+
+
+def _sync_ignored(name: str) -> bool:
+    return name in _SYNC_IGNORE or name.endswith(".egg-info")
+
+
+def sync_runtime(repo: Path, home: Path) -> Path:
+    """Mirror repo code into the runtime, preserving its state.
+
+    First install copies .env + data/ (profiles, routes db) from
+    the repo; later installs keep the runtime copies, because the
+    app may have edited profiles/routes there. Stale code files
+    from older versions are removed. Idempotent.
+    """
+    runtime = runtime_dir(home)
+    runtime.mkdir(parents=True, exist_ok=True)
+    wanted = set()
+    for src in repo.rglob("*"):
+        rel = src.relative_to(repo)
+        if any(_sync_ignored(part) for part in rel.parts):
+            continue
+        if src.is_dir():
+            continue
+        wanted.add(rel)
+        dest = runtime / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+    for existing in sorted(runtime.rglob("*"), reverse=True):
+        rel = existing.relative_to(runtime)
+        if rel.parts[0] in _RUNTIME_PRESERVE:
+            continue
+        if existing.is_file() and rel not in wanted:
+            existing.unlink()
+        elif existing.is_dir() and not any(existing.iterdir()):
+            existing.rmdir()
+    # First install: bring config + data over from Documents.
+    if not (runtime / ".env").exists() and (repo / ".env").exists():
+        shutil.copy2(repo / ".env", runtime / ".env")
+        (runtime / ".env").chmod(0o600)
+    repo_data = repo / "data"
+    if repo_data.is_dir():
+        for src in repo_data.rglob("*"):
+            if src.is_dir():
+                continue
+            dest = runtime / "data" / src.relative_to(repo_data)
+            if not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+    (runtime / "data").mkdir(parents=True, exist_ok=True)
+    return runtime
+
+
+def ensure_runtime_venv(runtime: Path, base_python: str):
+    """(python, created, error): venv inside the runtime."""
+    python = runtime / ".venv" / "bin" / "python"
+    if python.exists():
+        return python, False, ""
+    result = _run([base_python, "-m", "venv",
+                   str(runtime / ".venv")])
+    if result.returncode != 0 or not python.exists():
+        return python, False, (
+            "No pude crear el entorno Python en Application "
+            "Support. Registro: " + (result.stderr or "")[-300:])
+    return python, True, ""
+
 
 
 def app_executable_script(repo: Path, stop: bool = False,
@@ -84,6 +171,30 @@ def sign_app_bundle(bundle: Path) -> None:
           str(bundle)])
 
 
+ICON_NAME = "AppIcon.icns"
+
+
+def _icon_bytes(repo: Path) -> bytes | None:
+    """Logo .icns beside this installer or in the repo.
+
+    Also accepts AppIcon.icns.b64 (base64 text): the icon is
+    versioned that way because the upload route is text-only.
+    """
+    here = Path(__file__).resolve().parent
+    for base in (here, repo / "packaging" / "macos"):
+        icns = base / ICON_NAME
+        if icns.is_file():
+            return icns.read_bytes()
+        encoded = base / (ICON_NAME + ".b64")
+        if encoded.is_file():
+            import base64
+            try:
+                return base64.b64decode(encoded.read_text())
+            except ValueError:
+                return None
+    return None
+
+
 def build_app_bundle(apps_dir: Path, name: str, repo: Path,
                      stop: bool = False,
                      home: Path | None = None) -> Path:
@@ -94,6 +205,11 @@ def build_app_bundle(apps_dir: Path, name: str, repo: Path,
         shutil.rmtree(bundle)
     macos_dir = bundle / "Contents" / "MacOS"
     macos_dir.mkdir(parents=True, exist_ok=True)
+    icon = _icon_bytes(repo)
+    if icon is not None:
+        resources = bundle / "Contents" / "Resources"
+        resources.mkdir(parents=True, exist_ok=True)
+        (resources / ICON_NAME).write_bytes(icon)
     (bundle / "Contents" / "PkgInfo").write_text(
         "APPL????", encoding="ascii")
     executable_name = name.replace(" ", "")
@@ -116,6 +232,8 @@ def build_app_bundle(apps_dir: Path, name: str, repo: Path,
         # the app opened (LSUIElement made clicks look dead).
         "LSUIElement": False,
     }
+    if icon is not None:
+        info["CFBundleIconFile"] = ICON_NAME
     with open(bundle / "Contents" / "Info.plist", "wb") as fh:
         plistlib.dump(info, fh)
     return bundle
@@ -200,31 +318,48 @@ def main() -> int:
             "No encuentro el bot en ~/Documents/minibia-bot con su "
             "entorno .venv. No he cambiado nada.")
 
-    _step("1/5 Respaldando tu configuración...")
+    runtime = runtime_dir(home)
+    _step("1/6 Respaldando tu configuración...")
     backup_config(repo, home)
-    _step("2/5 Actualizando minibia-bot a la rama de la app...")
+    if runtime.exists():
+        backup_config(runtime, home)
+    _step("2/6 Actualizando minibia-bot a la rama de la app...")
     error = update_repo(repo)
     if error:
         return _fail(error + " Tu configuración quedó respaldada.")
 
-    # Refresh dependencies quietly; failure is not fatal because
-    # the venv already ran the dashboard before.
-    _step("3/5 Refrescando dependencias (puede tardar un poco)...")
-    _run([str(python), "-m", "pip", "install", "-e", ".", "-q"],
-         cwd=str(repo))
+    # The app must not run from ~/Documents: TCC blocks Finder-
+    # launched apps there. Sync code + own venv to Application
+    # Support; Documents stays only as the update source.
+    _step("3/6 Preparando el entorno fuera de Documentos...")
+    runtime = sync_runtime(repo, home)
+    runtime_python, venv_created, error = ensure_runtime_venv(
+        runtime, sys.executable)
+    if error:
+        return _fail(error)
 
-    _step("4/5 Creando las apps en ~/Applications...")
+    _step("4/6 Instalando dependencias (puede tardar un poco)...")
+    pip = _run([str(runtime_python), "-m", "pip", "install",
+                "-e", ".[dashboard,perception]", "-q"],
+               cwd=str(runtime))
+    if pip.returncode != 0 and venv_created:
+        return _fail(
+            "No pude instalar las dependencias (¿sin internet?). "
+            "Reintenta con conexión; tu configuración quedó "
+            "respaldada.")
+
+    _step("5/6 Creando las apps en ~/Applications...")
     apps_dir = home / "Applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
     sign_app_bundle(build_app_bundle(
-        apps_dir, APP_NAME, repo, home=home))
+        apps_dir, APP_NAME, runtime, home=home))
     sign_app_bundle(build_app_bundle(
-        apps_dir, STOP_APP_NAME, repo, stop=True, home=home))
+        apps_dir, STOP_APP_NAME, runtime, stop=True, home=home))
 
     # Optional start at login: off unless Jose says yes.
     plist_path = (home / "Library" / "LaunchAgents"
                   / f"{LAUNCH_AGENT_LABEL}.plist")
-    _step("5/5 Preguntando por el arranque al iniciar sesión...")
+    _step("6/6 Preguntando por el arranque al iniciar sesión...")
     if sys.platform == "darwin":
         answer = _dialog(
             "¿Quieres que Minibia Assist arranque solo al iniciar "
@@ -235,7 +370,7 @@ def main() -> int:
             plist_path.parent.mkdir(parents=True, exist_ok=True)
             support_dir(home).mkdir(parents=True, exist_ok=True)
             with open(plist_path, "wb") as fh:
-                plistlib.dump(launch_agent_plist(repo, home), fh)
+                plistlib.dump(launch_agent_plist(runtime, home), fh)
             _run(["launchctl", "bootout",
                   f"gui/{os.getuid()}/{LAUNCH_AGENT_LABEL}"])
             _run(["launchctl", "bootstrap", f"gui/{os.getuid()}",
