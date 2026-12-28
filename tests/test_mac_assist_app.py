@@ -295,7 +295,7 @@ class TestInstallerShapes(unittest.TestCase):
             conf = installer.write_launcher_conf(home, runtime)
             text = conf.read_text()
             self.assertIn(f"repo={runtime}", text)
-            self.assertIn(".venv/bin/python", text)
+            self.assertIn(str(Path(".venv") / "bin" / "python"), text)
             self.assertNotIn("Documents", text)
             # LaunchAgent runs the bundle executable itself.
             plist = installer.launch_agent_plist(
