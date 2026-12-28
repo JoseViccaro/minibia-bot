@@ -368,8 +368,9 @@ class MiniBiaAgent:
             blockers.append(blocker(
                 "control_unavailable",
                 self._control_degraded_reason,
-                "Reabre Minibia Assist y acepta el aviso de "
-                "macOS."))
+                "Privacidad y seguridad > boton + > Minibia "
+                "Assist > controlar todas las apps, y "
+                "reabre la app."))
         if getattr(self, "actuation_paused", False):
             blockers.append(blocker(
                 "paused", "Bot en pausa.",

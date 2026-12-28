@@ -53,9 +53,10 @@ def _macos_permission_checks(
                 "Accesibilidad concedida." if ax else
                 "Falta el permiso de Accesibilidad.",
                 "" if ax else
-                "Reabre Minibia Assist y acepta el aviso de "
-                "macOS. Si aparece en Privacidad y seguridad > "
-                "Accesibilidad, activa su interruptor."))
+                "En macOS 27.3 no sale aviso: abre Privacidad y "
+                "seguridad, pulsa + y elige Minibia Assist "
+                "(solicitadas recientemente); permite que "
+                "controle todas las apps y reabre la app."))
             scr = perms["screen_recording"]
             checks.append(HealthCheck(
                 "screen_recording", OK if scr else FAIL,
@@ -79,7 +80,9 @@ def _macos_permission_checks(
             "Accesibilidad concedida." if trusted else
             "Falta el permiso de Accesibilidad.",
             "" if trusted else
-            "Reabre Minibia Assist y acepta el aviso de macOS.",
+            "En macOS 27.3 no sale aviso: Privacidad y seguridad "
+            "> boton + > Minibia Assist > controlar todas "
+            "las apps, y reabre la app.",
         ))
     except Exception as exc:  # pragma: no cover - macOS only path
         checks.append(HealthCheck(

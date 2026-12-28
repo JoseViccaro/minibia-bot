@@ -180,10 +180,23 @@ static void request_permissions(bool stop_app) {
     const void *value_callbacks = sym(
         core_foundation, "kCFTypeDictionaryValueCallBacks");
 
+    {
+        char diag[512];
+        snprintf(diag, sizeof(diag),
+                 "DIAG ax simbolos trusted=%d options=%d "
+                 "prompt_key=%p prompt_value=%p cf_true=%p "
+                 "dict=%d",
+                 ax_trusted != NULL, ax_trusted_options != NULL,
+                 (void *)prompt_key,
+                 prompt_key ? (void *)*prompt_key : NULL,
+                 cf_true ? (void *)*cf_true : NULL,
+                 cf_dict_create != NULL);
+        log_line(diag);
+    }
     if (ax_trusted && ax_trusted()) {
         log_line("Permiso de Accesibilidad concedido.");
     } else if (ax_trusted_options && cf_dict_create &&
-               prompt_key && cf_true) {
+               prompt_key && *prompt_key && cf_true && *cf_true) {
         const void *keys[] = {*prompt_key};
         const void *values[] = {*cf_true};
         CFTypeRef options = cf_dict_create(
@@ -193,12 +206,51 @@ static void request_permissions(bool stop_app) {
         if (options && cf_release) {
             cf_release(options);
         }
-        log_line(trusted
-            ? "Permiso de Accesibilidad concedido."
-            : "Permiso de Accesibilidad solicitado a macOS: "
-              "«Minibia Assist» debe aparecer en Privacidad y "
-              "seguridad > Accesibilidad; activa su interruptor "
-              "y reabre la app.");
+        {
+            char diag[256];
+            snprintf(diag, sizeof(diag),
+                     "DIAG ax prompt options=%p resultado=%d",
+                     (void *)options, trusted ? 1 : 0);
+            log_line(diag);
+        }
+        if (trusted) {
+            log_line("Permiso de Accesibilidad concedido.");
+        } else {
+            /* macOS 27.3: the AX prompt shows NOTHING (measured
+             * by WinPin on 26C62, Jose's build).  The call only
+             * adds the app to a "Recently Requested" list behind
+             * the + button on the new Privacy page; the old
+             * Accessibility list stays empty with the
+             * "designacion de accesibilidad" text and no switch
+             * ever appears (Jose, 2026-12-29).  So the app must
+             * explain itself: open the right page and say what
+             * to click.  Once per process, not on every
+             * REQUEST_PERMISSIONS from Python. */
+            static bool explained = false;
+            log_line("Permiso de Accesibilidad solicitado a "
+                     "macOS (en macOS 27.3 no sale aviso: la app "
+                     "queda en solicitadas recientemente tras "
+                     "el boton + de Privacidad y seguridad).");
+            if (!explained) {
+                explained = true;
+                (void)system(
+                    "/usr/bin/open 'x-apple.systempreferences:"
+                    "com.apple.settings.PrivacySecurity."
+                    "extension?Privacy_Accessibility' "
+                    ">/dev/null 2>&1");
+                (void)system(
+                    "/usr/bin/osascript -e 'display dialog "
+                    "\"Falta un permiso y macOS ya no lo pide "
+                    "solo. En la pagina que se acaba de abrir: "
+                    "1) pulsa el boton +  2) elige Minibia "
+                    "Assist (solicitadas recientemente)  "
+                    "3) permite que controle todas las apps "
+                    "(o Safari y Chrome). Despues reabre "
+                    "Minibia Assist.\" buttons {\"Entendido\"} "
+                    "default button \"Entendido\" with title "
+                    "\"Minibia Assist\"' >/dev/null 2>&1");
+            }
+        }
     } else {
         log_line("Aviso: no pude solicitar el permiso de "
                  "Accesibilidad (API no disponible).");

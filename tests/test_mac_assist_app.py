@@ -382,6 +382,15 @@ class TestInstallerShapes(unittest.TestCase):
         self.assertIn("dlopen", source)
         self.assertIn("AXIsProcessTrustedWithOptions", source)
         self.assertIn("CGRequestScreenCaptureAccess", source)
+        # macOS 27.3: AX prompt shows nothing; the call only
+        # registers the app behind the + button (Recently
+        # Requested).  The launcher must open the Privacy page
+        # and explain, and log symbol/prompt diagnostics
+        # (Jose, 2026-12-29: empty list, no prompt ever).
+        self.assertIn("Privacy_Accessibility", source)
+        self.assertIn("solicitadas recientemente", source)
+        self.assertIn("DIAG ax simbolos", source)
+        self.assertIn("DIAG ax prompt", source)
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             repo = home / "Documents" / "minibia-bot"
