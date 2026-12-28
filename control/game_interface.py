@@ -105,6 +105,16 @@ class GameInterface(abc.ABC, GameInterfaceProtocol):
         """Press and release a key (optional extension)."""
         return False
 
+    def heal_background(self, spell_or_item: str, pid: int) -> bool:
+        """Heal key to a specific process (background window).
+
+        Default unsupported: only macOS CGEventPostToPid can target
+        one app without stealing focus. Returning False keeps the
+        caller fail-closed (pause + banner) instead of posting the
+        key to whatever app Jose is using.
+        """
+        return False
+
     def click_at(self, client_x: int, client_y: int, button: str = "left") -> bool:
         """Click at client coordinates (optional extension)."""
         return False

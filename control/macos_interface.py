@@ -83,6 +83,10 @@ def _load_frameworks():
         ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool,
     ]
     quartz.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    # CGEventPostToPid: deliver to one process only, no focus steal.
+    # Whether the browser forwards it to the page while inactive is
+    # the browser's call; the caller verifies by watching HP react.
+    quartz.CGEventPostToPid.argtypes = [ctypes.c_int32, ctypes.c_void_p]
 
     class _CGPoint(ctypes.Structure):
         _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
@@ -111,6 +115,7 @@ class MacOSGameInterface(GameInterface):
         move_keys: str = "wasd",
         move_press_ms: int = 150,
         poster: Optional[Callable[..., bool]] = None,
+        pid_poster: Optional[Callable[..., bool]] = None,
         mouse_poster: Optional[Callable[..., bool]] = None,
         trusted: Optional[Callable[[], bool]] = None,
     ) -> None:
@@ -123,6 +128,7 @@ class MacOSGameInterface(GameInterface):
         self._last_dispatch: Dict[str, float] = {}
         self._held_move_keycodes: list = []
         self._mouse_poster = mouse_poster
+        self._pid_poster = pid_poster
         if poster is None or trusted is None:
             quartz, app_services = _load_frameworks()
             if mouse_poster is None:
@@ -142,6 +148,21 @@ class MacOSGameInterface(GameInterface):
                         quartz.CFRelease(event)
                     return True
                 self._mouse_poster = mouse_poster
+            if pid_poster is None:
+                def pid_poster(pid: int, keycode: int,
+                               key_down: bool, flags: int = 0) -> bool:
+                    event = quartz.CGEventCreateKeyboardEvent(
+                        None, keycode, key_down)
+                    if not event:
+                        return False
+                    try:
+                        if flags:
+                            quartz.CGEventSetFlags(event, flags)
+                        quartz.CGEventPostToPid(int(pid), event)
+                    finally:
+                        quartz.CFRelease(event)
+                    return True
+                self._pid_poster = pid_poster
             if trusted is None:
                 trusted = lambda: bool(app_services.AXIsProcessTrusted())
             if poster is None:
@@ -261,6 +282,33 @@ class MacOSGameInterface(GameInterface):
         logger.debug("Executing heal action: %s via %s",
                      spell_or_item, hotkey)
         return self.press_key(hotkey, channel="heal")
+
+    def press_key_to_pid(self, pid: int, key_or_code,
+                         hold_duration: float = 0.05,
+                         channel: str = "heal") -> bool:
+        """Press a key delivered only to ``pid`` (no focus steal)."""
+        if not pid or self._pid_poster is None:
+            return False
+        if isinstance(key_or_code, int):
+            keycode = key_or_code
+        else:
+            keycode = KEY_CODES.get(str(key_or_code).strip().upper())
+        if keycode is None:
+            return False
+        if not self._check_cooldown(channel):
+            return False
+        flags = event_flags_for_keycode(keycode)
+        if not self._pid_poster(pid, keycode, True, flags):
+            return False
+        if hold_duration > 0:
+            time.sleep(hold_duration)
+        return bool(self._pid_poster(pid, keycode, False, flags))
+
+    def heal_background(self, spell_or_item: str, pid: int) -> bool:
+        hotkey = self._hotkey_action(spell_or_item) or "F1"
+        logger.debug("Background heal: %s via %s to pid %s",
+                     spell_or_item, hotkey, pid)
+        return self.press_key_to_pid(pid, hotkey, channel="heal")
 
     def cast_spell(self, spell: str) -> bool:
         hotkey = self._hotkey_action(spell)
