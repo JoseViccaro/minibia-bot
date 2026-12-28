@@ -43,27 +43,63 @@ def backup_config(repo: Path, home: Path) -> None:
         target.chmod(0o600)
 
 
-def app_executable_script(repo: Path, stop: bool = False) -> str:
+def app_executable_script(repo: Path, stop: bool = False,
+                          home: Path | None = None) -> str:
     python = repo / ".venv" / "bin" / "python"
+    support = support_dir(home or Path.home())
+    log = support / "launch.log"
     args = f"--repo {shlex.quote(str(repo))}"
     if stop:
         args += " --stop"
+    # Never fail in silence: log from the first line, and show a
+    # dialog with the log path if the launcher exits with error.
     return (
         "#!/bin/sh\n"
-        f"cd {shlex.quote(str(repo))} || exit 1\n"
-        f"exec {shlex.quote(str(python))} -m app.launcher {args}\n"
+        f"mkdir -p {shlex.quote(str(support))}\n"
+        f"exec >>{shlex.quote(str(log))} 2>&1\n"
+        'echo "[$(date \'+%Y-%m-%d %H:%M:%S\')] Abriendo '
+        + ("Parar Minibia Assist" if stop else APP_NAME) + '..."\n'
+        f"cd {shlex.quote(str(repo))} || {{ echo "
+        f"'ERROR: no encuentro {repo}'; exit 1; }}\n"
+        f"{shlex.quote(str(python))} -m app.launcher {args}\n"
+        "status=$?\n"
+        'echo "[$(date \'+%Y-%m-%d %H:%M:%S\')] '
+        'Minibia Assist terminó con código $status"\n'
+        'if [ "$status" -ne 0 ]; then\n'
+        "  /usr/bin/osascript -e 'display dialog "
+        f'"Minibia Assist no pudo arrancar. Registro: {log}" '
+        'buttons {"OK"} default button "OK" '
+        f'with title "{APP_NAME}"\' >/dev/null 2>&1\n'
+        "fi\n"
+        "exit $status\n"
     )
 
 
+def sign_app_bundle(bundle: Path) -> None:
+    """Ad-hoc sign + clear quarantine so macOS launches the app."""
+    if sys.platform != "darwin":
+        return
+    _run(["xattr", "-dr", "com.apple.quarantine", str(bundle)])
+    _run(["codesign", "--force", "--deep", "--sign", "-",
+          str(bundle)])
+
+
 def build_app_bundle(apps_dir: Path, name: str, repo: Path,
-                     stop: bool = False) -> Path:
+                     stop: bool = False,
+                     home: Path | None = None) -> Path:
     bundle = apps_dir / f"{name}.app"
+    # Rebuild from scratch: a stale bundle/signature must not
+    # survive a reinstall.
+    if bundle.exists():
+        shutil.rmtree(bundle)
     macos_dir = bundle / "Contents" / "MacOS"
     macos_dir.mkdir(parents=True, exist_ok=True)
+    (bundle / "Contents" / "PkgInfo").write_text(
+        "APPL????", encoding="ascii")
     executable_name = name.replace(" ", "")
     executable = macos_dir / executable_name
     executable.write_text(
-        app_executable_script(repo, stop=stop), encoding="utf-8")
+        app_executable_script(repo, stop=stop, home=home), encoding="utf-8")
     executable.chmod(0o755)
     info = {
         "CFBundleName": name,
@@ -74,9 +110,11 @@ def build_app_bundle(apps_dir: Path, name: str, repo: Path,
         "CFBundleShortVersionString": "1.0",
         "CFBundleExecutable": executable_name,
         "CFBundlePackageType": "APPL",
+        "CFBundleInfoDictionaryVersion": "6.0",
         "LSMinimumSystemVersion": "12.0",
-        # Background app: no Dock icon; the dashboard is the UI.
-        "LSUIElement": True,
+        # Visible in the Dock while running: Jose must SEE that
+        # the app opened (LSUIElement made clicks look dead).
+        "LSUIElement": False,
     }
     with open(bundle / "Contents" / "Info.plist", "wb") as fh:
         plistlib.dump(info, fh)
@@ -178,8 +216,10 @@ def main() -> int:
     _step("4/5 Creando las apps en ~/Applications...")
     apps_dir = home / "Applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
-    build_app_bundle(apps_dir, APP_NAME, repo)
-    build_app_bundle(apps_dir, STOP_APP_NAME, repo, stop=True)
+    sign_app_bundle(build_app_bundle(
+        apps_dir, APP_NAME, repo, home=home))
+    sign_app_bundle(build_app_bundle(
+        apps_dir, STOP_APP_NAME, repo, stop=True, home=home))
 
     # Optional start at login: off unless Jose says yes.
     plist_path = (home / "Library" / "LaunchAgents"

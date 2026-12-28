@@ -163,18 +163,32 @@ class TestInstallerShapes(unittest.TestCase):
             home = Path(tmp)
             repo = home / "Documents" / "minibia-bot"
             bundle = installer.build_app_bundle(
-                home / "Applications", "Minibia Assist", repo)
+                home / "Applications", "Minibia Assist", repo,
+                home=home)
             info = plistlib.loads(
                 (bundle / "Contents" / "Info.plist").read_bytes())
-            self.assertTrue(info["LSUIElement"])
-            script = (bundle / "Contents" / "MacOS"
-                      / "MinibiaAssist").read_text()
+            # Visible in the Dock while running: clicks must not
+            # look dead (2026-12-28 Jose: "no abre").
+            self.assertFalse(info["LSUIElement"])
+            self.assertEqual(info["CFBundleExecutable"],
+                             "MinibiaAssist")
+            self.assertEqual(
+                (bundle / "Contents" / "PkgInfo").read_text(),
+                "APPL????")
+            executable = (bundle / "Contents" / "MacOS"
+                          / "MinibiaAssist")
+            self.assertTrue(os.access(executable, os.X_OK))
+            script = executable.read_text()
+            self.assertTrue(script.startswith("#!/bin/sh"))
             self.assertIn("-m app.launcher", script)
             self.assertIn(str(repo), script)
+            # Never fail in silence: log + dialog on error.
+            self.assertIn("launch.log", script)
+            self.assertIn("osascript", script)
 
             stop = installer.build_app_bundle(
                 home / "Applications", "Parar Minibia Assist", repo,
-                stop=True)
+                stop=True, home=home)
             stop_script = (stop / "Contents" / "MacOS"
                            / "PararMinibiaAssist").read_text()
             self.assertIn("--stop", stop_script)

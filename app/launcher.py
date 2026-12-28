@@ -24,6 +24,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import traceback
 import sys
 import time
 import urllib.request
@@ -139,8 +140,40 @@ def wait_for_dashboard(host: str, port: int, timeout: float = 30.0,
     return False
 
 
+_LOG_FILE: Optional[Path] = None
+
+
+def _log(message: str) -> None:
+    line = (f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+            f"[{APP_NAME}] {message}")
+    print(line, flush=True)
+    if _LOG_FILE is not None:
+        try:
+            _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with open(_LOG_FILE, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
+
+
+def _alert(message: str) -> None:
+    """Visible dialog on macOS; a notification is too easy to miss."""
+    _log(message)
+    if sys.platform == "darwin":
+        safe = message.replace('"', "'")
+        try:
+            subprocess.run(
+                ["osascript", "-e",
+                 f'display dialog "{safe}" buttons {{"OK"}} '
+                 f'default button "OK" with title "{APP_NAME}"'],
+                timeout=120, check=False,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+
 def _notify(message: str) -> None:
-    print(f"[{APP_NAME}] {message}", flush=True)
+    _log(message)
     if sys.platform == "darwin":
         try:
             subprocess.run(
@@ -176,8 +209,11 @@ def stop_running(support: Path) -> bool:
 
 def run(repo: Path, support: Optional[Path] = None,
         open_browser: bool = True) -> int:
+    global _LOG_FILE
     support = support or support_dir()
     support.mkdir(parents=True, exist_ok=True)
+    _LOG_FILE = support / "launcher.log"
+    _log(f"Arranque del lanzador (repo={repo}).")
     stop_file = support / "stop-requested"
     login_code_file = support / "login-code"
     watchdog_pid_file = support / "watchdog.pid"
@@ -213,8 +249,24 @@ def run(repo: Path, support: Optional[Path] = None,
         (c for c in health["checks"] if c["name"] == "dashboard_port"),
         None)
     if port_check and port_check["status"] == "fail":
-        _notify("No arranco: el puerto del panel está ocupado por "
-                "otro dashboard. Ciérralo y reabre Minibia Assist.")
+        # Likely the old dashboard still running from Terminal:
+        # say so in a dialog and open that panel instead of
+        # dying in silence behind a missed notification.
+        if wait_for_dashboard(cfg.dashboard_host,
+                              cfg.dashboard_port, timeout=3.0):
+            if open_browser:
+                webbrowser.open(dashboard_url(
+                    cfg.dashboard_host, cfg.dashboard_port))
+            _alert(
+                "Ya hay un panel de minibia-bot abierto (seguramente "
+                "el de Terminal) y te lo he abierto en el navegador. "
+                "Para usar la app, cierra ese dashboard de Terminal "
+                "(Ctrl+C) y vuelve a abrir Minibia Assist.")
+        else:
+            _alert(
+                "No arranco: el puerto del panel está ocupado por "
+                "otro programa. Ciérralo y reabre Minibia Assist. "
+                f"Registro: {support / 'launcher.log'}")
         return 2
 
     env = dict(os.environ)
@@ -295,13 +347,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="Stop the running watchdog + dashboard")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
+    global _LOG_FILE
+    _LOG_FILE = support_dir() / "launcher.log"
     if args.stop:
         was_running = stop_running(support_dir())
         _notify("Minibia Assist parado." if was_running
                 else "Minibia Assist no estaba en marcha.")
         return 0
-    return run(Path(args.repo).expanduser(),
-               open_browser=not args.no_browser)
+    try:
+        return run(Path(args.repo).expanduser(),
+                   open_browser=not args.no_browser)
+    except BaseException:
+        _log("ERROR inesperado en el lanzador:\n"
+             + traceback.format_exc())
+        _alert("Minibia Assist falló al arrancar. Registro: "
+               f"{support_dir() / 'launcher.log'}")
+        return 1
 
 
 if __name__ == "__main__":
