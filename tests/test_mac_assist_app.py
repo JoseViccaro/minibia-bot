@@ -323,5 +323,103 @@ class TestLocalLoginEndpoint(unittest.TestCase):
         self.assertIn("not_running", codes)
 
 
+def _load_uninstaller():
+    path = (REPO_ROOT / "packaging" / "macos"
+            / "uninstall_minibia_assist.py")
+    spec = importlib.util.spec_from_file_location(
+        "uninstall_assist", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestUninstaller(unittest.TestCase):
+    def _fake_home(self, tmp: str) -> Path:
+        home = Path(tmp)
+        for name in ("Minibia Assist", "Parar Minibia Assist"):
+            bundle = home / "Applications" / f"{name}.app"
+            (bundle / "Contents").mkdir(parents=True)
+            (bundle / "Contents" / "Info.plist").write_text("x")
+        agents = home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "com.joseviccaro.minibia-assist.plist").write_text(
+            "x")
+        support = (home / "Library" / "Application Support"
+                   / "Minibia Assist")
+        runtime = support / "runtime"
+        (runtime / ".venv" / "bin").mkdir(parents=True)
+        (runtime / ".venv" / "bin" / "python").write_text("x")
+        (runtime / "app").mkdir()
+        (runtime / "app" / "main.py").write_text("x")
+        (runtime / ".env").write_text("DASHBOARD_TOKEN=secreto")
+        (runtime / "data").mkdir()
+        (runtime / "data" / "profiles.json").write_text("{}")
+        (runtime / "data" / "minibia.db").write_text("db")
+        (support / "backups" / "20261228").mkdir(parents=True)
+        (support / "backups" / "20261228" / ".env").write_text("x")
+        (support / "minibia-assist.log").write_text("log")
+        (support / "watchdog.pid").write_text("999999")
+        (support / "login-code").write_text("code")
+        repo = home / "Documents" / "minibia-bot"
+        repo.mkdir(parents=True)
+        (repo / ".env").write_text("intacto")
+        return home
+
+    def test_uninstall_keeps_data_by_default(self):
+        uninstaller = _load_uninstaller()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._fake_home(tmp)
+            result = uninstaller.uninstall(home, delete_data=False)
+            self.assertEqual(
+                sorted(result["apps_removed"]),
+                ["Minibia Assist", "Parar Minibia Assist"])
+            self.assertTrue(result["launch_agent_removed"])
+            self.assertFalse(result["was_running"])
+            self.assertFalse(
+                (home / "Applications"
+                 / "Minibia Assist.app").exists())
+            self.assertFalse(
+                (home / "Library" / "LaunchAgents"
+                 / "com.joseviccaro.minibia-assist.plist").exists())
+            support = uninstaller.support_dir(home)
+            runtime = support / "runtime"
+            # Code + venv gone; config, profiles, routes kept.
+            self.assertFalse((runtime / ".venv").exists())
+            self.assertFalse((runtime / "app").exists())
+            self.assertTrue((runtime / ".env").exists())
+            self.assertTrue(
+                (runtime / "data" / "profiles.json").exists())
+            self.assertTrue(
+                (runtime / "data" / "minibia.db").exists())
+            self.assertTrue((support / "backups").exists())
+            self.assertTrue(
+                (support / "minibia-assist.log").exists())
+            self.assertFalse((support / "watchdog.pid").exists())
+            self.assertFalse((support / "login-code").exists())
+            # The repo in Documents is never touched.
+            self.assertEqual(
+                (home / "Documents" / "minibia-bot" / ".env")
+                .read_text(), "intacto")
+
+    def test_uninstall_delete_all_removes_support(self):
+        uninstaller = _load_uninstaller()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._fake_home(tmp)
+            uninstaller.uninstall(home, delete_data=True)
+            self.assertFalse(uninstaller.support_dir(home).exists())
+            self.assertTrue(
+                (home / "Documents" / "minibia-bot").exists())
+
+    def test_stop_never_signals_foreign_pid(self):
+        uninstaller = _load_uninstaller()
+        with tempfile.TemporaryDirectory() as tmp:
+            support = Path(tmp)
+            # Our own pid in the file, command line is pytest/
+            # unittest, not the bot: must not be signalled.
+            (support / "watchdog.pid").write_text(str(os.getpid()))
+            self.assertFalse(
+                uninstaller.stop_running(support, wait_seconds=0.1))
+
+
 if __name__ == "__main__":
     unittest.main()

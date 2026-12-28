@@ -26,6 +26,17 @@ Sin Terminal: doble clic en **Instalar Minibia Assist.command**
 También se puede apagar desde el panel con el botón
 «⏻ Apagar Minibia Assist».
 
+## Desinstalar
+
+Doble clic en **Desinstalar Minibia Assist.command**: para la
+app si está corriendo, quita el arranque al iniciar sesión y
+elimina las dos apps de `~/Applications`. Pregunta por los
+datos de `~/Library/Application Support/Minibia Assist/`:
+por defecto conserva configuración, perfiles, rutas, respaldos
+y registros (borra solo el código y el entorno del runtime);
+«Borrar todo» elimina la carpeta entera. Nunca toca
+`~/Documents/minibia-bot`.
+
 ## Primera vez: permisos
 
 Al lanzarse como app, macOS puede pedir de nuevo **Accesibilidad**
