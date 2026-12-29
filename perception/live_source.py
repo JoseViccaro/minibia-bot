@@ -205,7 +205,7 @@ class LivePerceptionSource(PerceptionSource):
 
         # Decode state using detectors; each reports its own quality.
         player_res = self._detect_player(rois.get("viewport"))
-        vitals_res, vitals_quality = self._detect_vitals(rois.get("vitals"))
+        vitals_res, vitals_quality = self._detect_vitals(rois.get("vitals"), raw_frame)
         if self.on_vitals is not None and vitals_res is not None \
                 and vitals_quality.is_reliable:
             try:
@@ -329,13 +329,24 @@ class LivePerceptionSource(PerceptionSource):
             return None
 
     def _detect_vitals(
-        self, vitals_roi: Any
+        self, vitals_roi: Any, frame: Any = None
     ) -> Tuple[Optional[VitalsResult], SubsystemQuality]:
-        """Extract HP/Mana; missing ROI, errors or low confidence = FAILED."""
-        if vitals_roi is None:
+        """Extract HP/Mana; missing ROI, errors or low confidence = FAILED.
+
+        An unreliable fixed-ROI read falls back to whole-frame
+        HP/mana pair localisation (captured frame scale/crop can
+        differ from the calibrated layout); the detector logs frame
+        size, ROI crop and the located pair for field diagnosis.
+        """
+        if vitals_roi is None and frame is None:
             return None, SubsystemQuality.failed("missing_vitals_roi")
         try:
-            result = self.vitals_detector.detect(vitals_roi)
+            if frame is not None and hasattr(
+                    self.vitals_detector, "detect_in_frame"):
+                result = self.vitals_detector.detect_in_frame(
+                    frame, vitals_roi)
+            else:
+                result = self.vitals_detector.detect(vitals_roi)
         except Exception as exc:
             self._warn_deduped("vitals_detector", "Vitals detection failed: %s", exc)
             return None, SubsystemQuality.failed(

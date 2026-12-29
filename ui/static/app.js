@@ -79,6 +79,27 @@ document.addEventListener("DOMContentLoaded", () => {
     sessionStorage.removeItem(TOKEN_KEY);
   }
 
+  // Mac app entry: it opens the dashboard with a one-time local
+  // code in the URL fragment (#login=...), which browsers never
+  // send to the server. Exchange it for the token so Jose never
+  // copies anything; the fragment is cleared immediately.
+  async function bootstrapLocalLogin() {
+    const match = window.location.hash.match(/login=([A-Za-z0-9._~-]+)/);
+    if (!match) return;
+    history.replaceState(null, "", window.location.pathname);
+    try {
+      const res = await fetch("/api/local-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: match[1] }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.token) sessionStorage.setItem(TOKEN_KEY, data.token);
+      }
+    } catch (e) { /* fall back to the token prompt */ }
+  }
+
   // REST API Client Helpers
   async function apiCall(endpoint, method = "GET", body = null, retried = false) {
     try {
@@ -128,8 +149,47 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Heal readiness banner: green only when healing would really
+  // fire; otherwise every blocker with its fix, in Spanish.
+  const healthBanner = document.getElementById("health-banner");
+  function renderHealth(health) {
+    if (!healthBanner || !health) return;
+    const heal = health.heal || {};
+    const failed = (health.checks || []).filter((c) => c.status === "fail");
+    if (heal.ready && failed.length === 0) {
+      healthBanner.className = "health-banner health-ready";
+      healthBanner.textContent =
+        "✓ Curación lista: si tu vida baja del umbral, curo solo.";
+      return;
+    }
+    // One short line per blocker, deduplicated: permission
+    // failures already named by a blocker are not repeated.
+    const lines = [];
+    const seen = new Set();
+    const add = (text) => {
+      const key = text.toLowerCase();
+      if (!seen.has(key)) { seen.add(key); lines.push(text); }
+    };
+    (heal.blockers || []).forEach((b) => {
+      add("• " + b.message + (b.action ? ` ${b.action}` : ""));
+    });
+    const blockerText = lines.join(" ").toLowerCase();
+    failed.forEach((c) => {
+      const topic = c.name === "accessibility" ? "accesibilidad"
+        : c.name === "screen_recording" ? "grabación" : null;
+      if (topic && blockerText.includes(topic)) return;
+      add("• " + c.message + (c.action ? ` ${c.action}` : ""));
+    });
+    healthBanner.className =
+      "health-banner " + (failed.length ? "health-fail" : "health-blocked");
+    healthBanner.textContent =
+      "⚠ Ahora mismo NO curaría:\n" +
+      (lines.join("\n") || "sin datos todavía.");
+  }
+
   // Update Telemetry UI
   function handleTelemetry(t) {
+    if (t.health) renderHealth(t.health);
     updateStatusBadges(t.status, t.mode, t.fsm_state, t.fps, t.control_degraded_reason);
 
     // Player Vitals: null means unknown (detector failed), not 0%/100%.
@@ -276,6 +336,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const data = await apiCall("/api/status");
       updateStatusBadges(data.status, data.mode, data.telemetry?.fsm_state, data.fps, data.control_degraded_reason);
+      if (data.health) renderHealth(data.health);
       if (data.telemetry) {
         handleTelemetry(data.telemetry);
       }
@@ -320,6 +381,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await apiCall("/api/control/emergency-stop", "POST");
       logMsg(res.message, true);
       updateStatusBadges("STOPPED", null, "EMERGENCY_STOP");
+    } catch (e) {}
+  });
+
+  const btnShutdown = document.getElementById("btn-shutdown");
+  if (btnShutdown) btnShutdown.addEventListener("click", async () => {
+    if (!window.confirm("¿Apagar Minibia Assist del todo? Dejará de curar.")) return;
+    try {
+      const res = await apiCall("/api/control/shutdown", "POST");
+      logMsg(res.message, true);
+      if (healthBanner) {
+        healthBanner.className = "health-banner health-fail";
+        healthBanner.textContent =
+          "Minibia Assist apagado. Ábrelo desde Aplicaciones para volver.";
+      }
     } catch (e) {}
   });
 
@@ -540,10 +615,13 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (e) { logMsg(`Save failed: ${e.message}`, true); }
   });
 
-  // Start connections and polling
-  fetchInitialStatus();
-  refreshProfiles();
-  refreshRoutes();
-  connectTelemetryWs();
-  connectStreamWs();
+  // Start connections and polling (after the one-time local
+  // login exchange, so no token prompt appears from the app).
+  bootstrapLocalLogin().then(() => {
+    fetchInitialStatus();
+    refreshProfiles();
+    refreshRoutes();
+    connectTelemetryWs();
+    connectStreamWs();
+  });
 });

@@ -1,8 +1,11 @@
 """Health and Mana vitals detector analyzing color fill ratios on UI bars."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 from typing import Any, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -14,6 +17,11 @@ class VitalsResult:
     confidence: float
     hp_bar_seen: bool = True
     mana_bar_seen: bool = True
+    # How the bars were found: "roi" (fixed layout ROI), "dynamic"
+    # (whole-frame pair localisation) or "none".  ``location`` is
+    # (x, y, w, h) of the bar pair in frame pixels when dynamic.
+    source: str = "roi"
+    location: Optional[Tuple[int, int, int, int]] = None
 
 
 class HealthDetector:
@@ -21,6 +29,7 @@ class HealthDetector:
 
     def __init__(self, critical_hp_threshold: float = 30.0) -> None:
         self.critical_hp_threshold = critical_hp_threshold
+        self._last_dynamic_diag: Optional[str] = None
 
     def is_critical_hp(self, hp_percent: float) -> bool:
         """Check if HP percentage triggers the critical threshold."""
@@ -76,6 +85,157 @@ class HealthDetector:
             hp_bar_seen=hp_seen,
             mana_bar_seen=mana_seen,
         )
+
+
+    def detect_in_frame(self, frame: Any, vitals_crop: Any = None) -> VitalsResult:
+        """Fixed ROI first; whole-frame bar-pair localisation as fallback.
+
+        Live 2026-12-29: Jose's screenshot reads HP 45% through the
+        fixed fullscreen ROI, yet the bot on his Mac logged
+        vitals=FAILED(low_vitals_confidence) with the game in front
+        and never healed -- the captured frame differs in scale /
+        crop / origin from the screenshot, so every fixed ROI lands
+        elsewhere.  When the ROI read is unreliable, locate the
+        HP+mana bar pair anywhere in the frame instead.  Both bars
+        must be seen (loot covering HP still fails closed), and the
+        fill is measured against the dark track, not the coloured
+        span, so a partial bar is not over-read.
+        """
+        fixed = self.detect(vitals_crop) if vitals_crop is not None else None
+        if fixed is not None and fixed.confidence >= 0.85 and fixed.hp_bar_seen:
+            return fixed
+        dynamic = self._locate_bar_pair(frame)
+        self._log_dynamic_diag(frame, vitals_crop, dynamic)
+        if dynamic is not None:
+            return dynamic
+        if fixed is not None:
+            return replace(fixed, source="none")
+        return VitalsResult(hp_percent=0.0, mana_percent=0.0,
+                            is_critical=True, confidence=0.0,
+                            hp_bar_seen=False, mana_bar_seen=False,
+                            source="none")
+
+    def _log_dynamic_diag(self, frame, vitals_crop, dynamic) -> None:
+        shape = getattr(frame, "shape", None)
+        frame_size = f"{shape[1]}x{shape[0]}" if shape is not None and len(shape) >= 2 else "?"
+        crop_shape = getattr(vitals_crop, "shape", None)
+        roi_size = f"{crop_shape[1]}x{crop_shape[0]}" if crop_shape is not None and len(crop_shape) >= 2 else "none"
+        if dynamic is not None:
+            diag = (f"found location={dynamic.location} "
+                    f"hp={dynamic.hp_percent:.1f}% mana={dynamic.mana_percent:.1f}%")
+        else:
+            diag = "not found"
+        key = f"{frame_size}|{roi_size}|{diag.split(' hp=')[0]}"
+        if key == self._last_dynamic_diag:
+            return
+        self._last_dynamic_diag = key
+        logger.info(
+            "Vitals dynamic locate: frame=%s roi_crop=%s %s",
+            frame_size, roi_size, diag)
+
+    def _locate_bar_pair(self, frame: Any) -> Optional[VitalsResult]:
+        try:
+            import numpy as np
+        except Exception:
+            return None
+        if frame is None or not hasattr(frame, "shape") or len(frame.shape) < 3:
+            return None
+        img = frame
+        step = 1
+        # Work near logical resolution: Retina frames downsample
+        # cleanly and the search stays cheap at fast-heal rates.
+        while img.shape[1] // (step + 1) >= 1100:
+            step += 1
+        if step > 1:
+            img = img[::step, ::step]
+        h, w = int(img.shape[0]), int(img.shape[1])
+        if h < 80 or w < 320:
+            return None
+        px = img[:, :, :3].astype(int)
+        r, g, b = px[:, :, 0], px[:, :, 1], px[:, :, 2]
+        hp_mask = (((g >= 80) & (g > r + 30) & (g > b + 30))
+                   | ((r >= 140) & (g >= 120) & (b < r - 60) & (b < g - 40))
+                   | ((r >= 110) & (r > g + 50) & (r > b + 50)))
+        mana_mask = (b >= 90) & (b > r + 40) & (b > g + 20)
+        # Track evidence: coloured fill, near-black empty track or
+        # white numerals overlaying the bar.
+        dark = px.max(axis=2) <= 28
+        white = px.min(axis=2) >= 200
+
+        def bands(mask):
+            counts = mask.sum(axis=1)
+            min_cols = max(14, int(w * 0.014))
+            found, start = [], None
+            for y in range(h + 1):
+                active = y < h and counts[y] >= min_cols
+                if active and start is None:
+                    start = y
+                elif not active and start is not None:
+                    if 3 <= y - start <= max(12, int(h * 0.045)):
+                        found.append((start, y))
+                    start = None
+            return found
+
+        def track(mask, top, bottom):
+            """(left, right) of the bar track in rows [top, bottom)."""
+            rows = mask[top:bottom]
+            colour_cols = np.where(rows.sum(axis=0) >= max(2, (bottom - top) // 3))[0]
+            if len(colour_cols) == 0:
+                return None
+            evidence = (rows | dark[top:bottom] | white[top:bottom])
+            col_evidence = evidence.sum(axis=0) >= max(2, (bottom - top) // 3)
+            left = int(colour_cols[0])
+            while left > 0 and col_evidence[left - 1]:
+                left -= 1
+            right = int(colour_cols[-1]) + 1
+            while right < w and col_evidence[right]:
+                right += 1
+            return left, right
+
+        best = None
+        for hp_top, hp_bottom in bands(hp_mask):
+            hp_track = track(hp_mask, hp_top, hp_bottom)
+            if hp_track is None:
+                continue
+            for mana_top, mana_bottom in bands(mana_mask):
+                gap = mana_top - hp_bottom
+                if gap < -2 or gap > max(10, (hp_bottom - hp_top) * 2):
+                    continue
+                mana_track = track(mana_mask, mana_top, mana_bottom)
+                if mana_track is None:
+                    continue
+                left = min(hp_track[0], mana_track[0])
+                right = max(hp_track[1], mana_track[1])
+                track_w = right - left
+                if not (w * 0.07 <= track_w <= w * 0.30):
+                    continue
+                if abs(hp_track[0] - mana_track[0]) > max(8, w * 0.02):
+                    continue
+                if abs((hp_track[1] - hp_track[0])
+                       - (mana_track[1] - mana_track[0])) > track_w * 0.35:
+                    continue
+                hp_pct = self.parse_hp(img[hp_top:hp_bottom, left:right])
+                mana_pct = self.parse_mana(img[mana_top:mana_bottom, left:right])
+                if hp_pct < 2.0 or mana_pct < 2.0:
+                    continue  # both bars seen, or fail closed
+                # Prefer the right-hand panel, aligned starts and a
+                # track width near the calibrated ~14% of frame.
+                score = (left / w
+                         - abs(track_w / w - 0.145)
+                         - abs(hp_track[0] - mana_track[0]) / w)
+                if best is None or score > best[0]:
+                    best = (score, hp_pct, mana_pct,
+                            (left * step, hp_top * step,
+                             track_w * step,
+                             (mana_bottom - hp_top) * step))
+        if best is None:
+            return None
+        _, hp_pct, mana_pct, location = best
+        return VitalsResult(
+            hp_percent=hp_pct, mana_percent=mana_pct,
+            is_critical=self.is_critical_hp(hp_pct), confidence=0.95,
+            hp_bar_seen=True, mana_bar_seen=True,
+            source="dynamic", location=location)
 
     def parse_hp(self, hp_bar_crop: Any) -> float:
         """Calculate HP fill percentage across green, yellow, and red color bands."""

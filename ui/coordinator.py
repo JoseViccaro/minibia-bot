@@ -141,6 +141,66 @@ class AgentCoordinator:
         reason = getattr(self.agent, "control_degraded_reason", None)
         return reason if isinstance(reason, str) else None
 
+    def _retry_degraded_control(self, health: Dict[str, Any]) -> None:
+        """Recover control in place once permissions are granted.
+
+        Control creation fails closed at startup when Accessibility
+        is missing; without this retry the agent stayed degraded
+        OBSERVE_ONLY until Jose reopened the app, even after he
+        flipped the switch.  Only retries when both permission
+        checks pass and a non-observe mode was requested.
+        """
+        if not self.control_degraded_reason:
+            return
+        if self.requested_mode is BotMode.OBSERVE_ONLY:
+            return
+        checks = {c.get("name"): c.get("status")
+                  for c in health.get("checks") or []}
+        if checks.get("accessibility") != "ok" or \
+                checks.get("screen_recording") != "ok":
+            return
+        set_mode = getattr(self.agent, "set_mode", None)
+        if callable(set_mode):
+            try:
+                set_mode(self.requested_mode)
+            except Exception:
+                logger.exception(
+                    "Degraded-control retry after permission "
+                    "grant failed")
+
+    def health_summary(self) -> Dict[str, Any]:
+        """Startup checks + live heal blockers for the banner."""
+        from app.health import blocker, collect_health
+
+        # Re-check every few seconds, never cache forever: Jose
+        # grants Accessibility/Screen Recording in Settings while
+        # the panel is open, and the banner must turn green (and
+        # degraded control recover) without reopening the app.
+        # The old cache-forever made a granted permission look
+        # missing for the whole session (2026-12-28/29 loop).
+        now = time.monotonic()
+        if getattr(self, "_health_cache", None) is None or \
+                now - getattr(self, "_health_cache_at", 0.0) > 3.0:
+            self._health_cache = collect_health(self.config)
+            self._health_cache_at = now
+            self._retry_degraded_control(self._health_cache)
+        summary = dict(self._health_cache)
+        heal = self._agent_telemetry(
+            "heal_status", {"ready": False, "blockers": []})
+        blockers = list(heal.get("blockers") or [])
+        if self.status is not CoordinatorStatus.RUNNING:
+            blockers.insert(0, blocker(
+                "not_running",
+                f"Bot {self.status.value}: no está curando.",
+                "Pulsa START en el panel."))
+        summary["heal"] = {
+            "ready": bool(heal.get("ready")) and not blockers,
+            "blockers": blockers,
+            "mode": heal.get("mode"),
+        }
+        summary["status"] = self.status.value
+        return summary
+
     # -- Character profiles -------------------------------------------
     def _ensure_profile_store(self) -> ProfileStore:
         if self._profile_store is None:
@@ -803,6 +863,7 @@ class AgentCoordinator:
                 "vitals_telemetry", {"action": "none", "executable": False}
             ),
             "script": self.script_summary(),
+            "health": self.health_summary(),
             "targeting": self._agent_telemetry(
                 "targeting_telemetry",
                 {"engagement_status": "IDLE", "active_target": None,

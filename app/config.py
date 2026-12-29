@@ -108,6 +108,10 @@ class BotConfig:
     log_format: str = "JSON"
     log_to_file: bool = True
     log_file_path: str = "logs/bot.log"
+    # Rotating file log: bounded on disk, human-readable lines so
+    # Jose can paste the tail when something looks wrong.
+    log_max_bytes: int = 5_000_000
+    log_backup_count: int = 5
 
     screen_capture_fps: int = 15
     perception_confidence_threshold: float = 0.85
@@ -727,6 +731,8 @@ class BotConfig:
             log_format=os.getenv("LOG_FORMAT", "JSON").upper(),
             log_to_file=os.getenv("LOG_TO_FILE", "true").lower() in ("true", "1", "yes"),
             log_file_path=os.getenv("LOG_FILE_PATH", "logs/bot.log"),
+            log_max_bytes=_env_int("LOG_MAX_BYTES", "5000000"),
+            log_backup_count=_env_int("LOG_BACKUP_COUNT", "5"),
             screen_capture_fps=_env_int("SCREEN_CAPTURE_FPS", "15"),
             perception_confidence_threshold=_env_float("PERCEPTION_CONFIDENCE_THRESHOLD", "0.85"),
             perception_source=os.getenv("PERCEPTION_SOURCE", "live").strip().lower(),
