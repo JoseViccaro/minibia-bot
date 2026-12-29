@@ -1,0 +1,155 @@
+"""Dashboard telemetry for MiniBiaAgent (read-only).
+
+First extraction of the MiniBiaAgent split (architecture review
+2026-12-28, improvement 1): everything the panel reads about the
+agent -- alerts, vitals, heal readiness, route, targeting and
+script -- lives here instead of inside the agent class.
+
+Move-only refactor: the method bodies are the ones that used to
+live in ``app/main.py``, unchanged except that ``self`` (the
+agent) is now read through ``self._agent``.  Telemetry never
+actuates: it only reads agent state and component telemetry, so
+healing, the ActuationGate and every live-tested guard keep
+their exact behaviour.  ``MiniBiaAgent`` keeps thin delegates
+with the same names, so the coordinator and tests are untouched.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Dict, List
+
+if TYPE_CHECKING:  # pragma: no cover - typing only, no cycle
+    from app.main import MiniBiaAgent
+
+
+class AgentTelemetry:
+    """Read-only view of the agent for the dashboard panel."""
+
+    def __init__(self, agent: "MiniBiaAgent") -> None:
+        self._agent = agent
+
+    def alert_telemetry(self) -> Dict[str, Any]:
+        agent = self._agent
+        data = agent.alert_engine.telemetry()
+        data["pause_requested"] = agent.alert_pause_requested
+        data["stop_requested"] = agent.alert_stop_requested
+        data["paused_by_alert"] = agent._alert_paused
+        return data
+
+    def vitals_telemetry(self) -> Dict[str, Any]:
+        agent = self._agent
+        return agent.vitals_policy.telemetry()
+
+    def heal_status(self) -> Dict[str, Any]:
+        """Why MANUAL_ASSIST can or cannot heal right now.
+
+        Fail-closed gates, in plain Spanish for the dashboard
+        banner.  ``ready`` only when every gate passes; each
+        blocker names the action that clears it.
+        """
+        agent = self._agent
+        from app.health import blocker
+
+        blockers: List[Dict[str, str]] = []
+        if not agent.permissions.can_heal:
+            blockers.append(blocker(
+                "mode",
+                f"Modo {agent._effective_mode.value}: no cura.",
+                "Elige MANUAL_ASSIST y pulsa Apply Mode."))
+        if agent._control_degraded_reason:
+            blockers.append(blocker(
+                "control_unavailable",
+                agent._control_degraded_reason,
+                "Privacidad y seguridad > boton + > Minibia "
+                "Assist > controlar todas las apps, y "
+                "reabre la app."))
+        if getattr(agent, "actuation_paused", False):
+            blockers.append(blocker(
+                "paused", "Bot en pausa.",
+                "Pulsa RESUME en el panel."))
+        if getattr(agent, "_alert_paused", False):
+            blockers.append(blocker(
+                "alert_paused",
+                "Pausado por una alerta (jugador/GM/mensaje).",
+                "Revisa el juego y pulsa RESUME si es seguro."))
+        if getattr(agent, "_screen_paused", False) and not getattr(
+                agent, "_background_heal_ready", False):
+            blockers.append(blocker(
+                "screen_paused",
+                "Pausado: no se ve la pantalla del juego.",
+                "Deja su ventana abierta sin minimizar, con la "
+                "pestaña del juego activa."))
+        if agent._chat_input_active:
+            blockers.append(blocker(
+                "chat_active",
+                "Chat desbloqueado.",
+                "Bloquéalo con el candado para reanudar."))
+        if agent._last_quality is None:
+            blockers.append(blocker(
+                "no_perception_yet",
+                "Aún sin lectura del juego.",
+                "Pulsa Iniciar y trae el juego al frente."))
+        else:
+            quality = agent._last_quality
+            if quality.looks_like_game_not_foreground and not getattr(
+                    agent, "_screen_paused", False) and not getattr(
+                    agent, "_background_heal_ready", False):
+                blockers.append(blocker(
+                    "game_not_foreground",
+                    "Pausado: no se ve la pantalla del juego.",
+                    "Trae la ventana del juego al frente."))
+            elif not quality.vitals.is_reliable and not getattr(
+                    agent, "_background_heal_ready", False):
+                blockers.append(blocker(
+                    "vitals_unreliable",
+                    "No leo tu vida con confianza.",
+                    "Descubre las barras y deja el juego al "
+                    "frente."))
+            if not quality.capture.is_reliable:
+                blockers.append(blocker(
+                    "capture_failed",
+                    "No puedo capturar la pantalla.",
+                    "Revisa Grabación de pantalla y reabre la "
+                    "app."))
+        return {
+            "ready": not blockers,
+            "blockers": blockers,
+            "mode": agent._effective_mode.value,
+            "last_tick_at": agent._last_tick_at,
+            "background_heal_ready": bool(getattr(
+                agent, "_background_heal_ready", False)),
+            "background_heal_reason": getattr(
+                agent, "_background_heal_reason", "not_tried"),
+            # ActuationGate verdict, same reasons the banner shows.
+            "gate": {
+                "allowed": bool(getattr(
+                    getattr(agent, "_last_gate_decision", None),
+                    "allowed", True)),
+                "code": getattr(
+                    getattr(agent, "_last_gate_decision", None),
+                    "code", None),
+                "reason_es": getattr(
+                    getattr(agent, "_last_gate_decision", None),
+                    "reason_es", None),
+            },
+        }
+
+    def route_telemetry(self) -> Dict[str, Any]:
+        agent = self._agent
+        data = agent.route_controller.telemetry()
+        data["recommended_only"] = not agent.permissions.can_move
+        return data
+
+    def targeting_telemetry(self) -> Dict[str, Any]:
+        agent = self._agent
+        data = agent.combat_manager.telemetry()
+        # In OBSERVE_ONLY (or heal-only MANUAL_ASSIST) the active
+        # target is a recommendation, never an actuation.
+        data["recommended_only"] = not agent.permissions.can_attack
+        data["can_move"] = agent.permissions.can_move
+        return data
+
+    def script_telemetry(self) -> Dict[str, Any]:
+        agent = self._agent
+        data = agent.cave_script.telemetry()
+        data["recommended_only"] = not agent.permissions.can_move
+        return data

@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, List, Optional
 from app.config import BotConfig, get_config
 from app.logger import get_logger, setup_logging
 from app.observation import ObservationTracker, TickKind
+from app.telemetry import AgentTelemetry
 from control.game_interface import ControlSelection, GameInterface, create_game_interface
 from core.models import (
     BotMode, Direction, EntityType, GameState, ModePermissions,
@@ -291,6 +292,8 @@ class MiniBiaAgent:
         self.battle_log_seconds = 5.0
         self._battle_logged_at: Optional[float] = None
         self._battle_logged_snapshot: Optional[tuple] = None
+        # Read-only dashboard view (app/telemetry.py).
+        self.telemetry = AgentTelemetry(self)
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
@@ -355,127 +358,27 @@ class MiniBiaAgent:
             self.config.player_character_name,
         )
 
-    # -- Alerts / vitals telemetry ------------------------------------
+    # -- Dashboard telemetry (app/telemetry.py) ----------------------
+    # Thin delegates: the read-only panel view lives in
+    # AgentTelemetry; names/signatures unchanged for the
+    # coordinator and tests.
     def alert_telemetry(self) -> Dict[str, Any]:
-        data = self.alert_engine.telemetry()
-        data["pause_requested"] = self.alert_pause_requested
-        data["stop_requested"] = self.alert_stop_requested
-        data["paused_by_alert"] = self._alert_paused
-        return data
+        return self.telemetry.alert_telemetry()
 
     def vitals_telemetry(self) -> Dict[str, Any]:
-        return self.vitals_policy.telemetry()
+        return self.telemetry.vitals_telemetry()
 
     def heal_status(self) -> Dict[str, Any]:
-        """Why MANUAL_ASSIST can or cannot heal right now.
-
-        Fail-closed gates, in plain Spanish for the dashboard
-        banner.  ``ready`` only when every gate passes; each
-        blocker names the action that clears it.
-        """
-        from app.health import blocker
-
-        blockers: List[Dict[str, str]] = []
-        if not self.permissions.can_heal:
-            blockers.append(blocker(
-                "mode",
-                f"Modo {self._effective_mode.value}: no cura.",
-                "Elige MANUAL_ASSIST y pulsa Apply Mode."))
-        if self._control_degraded_reason:
-            blockers.append(blocker(
-                "control_unavailable",
-                self._control_degraded_reason,
-                "Privacidad y seguridad > boton + > Minibia "
-                "Assist > controlar todas las apps, y "
-                "reabre la app."))
-        if getattr(self, "actuation_paused", False):
-            blockers.append(blocker(
-                "paused", "Bot en pausa.",
-                "Pulsa RESUME en el panel."))
-        if getattr(self, "_alert_paused", False):
-            blockers.append(blocker(
-                "alert_paused",
-                "Pausado por una alerta (jugador/GM/mensaje).",
-                "Revisa el juego y pulsa RESUME si es seguro."))
-        if getattr(self, "_screen_paused", False) and not getattr(
-                self, "_background_heal_ready", False):
-            blockers.append(blocker(
-                "screen_paused",
-                "Pausado: no se ve la pantalla del juego.",
-                "Deja su ventana abierta sin minimizar, con la "
-                "pestaña del juego activa."))
-        if self._chat_input_active:
-            blockers.append(blocker(
-                "chat_active",
-                "Chat desbloqueado.",
-                "Bloquéalo con el candado para reanudar."))
-        if self._last_quality is None:
-            blockers.append(blocker(
-                "no_perception_yet",
-                "Aún sin lectura del juego.",
-                "Pulsa START y trae el juego al frente."))
-        else:
-            quality = self._last_quality
-            if quality.looks_like_game_not_foreground and not getattr(
-                    self, "_screen_paused", False) and not getattr(
-                    self, "_background_heal_ready", False):
-                blockers.append(blocker(
-                    "game_not_foreground",
-                    "Pausado: no se ve la pantalla del juego.",
-                    "Trae la ventana del juego al frente."))
-            elif not quality.vitals.is_reliable and not getattr(
-                    self, "_background_heal_ready", False):
-                blockers.append(blocker(
-                    "vitals_unreliable",
-                    "No leo tu vida con confianza.",
-                    "Descubre las barras y deja el juego al "
-                    "frente."))
-            if not quality.capture.is_reliable:
-                blockers.append(blocker(
-                    "capture_failed",
-                    "No puedo capturar la pantalla.",
-                    "Revisa Grabación de pantalla y reabre la "
-                    "app."))
-        return {
-            "ready": not blockers,
-            "blockers": blockers,
-            "mode": self._effective_mode.value,
-            "last_tick_at": self._last_tick_at,
-            "background_heal_ready": bool(getattr(
-                self, "_background_heal_ready", False)),
-            "background_heal_reason": getattr(
-                self, "_background_heal_reason", "not_tried"),
-            # ActuationGate verdict, same reasons the banner shows.
-            "gate": {
-                "allowed": bool(getattr(
-                    getattr(self, "_last_gate_decision", None),
-                    "allowed", True)),
-                "code": getattr(
-                    getattr(self, "_last_gate_decision", None),
-                    "code", None),
-                "reason_es": getattr(
-                    getattr(self, "_last_gate_decision", None),
-                    "reason_es", None),
-            },
-        }
+        return self.telemetry.heal_status()
 
     def route_telemetry(self) -> Dict[str, Any]:
-        data = self.route_controller.telemetry()
-        data["recommended_only"] = not self.permissions.can_move
-        return data
+        return self.telemetry.route_telemetry()
 
     def targeting_telemetry(self) -> Dict[str, Any]:
-        data = self.combat_manager.telemetry()
-        # In OBSERVE_ONLY (or heal-only MANUAL_ASSIST) the active
-        # target is a recommendation, never an actuation.
-        data["recommended_only"] = not self.permissions.can_attack
-        data["can_move"] = self.permissions.can_move
-        return data
+        return self.telemetry.targeting_telemetry()
 
     def script_telemetry(self) -> Dict[str, Any]:
-        data = self.cave_script.telemetry()
-        data["recommended_only"] = not self.permissions.can_move
-        return data
+        return self.telemetry.script_telemetry()
 
     def script_start(self) -> bool:
         return self.cave_script.start()
@@ -1227,10 +1130,15 @@ class MiniBiaAgent:
                     getattr(window, "title", "?"), ok)
                 if ok:
                     return True
+                # Fail closed: with a known game pid, a failed
+                # pid post (e.g. activation refused) must never
+                # fall back to a global post into whichever app
+                # Jose is using (background heal, 2026-12-29).
                 logger.warning(
                     "Heal pid post failed (pid=%s owner=%s); "
-                    "falling back to global post",
+                    "fail closed, no global post",
                     window.pid, getattr(window, "owner", "?"))
+                return False
             elif not self._heal_global_fallback_logged:
                 self._heal_global_fallback_logged = True
                 logger.warning(

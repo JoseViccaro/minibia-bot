@@ -304,6 +304,12 @@ typedef bool (*CFBoolGetFn)(void *);
 typedef const unsigned char *(*CFDataPtrFn)(void *);
 typedef long (*CFDataLenFn)(void *);
 typedef void *(*WindowInfoFn)(unsigned int, unsigned int);
+typedef struct { unsigned int high, low; } ProcessSerialNumber;
+typedef int (*GetFrontProcessFn)(ProcessSerialNumber *);
+typedef int (*GetProcessPIDFn)(const ProcessSerialNumber *, int *);
+typedef int (*GetProcessForPIDFn)(int, ProcessSerialNumber *);
+typedef int (*SetFrontProcessFn)(const ProcessSerialNumber *,
+                                 unsigned int);
 
 static void *g_cg, *g_cf, *g_as;
 static void load_frameworks(void) {
@@ -549,6 +555,52 @@ static bool send_windows(int fd) {
     if (release) release(info);
     return true;
 }
+/* Activate pid's app, front window only, reporting the pid that
+ * was front before.  Safari discards keys posted to its pid
+ * while another app is active (Jose nearly died live
+ * 2026-12-29: heal posts ok, HP stuck, no heal), so background
+ * healing activates the game briefly, posts, and Python then
+ * asks ACTIVATE <prev> to restore focus.  Carbon Process
+ * Manager via dlsym like every other API here (no headers);
+ * kSetFrontProcessFrontWindowOnly = 1.  Fail closed. */
+static bool activate_pid(int pid, int *prev_pid, int *already) {
+    load_frameworks();
+    GetFrontProcessFn get_front = (GetFrontProcessFn)sym(
+        g_as, "GetFrontProcess");
+    GetProcessPIDFn get_pid = (GetProcessPIDFn)sym(
+        g_as, "GetProcessPID");
+    GetProcessForPIDFn for_pid = (GetProcessForPIDFn)sym(
+        g_as, "GetProcessForPID");
+    SetFrontProcessFn set_front = (SetFrontProcessFn)sym(
+        g_as, "SetFrontProcessWithOptions");
+    *prev_pid = 0;
+    *already = 0;
+    if (!get_front || !get_pid || !for_pid || !set_front)
+        return false;
+    ProcessSerialNumber front;
+    if (get_front(&front) != 0) return false;
+    int front_pid = 0;
+    if (get_pid(&front, &front_pid) != 0) return false;
+    *prev_pid = front_pid;
+    if (front_pid == pid) {
+        *already = 1;
+        char diag[160];
+        snprintf(diag, sizeof(diag),
+                 "DIAG activacion pid=%d prev=%d already=1",
+                 pid, front_pid);
+        log_line(diag);
+        return true;
+    }
+    ProcessSerialNumber target;
+    if (for_pid(pid, &target) != 0) return false;
+    int err = set_front(&target, 1);
+    char diag[192];
+    snprintf(diag, sizeof(diag),
+             "DIAG activacion pid=%d prev=%d already=0 err=%d",
+             pid, front_pid, err);
+    log_line(diag);
+    return err == 0;
+}
 static void handle_client(int fd, bool stop_app) {
     char buf[1024];
     ssize_t len = read(fd, buf, sizeof(buf) - 1);
@@ -572,6 +624,18 @@ static void handle_client(int fd, bool stop_app) {
         int pid = 0, code = 0, down = 0; unsigned long long flags = 0;
         ok = sscanf(buf, "%*s %d %d %d %llu", &pid, &code, &down, &flags) >= 3
              && pid > 0 && post_key(pid, code, down, flags);
+    } else if (strcmp(cmd, "ACTIVATE") == 0) {
+        int pid = 0, prev = 0, already = 0;
+        if (sscanf(buf, "%*s %d", &pid) == 1 && pid > 0 &&
+            activate_pid(pid, &prev, &already)) {
+            char reply[96];
+            int n = snprintf(reply, sizeof(reply),
+                             "OK prev=%d already=%d\n",
+                             prev, already);
+            (void)!write(fd, reply, (size_t)n);
+            return;
+        }
+        ok = false;
     } else if (strcmp(cmd, "CLICK") == 0) {
         double x = 0, y = 0; int down = 0;
         ok = sscanf(buf, "%*s %lf %lf %d", &x, &y, &down) == 3
