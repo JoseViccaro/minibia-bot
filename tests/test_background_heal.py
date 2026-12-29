@@ -106,14 +106,18 @@ class TestBackgroundHeal(unittest.TestCase):
                 hp_bar_seen=True))
         self.addCleanup(setattr, hd, "HealthDetector", self._orig)
 
-    def step_lost(self):
-        self.perception.state = lost_state()
-        self.agent._step(1)
+    def step_lost(self, ts=1000.0, tick=1):
+        self.perception.state = lost_state(ts)
+        self.agent._step(tick)
 
     def test_heals_to_browser_pid_when_other_app_in_front(self):
         self.agent._background_window_capture = (
             lambda: (WINDOW, frame_with_hp()))
+        # First window reading after switching away only arms
+        # stabilization; the second agreeing reading heals.
         self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.step_lost(ts=1001.0, tick=2)
         self.control.heal_background.assert_called_once_with("F3", 777)
         self.control.heal.assert_not_called()  # never to front app
         self.assertTrue(self.agent._background_heal_ready)
@@ -151,6 +155,7 @@ class TestBackgroundHeal(unittest.TestCase):
         self.agent._background_window_capture = (
             lambda: (WINDOW, frame_with_hp()))
         self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
         self.control.heal_background.assert_not_called()
         self.assertEqual(self.agent._background_heal_reason, "chat_active")
 
@@ -163,8 +168,10 @@ class TestBackgroundHeal(unittest.TestCase):
         self.agent._background_window_capture = (
             lambda: (WINDOW, frame_with_hp()))
         self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
         self.control.heal_background.assert_not_called()
         self.assertTrue(self.agent._background_heal_ready)
+        self.assertTrue(self.agent.heal_status()["ready"])
 
 
 class TestPidPoster(unittest.TestCase):

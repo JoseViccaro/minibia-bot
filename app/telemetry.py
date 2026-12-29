@@ -78,6 +78,14 @@ class AgentTelemetry:
                 "Pausado: no se ve la pantalla del juego.",
                 "Deja su ventana abierta sin minimizar, con la "
                 "pestaña del juego activa."))
+        if not getattr(agent, "_heal_readings_stable", True) and (
+                getattr(agent, "_game_foreground", False)
+                or getattr(agent, "_background_heal_ready", False)):
+            blockers.append(blocker(
+                "heal_readings_stabilizing",
+                "Confirmando tu vida tras volver al juego.",
+                "Espera un instante; no curo sobre lecturas "
+                "de la transición."))
         if agent._chat_input_active:
             blockers.append(blocker(
                 "chat_active",

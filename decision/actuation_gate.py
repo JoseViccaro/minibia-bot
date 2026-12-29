@@ -43,6 +43,7 @@ class GateState:
     vitals_reliable: bool = True    # HP/mana bars read with confidence
     hp_bar_seen: bool = True        # loot overlay is not covering HP
     hp_plausible: bool = True       # no implausible plunge (loot guard)
+    heal_readings_stable: bool = True  # fresh readings after focus return
     cooldown_ready: bool = True     # rule/legacy cooldown elapsed
     control_available: bool = True  # permissions/control not degraded
 
@@ -119,6 +120,12 @@ class ActuationGate:
                     "implausible_hp_drop",
                     "Lectura de vida dudosa; no curo sobre ella.",
                     "Si es real, la curación se reanuda en segundos.")
+            if action == HEAL and not state.heal_readings_stable:
+                return _blocked(
+                    "heal_readings_stabilizing",
+                    "Confirmando tu vida tras volver al juego.",
+                    "Espera un instante; no curo sobre lecturas "
+                    "de la transición.")
         if not state.cooldown_ready:
             return _blocked(
                 "cooldown", "Esperando el enfriamiento de la regla.",

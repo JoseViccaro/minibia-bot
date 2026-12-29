@@ -128,6 +128,12 @@ class VitalsPolicy:
         self._last_reliable_hp: Optional[float] = None
         self._last_reliable_hp_at: Optional[float] = None
         self._suspect_hp_since: Optional[float] = None
+        self._suspect_drop_since: Optional[float] = None
+        self._suspect_drop_hp: Optional[float] = None
+        # Agent clears this on every visibility transition; while
+        # False, neither a fresh-looking transition frame nor the
+        # stale-HP safety repeat below may dispatch a heal.
+        self.readings_stable = True
         self.last_decision: VitalsDecision = VitalsDecision()
 
     # Live 2026-12-28 (MANUAL_ASSIST): a loot container covering the
@@ -143,6 +149,33 @@ class VitalsPolicy:
     SUSPECT_WINDOW_SECONDS = 3.0
     SUSPECT_CONFIRM_SECONDS = 3.0
 
+    def forget_reliable_hp(self) -> None:
+        """Drop every HP anchor across a visibility transition.
+
+        The safety repeat for unreliable vitals must never reuse a
+        low reading from before Jose left/returned to the game:
+        live 2026-12-29 that stale evidence could heal at full HP.
+        """
+        self._last_reliable_hp = None
+        self._last_reliable_hp_at = None
+        self._suspect_hp_since = None
+        self._suspect_drop_since = None
+        self._suspect_drop_hp = None
+
+    def note_reliable_hp(self, hp: float, now: float) -> None:
+        """Commit an HP anchor only after readings are stable."""
+        if hp > 0.0:
+            self._last_reliable_hp, self._last_reliable_hp_at = hp, now
+
+    # A window-switch transition frame can read a large HP drop
+    # that is gone on the next frame. Real damage that large is
+    # confirmed by the same low range persisting briefly; a
+    # rebound clears the suspect reading without healing.
+    SUSPECT_DROP_POINTS = 35.0
+    SUSPECT_DROP_WINDOW_SECONDS = 2.0
+    SUSPECT_DROP_CONFIRM_SECONDS = 0.6
+    SUSPECT_DROP_TOLERANCE_POINTS = 12.0
+
     def hp_reading_plausible(self, hp: float, now: float) -> bool:
         """False for an implausible plunge (occluded HP bar).
 
@@ -152,30 +185,61 @@ class VitalsPolicy:
         resumes normal operation.
         """
         prev, prev_at = self._last_reliable_hp, self._last_reliable_hp_at
+        # Exact zero is death or an occluded/transition bar, never
+        # a heal trigger -- including with no prior anchor after a
+        # visibility transition cleared it.
+        if hp <= 0.0:
+            if self._suspect_hp_since is None:
+                self._suspect_hp_since = now
+            return False
         if self._suspect_hp_since is not None and hp <= self.SUSPECT_TO_HP:
             # Overlay still covering the bar (or real near-death):
-            # exact 0 never heals; a small positive reading is
-            # accepted once it persists past the confirm window.
-            if hp > 0.0 and now - self._suspect_hp_since >= self.SUSPECT_CONFIRM_SECONDS:
+            # a small positive reading is accepted once it persists
+            # past the confirm window.
+            if now - self._suspect_hp_since >= self.SUSPECT_CONFIRM_SECONDS:
                 self._suspect_hp_since = None
                 self._last_reliable_hp, self._last_reliable_hp_at = hp, now
                 return True
             return False
-        if (
-            prev is not None and prev_at is not None
-            and prev >= self.SUSPECT_FROM_HP
-            and hp <= self.SUSPECT_TO_HP
-            and now - prev_at <= self.SUSPECT_WINDOW_SECONDS
+        if hp <= self.SUSPECT_TO_HP and (
+            prev is None or prev_at is None
+            or (prev >= self.SUSPECT_FROM_HP
+                and now - prev_at <= self.SUSPECT_WINDOW_SECONDS)
         ):
             if self._suspect_hp_since is None:
                 self._suspect_hp_since = now
-            if hp > 0.0 and now - self._suspect_hp_since >= self.SUSPECT_CONFIRM_SECONDS:
+            if now - self._suspect_hp_since >= self.SUSPECT_CONFIRM_SECONDS:
                 self._suspect_hp_since = None
                 self._last_reliable_hp, self._last_reliable_hp_at = hp, now
                 return True
             return False
         if hp > self.SUSPECT_TO_HP:
             self._suspect_hp_since = None
+        # Large sudden drop: confirm the same low range persists.
+        # This catches a switch away/back between ticks, where no
+        # foreground-lost tick disarmed healing first.
+        if self._suspect_drop_since is not None:
+            suspect_hp = self._suspect_drop_hp
+            if suspect_hp is not None and abs(hp - suspect_hp) <= self.SUSPECT_DROP_TOLERANCE_POINTS:
+                if now - self._suspect_drop_since >= self.SUSPECT_DROP_CONFIRM_SECONDS:
+                    self._suspect_drop_since = None
+                    self._suspect_drop_hp = None
+                    self._last_reliable_hp, self._last_reliable_hp_at = hp, now
+                    return True
+                return False
+            # Rebound or a different value: transition evidence is
+            # discarded; fall through and judge this reading fresh
+            # against the pre-drop anchor.
+            self._suspect_drop_since = None
+            self._suspect_drop_hp = None
+        if (
+            prev is not None and prev_at is not None
+            and prev - hp >= self.SUSPECT_DROP_POINTS
+            and now - prev_at <= self.SUSPECT_DROP_WINDOW_SECONDS
+        ):
+            self._suspect_drop_since = now
+            self._suspect_drop_hp = hp
+            return False
         self._last_reliable_hp, self._last_reliable_hp_at = hp, now
         return True
 
@@ -246,6 +310,22 @@ class VitalsPolicy:
     ) -> VitalsDecision:
         timestamp = time.time() if now is None else now
         cfg = self.config
+
+        if not self.readings_stable:
+            # Visibility just changed. Do not heal from the first
+            # transition frame and do not safety-repeat from an HP
+            # anchor taken before the switch.
+            decision = VitalsDecision(
+                reason="heal_readings_stabilizing",
+                blocked_reason="heal_readings_stabilizing",
+                hp_percent=(round(player.hp_percentage, 1)
+                            if quality.can_heal else None),
+                mana_percent=(round(player.mana_percentage, 1)
+                              if quality.can_heal else None),
+                timestamp=timestamp,
+            )
+            self.last_decision = decision
+            return decision
 
         if not quality.can_heal:
             # Safety repeat: live, HP read 0% once, vitals then went
