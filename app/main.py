@@ -214,6 +214,19 @@ class MiniBiaAgent:
         # above) remains the fallback when the window cannot be
         # captured/read reliably. Injectable for tests.
         self._background_window_capture = None
+        # Heal-key target (live 2026-12-29): with macOS 27.3
+        # per-app override permission, a global CGEventPost
+        # (pid=0) from Minibia Assist never reached the Minibia
+        # PWA even in front, while Terminal (full control) healed.
+        # MANUAL_ASSIST therefore posts the heal key to the game
+        # window's pid whenever it can be located, foreground or
+        # background; global posting is the logged last resort.
+        # Injectable for tests; cached briefly (window list is a
+        # helper round-trip, heals can fire ~1/s).
+        self._game_window_finder = None
+        self._game_window_cache = None
+        self._game_window_cache_at = 0.0
+        self._heal_global_fallback_logged = False
         self._background_heal_ready = False
         self._background_heal_reason = "not_tried"
         self._last_quality = None
@@ -1121,6 +1134,53 @@ class MiniBiaAgent:
         finally:
             self.stop()
 
+    def _locate_game_window(self):
+        now = time.time()
+        if now - self._game_window_cache_at < 5.0:
+            return self._game_window_cache
+        finder = self._game_window_finder
+        if finder is None:
+            from perception.macos_window_capture import find_game_window
+            finder = find_game_window
+        try:
+            window = finder()
+        except Exception:
+            logger.debug("game window locate failed", exc_info=True)
+            window = None
+        self._game_window_cache = window
+        self._game_window_cache_at = now
+        return window
+
+    def _dispatch_heal(self, spell: str) -> bool:
+        """Post heal key to game pid in MANUAL_ASSIST (see init).
+
+        Falls back to global posting only when no game window/pid
+        is known, and logs that fallback so it is never silent.
+        """
+        if self._effective_mode is BotMode.MANUAL_ASSIST:
+            window = self._locate_game_window()
+            heal_bg = getattr(self.control, "heal_background", None)
+            if window is not None and getattr(window, "pid", 0) \
+                    and heal_bg is not None:
+                ok = bool(heal_bg(spell, int(window.pid)))
+                logger.info(
+                    "Heal dispatch diag: spell=%s pid=%s owner=%s "
+                    "title=%s ok=%s", spell, window.pid,
+                    getattr(window, "owner", "?"),
+                    getattr(window, "title", "?"), ok)
+                if ok:
+                    return True
+                logger.warning(
+                    "Heal pid post failed (pid=%s owner=%s); "
+                    "falling back to global post",
+                    window.pid, getattr(window, "owner", "?"))
+            elif not self._heal_global_fallback_logged:
+                self._heal_global_fallback_logged = True
+                logger.warning(
+                    "Heal dispatch diag: game window pid unknown; "
+                    "global post fallback (pid=0)")
+        return bool(self.control.heal(spell))
+
     def _fast_heal(self, vitals) -> None:
         """Heal as soon as vitals decode, before battle/chat OCR.
 
@@ -1152,7 +1212,7 @@ class MiniBiaAgent:
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return
             spell = self.config.heal_spell_or_item or "default"
-        if self.control.heal(spell):
+        if self._dispatch_heal(spell):
             self._last_fast_heal_at = now
             # Share cooldown with the policy so the same tick does
             # not heal twice when it reaches vitals evaluation.
@@ -1487,7 +1547,7 @@ class MiniBiaAgent:
                     # unpredictably and spam (live).
                     vitals = replace(vitals, executable=False,
                                      blocked_reason="game_not_foreground")
-                if vitals.executable and self.control.heal(
+                if vitals.executable and self._dispatch_heal(
                     vitals.spell_or_item or "default"
                 ):
                     self.vitals_policy.record_action(vitals)
@@ -1598,7 +1658,7 @@ class MiniBiaAgent:
                     reason=f"Healing: HP {game_state.player.hp_percentage:.1f}% ({vitals.reason})",
                 )
             if vitals.executable:
-                if self.control.heal(vitals.spell_or_item or "default"):
+                if self._dispatch_heal(vitals.spell_or_item or "default"):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
                         "Heal press: %s (HP %.1f%%%s)",

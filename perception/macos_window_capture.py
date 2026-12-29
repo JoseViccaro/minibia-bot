@@ -33,6 +33,10 @@ from typing import Any, List, Optional, Sequence
 BROWSER_OWNERS = (
     "safari", "google chrome", "chrome", "chromium", "brave",
     "arc", "microsoft edge", "firefox",
+    # Chrome PWA installed as its own app: owner name is the app
+    # itself ("Minibia"), a separate process from Chrome (live
+    # 2026-12-29). Its pid is the heal-key target.
+    "minibia",
 )
 
 
@@ -290,6 +294,11 @@ def capture_window(window: GameWindow) -> Optional[Any]:
             cf.CFRelease(image)
     except Exception:
         return None
+
+
+def find_game_window():
+    """GameWindow for the Minibia window (browser or PWA), or None."""
+    return select_game_window(list_windows())
 
 
 def find_and_capture_game_window():

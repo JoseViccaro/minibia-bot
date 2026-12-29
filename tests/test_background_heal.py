@@ -188,3 +188,34 @@ class TestPidPoster(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestForegroundHealToPid(unittest.TestCase):
+    """macOS 27.3 per-app override: global post never reached the
+    Minibia PWA in front (live 2026-12-29); MANUAL_ASSIST must
+    post the heal key to the game pid, global only as fallback."""
+
+    def setUp(self):
+        self.control = MagicMock(spec=GameInterface)
+        self.control.heal.return_value = True
+        self.control.heal_background.return_value = True
+        self.agent = make_agent(StubPerception(), self.control)
+
+    def test_pwa_owner_window_is_selectable(self):
+        pwa = GameWindow(9, 4242, "Minibia",
+                         "Minibia — Free Browser Tibia MMORPG",
+                         0, 0, 1470, 950, True)
+        self.assertIs(select_game_window([pwa]), pwa)
+
+    def test_dispatch_heal_posts_to_game_pid(self):
+        self.agent._game_window_finder = lambda: GameWindow(
+            9, 4242, "Minibia", "Minibia", 0, 0, 1470, 950, True)
+        self.assertTrue(self.agent._dispatch_heal("F3"))
+        self.control.heal_background.assert_called_once_with("F3", 4242)
+        self.control.heal.assert_not_called()
+
+    def test_dispatch_heal_global_fallback_without_window(self):
+        self.agent._game_window_finder = lambda: None
+        self.assertTrue(self.agent._dispatch_heal("F3"))
+        self.control.heal_background.assert_not_called()
+        self.control.heal.assert_called_once_with("F3")
