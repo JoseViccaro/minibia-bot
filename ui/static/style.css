@@ -188,7 +188,7 @@ body.dark-theme {
 /* Main Grid */
 .hud-main {
   display: grid;
-  grid-template-columns: 500px 1fr;
+  grid-template-columns: 1fr 500px;
   gap: 16px;
   padding: 16px;
   flex: 1;
@@ -509,3 +509,56 @@ body.dark-theme {
   border-color: var(--accent-red);
   color: var(--accent-red);
 }
+
+/* Rediseño nivel 2: asistencia manual primero */
+.profile-hero {
+  font-size: 18px; font-weight: 700; line-height: 1.35;
+  background: var(--bg-card); border: 1px solid var(--bg-panel-border);
+  border-radius: 6px; padding: 12px 14px; min-height: 52px;
+}
+.progress-bar-big { height: 26px; border-radius: 6px; }
+.gauge-labels { font-size: 15px; }
+.gauge-value { font-weight: 800; }
+/* Un solo botón principal: el único activo según el estado */
+.control-actions .btn:not(:disabled) {
+  flex: 2; font-size: 19px; padding: 14px 20px;
+}
+.control-actions .btn:disabled { flex: 1; }
+.mode-selection { flex-wrap: wrap; }
+.advanced-panel summary {
+  cursor: pointer; font-weight: 700; letter-spacing: 1.5px;
+  color: var(--accent-cyan); text-transform: uppercase; font-size: 15px;
+}
+.advanced-note { color: var(--text-muted); font-size: 14px; }
+.advanced-badges { flex-wrap: wrap; }
+.advanced-panel .panel { box-shadow: none; }
+@media (max-width: 1024px) {
+  /* Controles antes que la vista en vivo en ventana estrecha:
+     la columna principal va primero en el documento. */
+  .hud-main { grid-template-columns: 1fr; }
+  .hud-header { flex-wrap: wrap; gap: 8px; }
+}
+
+/* Asistente por pasos y editor sencillo: altura reservada, sin saltos */
+.wizard, .profile-editor {
+  border: 1px solid var(--bg-panel-border); border-radius: 8px;
+  background: var(--bg-card); padding: 14px; margin-top: 12px;
+}
+.wizard { min-height: 360px; display: flex; flex-direction: column; }
+.wizard[hidden], .profile-editor[hidden], .wizard-step[hidden] { display: none; }
+.wizard-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 16px; }
+#wizard-progress { color: var(--accent-cyan); font-weight: 700; }
+.wizard-bar { height: 8px; background: #1f2937; border-radius: 99px; overflow: hidden; margin: 10px 0 14px; }
+#wizard-bar-fill { height: 100%; width: 33.333%; background: var(--accent-green); transition: width .25s ease; }
+.wizard-step { flex: 1; }
+.wizard-step p, .profile-editor p { line-height: 1.45; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.form-grid label { display: flex; flex-direction: column; gap: 6px; font-weight: 700; }
+.form-grid .hud-input, .form-grid .hud-select { width: 100%; box-sizing: border-box; font-size: 15px; padding: 10px 12px; }
+.wizard-summary { font-size: 18px; font-weight: 800; line-height: 1.4; border: 1px solid var(--accent-green); border-radius: 6px; padding: 12px; }
+.form-error { min-height: 1.4em; color: var(--accent-red); font-weight: 700; margin: 8px 0; }
+.wizard-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: auto; }
+.wizard-nav .btn { flex: 1; font-size: 16px; padding: 12px; }
+.wizard-nav .btn:disabled { opacity: .45; cursor: not-allowed; }
+.profile-editor h3 { margin: 0 0 12px; font-size: 17px; }
+@media (max-width: 700px) { .form-grid { grid-template-columns: 1fr; } .wizard { min-height: 430px; } }

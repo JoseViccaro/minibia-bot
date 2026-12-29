@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, List, Optional
 from app.config import BotConfig, get_config
 from app.logger import get_logger, setup_logging
 from app.observation import ObservationTracker, TickKind
+from app.telemetry import AgentTelemetry
 from control.game_interface import ControlSelection, GameInterface, create_game_interface
 from core.models import (
     BotMode, Direction, EntityType, GameState, ModePermissions,
@@ -233,6 +234,30 @@ class MiniBiaAgent:
         self._heal_global_fallback_logged = False
         self._background_heal_ready = False
         self._background_heal_reason = "not_tried"
+        # Background reading runs on its own cadence (fast-heal
+        # thread) as well as from the tick: the tick can stall in
+        # OCR while Jose is in another app, and a stalled tick
+        # must not mean no background readings at all (live
+        # 2026-12-29: disarmed on switch, never read background,
+        # healed only on return at 13.7% HP). The lock keeps the
+        # two callers from capturing/posting concurrently; the
+        # throttle caps window captures at ~2.5 Hz.
+        self._background_heal_lock = threading.Lock()
+        self._last_background_attempt_at = 0.0
+        self._background_diag_last = None
+        # Fresh-reading stabilization after a visibility change
+        # (Jose, 2026-12-29): leaving and returning to the game
+        # healed at full HP. The first reliable frame after the
+        # switch is transition evidence, not a heal trigger, and
+        # any HP anchor from before the switch is stale. Healing
+        # re-arms only after fresh readings in the new visibility
+        # epoch agree; see _note_fresh_heal_reading.
+        self._heal_readings_stable = True
+        self._heal_stable_source = None
+        self._heal_stable_count = 0
+        self._heal_stable_first_at = None
+        self._heal_stable_last_at = None
+        self._heal_stable_last_hp = None
         self._last_quality = None
         self._last_tick_at: Optional[float] = None
         self.actuation_paused = False
@@ -291,6 +316,8 @@ class MiniBiaAgent:
         self.battle_log_seconds = 5.0
         self._battle_logged_at: Optional[float] = None
         self._battle_logged_snapshot: Optional[tuple] = None
+        # Read-only dashboard view (app/telemetry.py).
+        self.telemetry = AgentTelemetry(self)
 
     def load_route(self, route: Optional[Route]) -> None:
         """Load or replace the active route for autonomous navigation."""
@@ -315,6 +342,7 @@ class MiniBiaAgent:
         self.actuation_paused = True
         self.config = replace(config, bot_mode=BotMode.OBSERVE_ONLY)
         self.vitals_policy = VitalsPolicy(self.config.vitals_config)
+        self._disarm_heal_readings("profile_switch")
         self.alert_engine = AlertEngine(self.config.alert_config)
         self.combat_manager = CombatManager(self.config.combat_config)
         # New character = new script, never running: explicit
@@ -355,127 +383,27 @@ class MiniBiaAgent:
             self.config.player_character_name,
         )
 
-    # -- Alerts / vitals telemetry ------------------------------------
+    # -- Dashboard telemetry (app/telemetry.py) ----------------------
+    # Thin delegates: the read-only panel view lives in
+    # AgentTelemetry; names/signatures unchanged for the
+    # coordinator and tests.
     def alert_telemetry(self) -> Dict[str, Any]:
-        data = self.alert_engine.telemetry()
-        data["pause_requested"] = self.alert_pause_requested
-        data["stop_requested"] = self.alert_stop_requested
-        data["paused_by_alert"] = self._alert_paused
-        return data
+        return self.telemetry.alert_telemetry()
 
     def vitals_telemetry(self) -> Dict[str, Any]:
-        return self.vitals_policy.telemetry()
+        return self.telemetry.vitals_telemetry()
 
     def heal_status(self) -> Dict[str, Any]:
-        """Why MANUAL_ASSIST can or cannot heal right now.
-
-        Fail-closed gates, in plain Spanish for the dashboard
-        banner.  ``ready`` only when every gate passes; each
-        blocker names the action that clears it.
-        """
-        from app.health import blocker
-
-        blockers: List[Dict[str, str]] = []
-        if not self.permissions.can_heal:
-            blockers.append(blocker(
-                "mode",
-                f"Modo {self._effective_mode.value}: no cura.",
-                "Elige MANUAL_ASSIST y pulsa Apply Mode."))
-        if self._control_degraded_reason:
-            blockers.append(blocker(
-                "control_unavailable",
-                self._control_degraded_reason,
-                "Privacidad y seguridad > boton + > Minibia "
-                "Assist > controlar todas las apps, y "
-                "reabre la app."))
-        if getattr(self, "actuation_paused", False):
-            blockers.append(blocker(
-                "paused", "Bot en pausa.",
-                "Pulsa RESUME en el panel."))
-        if getattr(self, "_alert_paused", False):
-            blockers.append(blocker(
-                "alert_paused",
-                "Pausado por una alerta (jugador/GM/mensaje).",
-                "Revisa el juego y pulsa RESUME si es seguro."))
-        if getattr(self, "_screen_paused", False) and not getattr(
-                self, "_background_heal_ready", False):
-            blockers.append(blocker(
-                "screen_paused",
-                "Pausado: no se ve la pantalla del juego.",
-                "Deja su ventana abierta sin minimizar, con la "
-                "pestaña del juego activa."))
-        if self._chat_input_active:
-            blockers.append(blocker(
-                "chat_active",
-                "Chat desbloqueado.",
-                "Bloquéalo con el candado para reanudar."))
-        if self._last_quality is None:
-            blockers.append(blocker(
-                "no_perception_yet",
-                "Aún sin lectura del juego.",
-                "Pulsa START y trae el juego al frente."))
-        else:
-            quality = self._last_quality
-            if quality.looks_like_game_not_foreground and not getattr(
-                    self, "_screen_paused", False) and not getattr(
-                    self, "_background_heal_ready", False):
-                blockers.append(blocker(
-                    "game_not_foreground",
-                    "Pausado: no se ve la pantalla del juego.",
-                    "Trae la ventana del juego al frente."))
-            elif not quality.vitals.is_reliable and not getattr(
-                    self, "_background_heal_ready", False):
-                blockers.append(blocker(
-                    "vitals_unreliable",
-                    "No leo tu vida con confianza.",
-                    "Descubre las barras y deja el juego al "
-                    "frente."))
-            if not quality.capture.is_reliable:
-                blockers.append(blocker(
-                    "capture_failed",
-                    "No puedo capturar la pantalla.",
-                    "Revisa Grabación de pantalla y reabre la "
-                    "app."))
-        return {
-            "ready": not blockers,
-            "blockers": blockers,
-            "mode": self._effective_mode.value,
-            "last_tick_at": self._last_tick_at,
-            "background_heal_ready": bool(getattr(
-                self, "_background_heal_ready", False)),
-            "background_heal_reason": getattr(
-                self, "_background_heal_reason", "not_tried"),
-            # ActuationGate verdict, same reasons the banner shows.
-            "gate": {
-                "allowed": bool(getattr(
-                    getattr(self, "_last_gate_decision", None),
-                    "allowed", True)),
-                "code": getattr(
-                    getattr(self, "_last_gate_decision", None),
-                    "code", None),
-                "reason_es": getattr(
-                    getattr(self, "_last_gate_decision", None),
-                    "reason_es", None),
-            },
-        }
+        return self.telemetry.heal_status()
 
     def route_telemetry(self) -> Dict[str, Any]:
-        data = self.route_controller.telemetry()
-        data["recommended_only"] = not self.permissions.can_move
-        return data
+        return self.telemetry.route_telemetry()
 
     def targeting_telemetry(self) -> Dict[str, Any]:
-        data = self.combat_manager.telemetry()
-        # In OBSERVE_ONLY (or heal-only MANUAL_ASSIST) the active
-        # target is a recommendation, never an actuation.
-        data["recommended_only"] = not self.permissions.can_attack
-        data["can_move"] = self.permissions.can_move
-        return data
+        return self.telemetry.targeting_telemetry()
 
     def script_telemetry(self) -> Dict[str, Any]:
-        data = self.cave_script.telemetry()
-        data["recommended_only"] = not self.permissions.can_move
-        return data
+        return self.telemetry.script_telemetry()
 
     def script_start(self) -> bool:
         return self.cave_script.start()
@@ -1196,12 +1124,88 @@ class MiniBiaAgent:
                 or getattr(self, "_background_heal_ready", False)),
             control_available=not getattr(
                 self, "_control_degraded_reason", None),
+            heal_readings_stable=bool(getattr(
+                self, "_heal_readings_stable", True)),
         )
         if overrides:
             state = replace(state, **overrides)
         decision = self._actuation_gate.evaluate(action, state)
         self._last_gate_decision = decision
         return decision
+
+    # -- Fresh readings after a visibility change -------------------
+    _HEAL_STABLE_REQUIREMENTS = {
+        # Fast thread reads ~5 Hz: 3 readings over >=0.6s rides
+        # out the window-switch animation without a long delay.
+        "foreground": (3, 0.6),
+        # Background window is read once per tick: 2 agreeing
+        # window readings, so switching away delays healing by
+        # about one tick, not several seconds.
+        "background": (2, 0.2),
+    }
+    _HEAL_STABLE_TOLERANCE_POINTS = 12.0
+    _HEAL_STABLE_MAX_GAP_SECONDS = 2.0
+    _HEAL_STABLE_MIN_INTERVAL_SECONDS = 0.15
+
+    def _disarm_heal_readings(self, reason: str) -> None:
+        """Require fresh stable HP readings before healing again."""
+        was_stable = bool(getattr(self, "_heal_readings_stable", True))
+        self._heal_readings_stable = False
+        self._heal_stable_source = None
+        self._heal_stable_count = 0
+        self._heal_stable_first_at = None
+        self._heal_stable_last_at = None
+        self._heal_stable_last_hp = None
+        policy = getattr(self, "vitals_policy", None)
+        if policy is not None:
+            policy.readings_stable = False
+            policy.forget_reliable_hp()
+        if was_stable:
+            logger.info(
+                "Heal readings diag: state=disarmed reason=%s", reason)
+
+    def _note_fresh_heal_reading(
+            self, hp: float, now: float, source: str) -> bool:
+        """Count one fresh reliable HP reading; True when stable.
+
+        Readings must come from the current visibility epoch and
+        agree within tolerance. A jump (transition frame low, next
+        frame full) restarts the count instead of healing.
+        """
+        if getattr(self, "_heal_readings_stable", True):
+            return True
+        required_count, required_span = self._HEAL_STABLE_REQUIREMENTS[source]
+        last_at = self._heal_stable_last_at
+        last_hp = self._heal_stable_last_hp
+        restart = (
+            self._heal_stable_source != source
+            or last_at is None or last_hp is None
+            or now - last_at > self._HEAL_STABLE_MAX_GAP_SECONDS
+            or abs(hp - last_hp) > self._HEAL_STABLE_TOLERANCE_POINTS
+        )
+        if restart:
+            self._heal_stable_source = source
+            self._heal_stable_count = 1
+            self._heal_stable_first_at = now
+        elif now - last_at >= self._HEAL_STABLE_MIN_INTERVAL_SECONDS:
+            self._heal_stable_count += 1
+        self._heal_stable_last_at = now
+        self._heal_stable_last_hp = hp
+        span = now - (self._heal_stable_first_at or now)
+        if self._heal_stable_count < required_count or span < required_span:
+            logger.info(
+                "Heal readings diag: state=stabilizing source=%s "
+                "hp=%.1f count=%s/%s span=%.2f",
+                source, hp, self._heal_stable_count, required_count, span)
+            return False
+        self._heal_readings_stable = True
+        self.vitals_policy.readings_stable = True
+        self.vitals_policy.note_reliable_hp(hp, now)
+        logger.info(
+            "Heal readings diag: state=stable source=%s hp=%.1f "
+            "count=%s span=%.2f", source, hp,
+            self._heal_stable_count, span)
+        return True
 
     def _dispatch_heal(self, spell: str) -> bool:
         """Post heal key to game pid in MANUAL_ASSIST (see init).
@@ -1227,10 +1231,15 @@ class MiniBiaAgent:
                     getattr(window, "title", "?"), ok)
                 if ok:
                     return True
+                # Fail closed: with a known game pid, a failed
+                # pid post (e.g. activation refused) must never
+                # fall back to a global post into whichever app
+                # Jose is using (background heal, 2026-12-29).
                 logger.warning(
                     "Heal pid post failed (pid=%s owner=%s); "
-                    "falling back to global post",
+                    "fail closed, no global post",
                     window.pid, getattr(window, "owner", "?"))
+                return False
             elif not self._heal_global_fallback_logged:
                 self._heal_global_fallback_logged = True
                 logger.warning(
@@ -1246,16 +1255,26 @@ class MiniBiaAgent:
         allows healing, HP at/below threshold, 1s cooldown shared
         with the policy via record_action.
         """
-        if getattr(self, '_screen_paused', False) or not self._gate(HEAL).allowed:
+        # This thread captures the full screen, so only a truly
+        # foreground game counts as visible here. Background-window
+        # readiness must never bless full-screen pixels from the
+        # app Jose switched to (full-HP heal on return, live).
+        if getattr(self, '_screen_paused', False) or not self._gate(
+                HEAL, heal_readings_stable=True,
+                game_visible=bool(getattr(
+                    self, "_game_foreground", False))).allowed:
             return
         hp = float(getattr(vitals, "hp_percent", 100.0))
         mana = float(getattr(vitals, "mana_percent", 100.0))
         now = time.time()
+        stable = self._note_fresh_heal_reading(hp, now, "foreground")
         # Occluded-bar guard (loot container over vitals, live
         # 2026-12-28): a plunge from full HP to ~0 is not a heal
         # trigger. Same plausibility check as the tick policy.
         if not self._gate(
                 HEAL,
+                game_visible=True,
+                heal_readings_stable=stable,
                 hp_plausible=self.vitals_policy.hp_reading_plausible(
                     hp, now)).allowed:
             return
@@ -1283,26 +1302,58 @@ class MiniBiaAgent:
                 f", rule={rule.name}" if rule else "")
 
 
+    def _set_background_state(self, reason, ready=False, detail=""):
+        """Record background-heal state; log one diag line per change.
+
+        Live 2026-12-29 the background path failed silently before
+        any reading was noted, so Jose's log could not distinguish
+        window-not-found from size mismatch from unreadable vitals.
+        Every transition now leaves exactly one diagnostic line.
+        """
+        self._background_heal_ready = bool(ready)
+        self._background_heal_reason = reason
+        key = (reason, bool(ready))
+        if key != self._background_diag_last:
+            self._background_diag_last = key
+            logger.info(
+                "Heal background diag: state=%s reason=%s%s",
+                "ready" if ready else "blocked", reason,
+                f" {detail}" if detail else "")
+
     def _try_background_heal(self, now: float) -> bool:
         """Heal from the game window while another app is in front.
 
         MANUAL_ASSIST only. Captures the browser window showing
-        Minibia (occluded is fine; minimized/other-tab is not) and
-        posts the heal key only to that browser process, without
-        stealing focus. Every guard from foreground healing still
-        applies: reliable vitals, plausible HP (loot overlay),
-        chat locked, profile heal rules/cooldown. Any failure is
-        fail-closed: no key, banner explains, pause remains.
+        Minibia (occluded is fine; minimized/other-tab is not),
+        requires two fresh agreeing HP readings from that window,
+        then activates the game briefly, posts the heal key to
+        its pid and restores focus (control.heal_background).
+        Losing the foreground does NOT disarm healing while the
+        window stays capturable. Every failure is fail-closed:
+        no key, one diag line, banner explains in Spanish.
         Returns True only when a heal key was dispatched.
         """
-        self._background_heal_ready = False
+        if now - self._last_background_attempt_at < 0.4:
+            return False
+        if not self._background_heal_lock.acquire(blocking=False):
+            return False
+        try:
+            self._last_background_attempt_at = now
+            return self._try_background_heal_locked(now)
+        finally:
+            self._background_heal_lock.release()
+
+    def _try_background_heal_locked(self, now: float) -> bool:
+        was_ready = bool(self._background_heal_ready)
         if self._effective_mode is not BotMode.MANUAL_ASSIST \
-                or not self._gate(HEAL, game_visible=True).allowed:
-            self._background_heal_reason = "gated"
+                or not self._gate(
+                    HEAL, game_visible=True,
+                    heal_readings_stable=True).allowed:
+            self._set_background_state("gated")
             return False
         perception = self.perception
         if not hasattr(perception, "segmenter"):
-            self._background_heal_reason = "no_live_perception"
+            self._set_background_state("no_live_perception")
             return False
         capture_fn = self._background_window_capture
         if capture_fn is None:
@@ -1316,45 +1367,78 @@ class MiniBiaAgent:
                          exc_info=True)
             window, frame = None, None
         if window is None:
-            self._background_heal_reason = "game_window_not_found"
+            if was_ready:
+                self._disarm_heal_readings("background_window_lost")
+            self._set_background_state("game_window_not_found")
             return False
+        detail = (f"window={getattr(window, 'owner', '?')} "
+                  f"pid={getattr(window, 'pid', 0)}")
         if frame is None or not hasattr(frame, "shape"):
-            self._background_heal_reason = "window_capture_failed"
+            if was_ready:
+                self._disarm_heal_readings("background_window_lost")
+            self._set_background_state("window_capture_failed", detail=detail)
             return False
+        fh, fw = int(frame.shape[0]), int(frame.shape[1])
         bounds = getattr(getattr(perception, "capture", None),
                          "bounds", None)
-        if bounds is not None and bounds.width and bounds.height:
-            fh, fw = int(frame.shape[0]), int(frame.shape[1])
+        if bounds is not None and bounds.width and bounds.height \
+                and fw == bounds.width * 2 and fh == bounds.height * 2:
             # Retina 2x frames downscale cleanly to layout points.
-            if fw == bounds.width * 2 and fh == bounds.height * 2:
-                frame = frame[::2, ::2]
-                fh, fw = int(frame.shape[0]), int(frame.shape[1])
-            expected = bounds.width / bounds.height
-            if fw < 1000 or abs(fw / max(fh, 1) - expected) > 0.08:
-                self._background_heal_reason = "window_size_mismatch"
-                return False
+            frame = frame[::2, ::2]
+            fh, fw = int(frame.shape[0]), int(frame.shape[1])
+        detail += f" frame={fw}x{fh}"
+        if fw < 800 or fh < 500:
+            # Too small to be the game window layout. Aspect alone
+            # must NOT reject: a windowed Chrome frame includes
+            # browser chrome, so its aspect differs from the
+            # fullscreen capture bounds, yet the relative ROIs and
+            # the dynamic bar locator still read it. Rejecting on
+            # aspect silently disabled background healing live.
+            self._set_background_state("window_too_small", detail=detail)
+            return False
         try:
             rois = perception.segmenter.segment(frame)
             from perception.health_detector import HealthDetector
-            vitals = HealthDetector().detect_in_frame(frame, rois.get("vitals"))
+            # One detector for the agent's life: a fresh instance
+            # per attempt resets its diagnostic dedup and spams
+            # the log at background cadence.
+            detector = getattr(self, "_background_vitals_detector", None)
+            if detector is None:
+                detector = HealthDetector()
+                self._background_vitals_detector = detector
+            vitals = detector.detect_in_frame(frame, rois.get("vitals"))
         except Exception:
             logger.debug("background vitals failed", exc_info=True)
-            self._background_heal_reason = "vitals_unreadable"
+            self._set_background_state("vitals_unreadable", detail=detail)
             return False
         if not self._gate(
-                HEAL, game_visible=True,
+                HEAL, game_visible=True, heal_readings_stable=True,
                 vitals_reliable=vitals.confidence >= 0.85,
                 hp_bar_seen=bool(vitals.hp_bar_seen)).allowed:
-            self._background_heal_reason = "vitals_unreliable"
+            if was_ready:
+                self._disarm_heal_readings("background_vitals_lost")
+            self._set_background_state(
+                "vitals_unreliable",
+                detail=detail + f" conf={vitals.confidence:.2f} "
+                f"bar_seen={bool(vitals.hp_bar_seen)}")
             return False
-        # Window captured and bars read: background healing is
-        # armed even if no heal is due this tick.
-        self._background_heal_ready = True
-        self._background_heal_reason = "ready"
         hp = float(vitals.hp_percent)
         mana = float(vitals.mana_percent)
+        # Chat guard: the gate above already enforces the last
+        # foreground-known chat state. Re-OCRing the chat ROI of
+        # a window frame is fragile (browser chrome shifts the
+        # ROI; tabs visible but placeholder cut off reads as
+        # "unlocked") and silently blocked background healing.
+        # Switching app cannot unlock the game chat, so the
+        # foreground-known state is the correct evidence.
+        # Window captured and bars read: background healing is
+        # armed even if no heal is due this tick.
+        self._set_background_state(
+            "ready", ready=True, detail=detail + f" hp={hp:.1f}")
+        stable = self._note_fresh_heal_reading(hp, now, "background")
         if not self._gate(
                 HEAL, game_visible=True,
+                heal_readings_stable=stable,
                 hp_plausible=self.vitals_policy.hp_reading_plausible(
                     hp, now)).allowed:
             return False
@@ -1369,27 +1453,12 @@ class MiniBiaAgent:
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return False
             spell = self.config.heal_spell_or_item or "default"
-        # Chat guard on the game window itself: never type the
-        # heal key into an unlocked chat box.
-        try:
-            chat = perception.chat_detector.detect(rois.get("chat"))
-            if not self._gate(
-                    HEAL, game_visible=True,
-                    chat_input_active=bool(chat.input_active)).allowed:
-                self._background_heal_ready = False
-                self._background_heal_reason = "chat_active"
-                return False
-        except Exception:
-            logger.debug("background chat check failed",
-                         exc_info=True)
         if not self._gate(HEAL, game_visible=True).allowed:
-            self._background_heal_ready = False
-            self._background_heal_reason = "gated"
+            self._set_background_state("gated", detail=detail)
             return False
         heal_bg = getattr(self.control, "heal_background", None)
         if heal_bg is None or not heal_bg(spell, int(window.pid)):
-            self._background_heal_ready = False
-            self._background_heal_reason = "pid_post_failed"
+            self._set_background_state("pid_post_failed", detail=detail)
             return False
         self._last_fast_heal_at = now
         self.vitals_policy.record_rule_heal(
@@ -1399,6 +1468,15 @@ class MiniBiaAgent:
             spell, hp, window.pid,
             f", rule={rule.name}" if rule else "")
         return True
+
+    def _maybe_background_heal_from_fast_thread(self, now=None) -> bool:
+        """Background reading cadence independent of the slow tick."""
+        if not getattr(self, "_screen_paused", False):
+            return False
+        if self._effective_mode is not BotMode.MANUAL_ASSIST:
+            return False
+        return self._try_background_heal(
+            time.time() if now is None else now)
 
     def _ensure_fast_heal_thread(self) -> None:
         """Vitals-only thread (~5 Hz) so healing never waits for OCR.
@@ -1424,6 +1502,18 @@ class MiniBiaAgent:
             detector = HealthDetector()
             while not self._fast_heal_stop.wait(0.2):
                 if getattr(self, "actuation_paused", False):
+                    continue
+                # Game not in front: read its window on this
+                # thread's cadence instead of waiting for the
+                # slow OCR tick (throttled inside). Full-screen
+                # pixels here belong to another app, never heal
+                # from them.
+                if getattr(self, "_screen_paused", False):
+                    try:
+                        self._maybe_background_heal_from_fast_thread()
+                    except Exception:
+                        logger.debug(
+                            "background heal loop error", exc_info=True)
                     continue
                 try:
                     frame = capture.capture_frame()
@@ -1477,6 +1567,7 @@ class MiniBiaAgent:
         if quality.looks_like_game_not_foreground:
             if not self._screen_paused:
                 self._screen_paused = True
+                self._disarm_heal_readings("game_foreground_lost")
                 self.control.stop_actions()
                 logger.info(
                     "Screen changed: bot paused, game screen not "
@@ -1485,9 +1576,19 @@ class MiniBiaAgent:
                 and quality.vitals.is_reliable:
             self._screen_paused = False
             self._background_heal_ready = False
+            # Returning is a new visibility epoch even if the
+            # background window was readable: transition frames
+            # and pre-switch HP anchors must not heal at full HP.
+            self._disarm_heal_readings("game_foreground_returned")
             logger.info(
                 "Game screen back and perception reliable: "
                 "bot resumed")
+        if not quality.looks_like_game_not_foreground \
+                and quality.capture.is_reliable \
+                and quality.vitals.is_reliable:
+            self._note_fresh_heal_reading(
+                game_state.player.hp_percentage,
+                game_state.timestamp or time.time(), "foreground")
         if game_state.chat_input_active is not None:
             if game_state.chat_input_active and not self._chat_input_active:
                 logger.info(

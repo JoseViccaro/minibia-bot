@@ -343,8 +343,13 @@ class TestLiveFixes20261227(unittest.TestCase):
         # HP clearly falling bypasses the guard after cooldown.
         d = pol.evaluate(player(hp=76), perms, PerceptionQuality(), now=3.7)
         self.assertTrue(d.executable); pol.record_action(d)
-        # Emergency HP bypasses the guard after cooldown.
+        # Emergency HP bypasses the repeat guard after cooldown,
+        # once the sudden 41-point drop itself is confirmed by a
+        # persistent reading (transition-frame guard).
         d = pol.evaluate(player(hp=35), perms, PerceptionQuality(), now=4.8)
+        self.assertFalse(d.executable)
+        self.assertEqual(d.blocked_reason, "implausible_hp_drop")
+        d = pol.evaluate(player(hp=35), perms, PerceptionQuality(), now=5.5)
         self.assertTrue(d.executable)
 
     def test_seed_normal_heal_cooldown_is_prudent(self):

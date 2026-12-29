@@ -32,9 +32,9 @@ def test_buttons_follow_coordinator_status():
 
 def test_disabled_buttons_explain_why_in_spanish():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    assert "RESUME solo reanuda tras PAUSE: pulsa START para arrancar" in js
-    assert "Ya está en marcha; RESUME es para después de PAUSE" in js
-    assert "PAUSE solo funciona con el bot en marcha" in js
+    assert "Reanudar solo sigue tras Pausar: pulsa Iniciar para arrancar" in js
+    assert "Ya está en marcha; Reanudar es para después de Pausar" in js
+    assert "Pausar solo funciona con VitaShield en marcha" in js
     assert "btn.title = cfg[i][1];" in js
     assert "btn.disabled = cfg[i][0];" in js
 
@@ -44,7 +44,7 @@ def test_initial_html_disables_pause_and_resume():
     assert 'id="btn-pause" class="btn btn-warning" disabled' in html
     assert 'id="btn-resume" class="btn btn-info" disabled' in html
     assert 'id="btn-start" class="btn btn-success" title=' in html
-    assert "RESUME solo reanuda tras PAUSE" in html
+    assert "Reanudar solo sigue tras Pausar" in html
 
 
 def test_disabled_buttons_look_disabled():
@@ -56,8 +56,8 @@ def test_disabled_buttons_look_disabled():
 
 def test_api_messages_explain_in_spanish():
     srv = SERVER.read_text(encoding="utf-8")
-    assert "RESUME solo reanuda tras PAUSE" in srv
-    assert "PAUSE solo funciona con el bot en marcha" in srv
-    assert "Bot en pausa. Pulsa RESUME para seguir." in srv
+    assert "Reanudar solo sigue tras Pausar" in srv
+    assert "Pausar solo funciona con VitaShield en marcha" in srv
+    assert "VitaShield en pausa. Pulsa Reanudar para seguir." in srv
     assert "Cannot resume bot" not in srv
     assert "Cannot pause bot" not in srv

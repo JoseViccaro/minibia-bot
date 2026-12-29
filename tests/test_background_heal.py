@@ -49,7 +49,8 @@ class StubPerception:
         self.segmenter = SimpleNamespace(
             segment=lambda frame: {"vitals": object(), "chat": object()})
         self.chat_detector = SimpleNamespace(
-            detect_in_frame=lambda frame, crop=None: SimpleNamespace(input_active=chat_active))
+            detect=lambda crop, timestamp=None: SimpleNamespace(
+                input_active=chat_active))
         self._hp, self._conf = hp, confidence
 
     def capture_frame(self):
@@ -106,14 +107,18 @@ class TestBackgroundHeal(unittest.TestCase):
                 hp_bar_seen=True))
         self.addCleanup(setattr, hd, "HealthDetector", self._orig)
 
-    def step_lost(self):
-        self.perception.state = lost_state()
-        self.agent._step(1)
+    def step_lost(self, ts=1000.0, tick=1):
+        self.perception.state = lost_state(ts)
+        self.agent._step(tick)
 
     def test_heals_to_browser_pid_when_other_app_in_front(self):
         self.agent._background_window_capture = (
             lambda: (WINDOW, frame_with_hp()))
+        # First window reading after switching away only arms
+        # stabilization; the second agreeing reading heals.
         self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.step_lost(ts=1001.0, tick=2)
         self.control.heal_background.assert_called_once_with("F3", 777)
         self.control.heal.assert_not_called()  # never to front app
         self.assertTrue(self.agent._background_heal_ready)
@@ -125,7 +130,10 @@ class TestBackgroundHeal(unittest.TestCase):
         self.control.heal_background.assert_not_called()
         self.assertFalse(self.agent.heal_status()["ready"])
         msgs = [b["message"] for b in self.agent.heal_status()["blockers"]]
-        self.assertIn("Pausado: no se ve la pantalla del juego.", msgs)
+        self.assertIn(
+            "No encuentro la ventana del juego en segundo plano.", msgs)
+        self.assertEqual(self.agent._background_heal_reason,
+                         "game_window_not_found")
 
     def test_minimized_capture_failure_no_key(self):
         self.agent._background_window_capture = lambda: (WINDOW, None)
@@ -146,13 +154,56 @@ class TestBackgroundHeal(unittest.TestCase):
         self.control.heal_background.assert_not_called()
 
     def test_chat_unlocked_no_key(self):
-        self.perception.chat_detector = SimpleNamespace(
-            detect=lambda crop: SimpleNamespace(input_active=True))
+        # Foreground-known chat state gates background healing:
+        # switching app cannot unlock the game chat.
+        self.agent._chat_input_active = True
         self.agent._background_window_capture = (
             lambda: (WINDOW, frame_with_hp()))
         self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
         self.control.heal_background.assert_not_called()
-        self.assertEqual(self.agent._background_heal_reason, "chat_active")
+
+    def test_windowed_aspect_frame_still_heals(self):
+        # Windowed Chrome includes browser chrome: aspect differs
+        # from fullscreen capture bounds. Aspect alone must not
+        # silently disable background healing (live 2026-12-29).
+        windowed = GameWindow(
+            window_id=43, pid=777, owner="Google Chrome",
+            title="Minibia", x=0, y=0, width=1200, height=900,
+            on_screen=False)
+        frame = np.zeros((900, 1200, 3), dtype=np.uint8)
+        self.agent._background_window_capture = lambda: (windowed, frame)
+        self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_called_once_with("F3", 777)
+
+    def test_fast_thread_cadence_reads_background(self):
+        # Independent of the slow tick: switching away, the fast
+        # thread stabilizes two readings and heals.
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.agent._screen_paused = True
+        self.agent._disarm_heal_readings("game_foreground_lost")
+        self.assertFalse(
+            self.agent._maybe_background_heal_from_fast_thread(2000.0))
+        self.control.heal_background.assert_not_called()
+        self.assertTrue(
+            self.agent._maybe_background_heal_from_fast_thread(2000.5))
+        self.control.heal_background.assert_called_once_with("F3", 777)
+
+    def test_background_banner_names_vitals_failure(self):
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=0.0, mana_percent=80.0, confidence=0.60,
+                hp_bar_seen=False))
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        msgs = [b["message"] for b in self.agent.heal_status()["blockers"]]
+        self.assertIn(
+            "No leo tu vida en la ventana en segundo plano.", msgs)
 
     def test_full_hp_armed_but_no_key(self):
         import perception.health_detector as hd
@@ -163,21 +214,65 @@ class TestBackgroundHeal(unittest.TestCase):
         self.agent._background_window_capture = (
             lambda: (WINDOW, frame_with_hp()))
         self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
         self.control.heal_background.assert_not_called()
         self.assertTrue(self.agent._background_heal_ready)
+        self.assertTrue(self.agent.heal_status()["ready"])
 
 
 class TestPidPoster(unittest.TestCase):
-    def test_heal_background_posts_f3_with_fn_flag_to_pid(self):
-        posts = []
-        iface = MacOSGameInterface(
+    """Safari drops pid keys while inactive (Jose, 2026-12-29):
+    activate briefly, post, restore focus; fail closed."""
+
+    def make_iface(self, posts, activations, activation_result,
+                   post_result=True):
+        def activator(pid):
+            activations.append(pid)
+            if callable(activation_result):
+                return activation_result(pid)
+            return activation_result
+        return MacOSGameInterface(
             poster=lambda *a: True, trusted=lambda: True,
             pid_poster=lambda pid, code, down, flags=0: posts.append(
-                (pid, code, down, flags)) or True,
-            mouse_poster=lambda *a: True)
+                (pid, code, down, flags)) or post_result,
+            mouse_poster=lambda *a: True,
+            activator=activator, activation_settle_s=0)
+
+    def test_heal_background_posts_f3_with_fn_flag_to_pid(self):
+        posts, activations = [], []
+        iface = self.make_iface(
+            posts, activations,
+            lambda pid: {"prev_pid": 555, "already_front": pid == 555})
         self.assertTrue(iface.heal_background("F3", 777))
         self.assertEqual(posts[0], (777, 99, True, EVENT_FLAG_SECONDARY_FN))
         self.assertEqual(posts[1], (777, 99, False, EVENT_FLAG_SECONDARY_FN))
+        # Activated game, then restored focus to previous app.
+        self.assertEqual(activations, [777, 555])
+
+    def test_already_front_no_steal_no_restore(self):
+        posts, activations = [], []
+        iface = self.make_iface(
+            posts, activations,
+            {"prev_pid": 777, "already_front": True})
+        self.assertTrue(iface.heal_background("F3", 777))
+        self.assertEqual(activations, [777])
+        self.assertEqual(len(posts), 2)
+        self.assertEqual(posts[0][1], 99)  # F3 still posted
+
+    def test_activation_failure_no_key_posted(self):
+        posts, activations = [], []
+        iface = self.make_iface(posts, activations, None)
+        self.assertFalse(iface.heal_background("F3", 777))
+        self.assertEqual(posts, [])
+
+    def test_restore_even_when_key_post_fails(self):
+        posts, activations = [], []
+        iface = self.make_iface(
+            posts, activations,
+            lambda pid: {"prev_pid": 555, "already_front": pid == 555},
+            post_result=False)
+        self.assertFalse(iface.heal_background("F3", 777))
+        self.assertEqual(activations, [777, 555])
 
     def test_no_pid_no_post(self):
         iface = MacOSGameInterface(
@@ -212,6 +307,13 @@ class TestForegroundHealToPid(unittest.TestCase):
             9, 4242, "Minibia", "Minibia", 0, 0, 1470, 950, True)
         self.assertTrue(self.agent._dispatch_heal("F3"))
         self.control.heal_background.assert_called_once_with("F3", 4242)
+        self.control.heal.assert_not_called()
+
+    def test_dispatch_heal_pid_failure_no_global_post(self):
+        self.agent._game_window_finder = lambda: GameWindow(
+            9, 4242, "Safari", "Minibia", 0, 0, 1470, 950, True)
+        self.control.heal_background.return_value = False
+        self.assertFalse(self.agent._dispatch_heal("F3"))
         self.control.heal.assert_not_called()
 
     def test_dispatch_heal_global_fallback_without_window(self):

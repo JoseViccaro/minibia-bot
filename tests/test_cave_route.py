@@ -351,14 +351,20 @@ class TestAgentRouteIntegration(unittest.TestCase):
         self.control.attack.assert_called()
         self.control.move.assert_not_called()
 
-        perception.state = self._state(1001.0, hp=50)  # healing owns it
+        perception.state = self._state(1001.0, hp=50)  # sudden drop
         agent._step(2)
+        # A 50-point plunge in 1s is confirmed before healing
+        # (window-switch transition guard); it persists, so the
+        # next reading heals and healing owns the tick.
+        self.control.heal.assert_not_called()
+        perception.state = self._state(1001.7, hp=50)
+        agent._step(3)
         self.control.heal.assert_called()
         self.control.move.assert_not_called()
 
         # Clear, but combat ends only after several reliable
         # empty battle readings confirm it; then route resumes.
-        for tick, ts in ((3, 1002.0), (4, 1003.0), (5, 1004.0)):
+        for tick, ts in ((4, 1002.0), (5, 1003.0), (6, 1004.0)):
             perception.state = self._state(ts)
             agent._step(tick)
         self.control.move.assert_called()  # route steering resumed

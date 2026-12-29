@@ -69,7 +69,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let token = sessionStorage.getItem(TOKEN_KEY);
     if (!token) {
       token = window.prompt(
-        "Dashboard token (shown in the server console, or your DASHBOARD_TOKEN):"
+        "Clave del panel (sale en la consola del servidor o es tu DASHBOARD_TOKEN):"
       );
       if (token) sessionStorage.setItem(TOKEN_KEY, token.trim());
     }
@@ -124,34 +124,41 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       return data;
     } catch (err) {
-      logMsg(`API Error: ${err.message}`, true);
+      logMsg(`Error: ${err.message}`, true);
       throw err;
     }
   }
 
-  // START/PAUSE/RESUME follow the coordinator status. RESUME
+  const STATUS_ES = { IDLE: "En espera", RUNNING: "En marcha",
+    PAUSED: "En pausa", STOPPED: "Parado",
+    EMERGENCY_STOP: "Parada de emergencia" };
+  const MODE_ES = { OBSERVE_ONLY: "Solo observar",
+    MANUAL_ASSIST: "Asistencia manual", TARGETING_ONLY: "Solo objetivos",
+    CAVEBOT: "Cavebot (avanzado)", AUTONOMOUS: "Autónomo (avanzado)" };
+
+  // Iniciar/Pausar/Reanudar follow the coordinator status. RESUME
   // only resumes after PAUSE (the server answers 409 otherwise);
   // leaving it always enabled made it look broken in IDLE/RUNNING
   // (Jose, 2026-12-29). Disabled buttons say why, in Spanish.
   function updateControlButtons(status) {
     const states = {
       IDLE: [
-        [false, "Arranca el bot"],
-        [true, "PAUSE solo funciona con el bot en marcha: pulsa START primero"],
-        [true, "RESUME solo reanuda tras PAUSE: pulsa START para arrancar"],
+        [false, "Arranca VitaShield"],
+        [true, "Pausar solo funciona con VitaShield en marcha: pulsa Iniciar primero"],
+        [true, "Reanudar solo sigue tras Pausar: pulsa Iniciar para arrancar"],
       ],
       STOPPED: [
-        [false, "Arranca el bot"],
-        [true, "PAUSE solo funciona con el bot en marcha: pulsa START primero"],
-        [true, "RESUME solo reanuda tras PAUSE: pulsa START para arrancar"],
+        [false, "Arranca VitaShield"],
+        [true, "Pausar solo funciona con VitaShield en marcha: pulsa Iniciar primero"],
+        [true, "Reanudar solo sigue tras Pausar: pulsa Iniciar para arrancar"],
       ],
       RUNNING: [
         [true, "Ya está en marcha"],
-        [false, "Pausa el bot: deja de curar hasta pulsar RESUME"],
-        [true, "Ya está en marcha; RESUME es para después de PAUSE"],
+        [false, "Pausa VitaShield: deja de curar hasta pulsar Reanudar"],
+        [true, "Ya está en marcha; Reanudar es para después de Pausar"],
       ],
       PAUSED: [
-        [true, "Está en pausa: pulsa RESUME para seguir"],
+        [true, "Está en pausa: pulsa Reanudar para seguir"],
         [true, "Ya está en pausa"],
         [false, "Sigue donde estaba, tras la pausa"],
       ],
@@ -168,18 +175,18 @@ document.addEventListener("DOMContentLoaded", () => {
   // Update Status Badges
   function updateStatusBadges(status, mode, fsm, fps, degradedReason) {
     if (status) {
-      badgeStatus.textContent = status;
+      badgeStatus.textContent = STATUS_ES[status] || status;
       badgeStatus.className = `badge-value status-${status.toLowerCase()}`;
       updateControlButtons(status);
     }
     if (mode) {
       // mode is the effective mode; flag degradation so a requested
       // active mode that fell back to observe-only is never hidden.
-      badgeMode.textContent = degradedReason ? `${mode} (degraded)` : mode;
+      badgeMode.textContent = (MODE_ES[mode] || mode) + (degradedReason ? " (reducido)" : "");
       badgeMode.title = degradedReason || "";
     }
     if (fsm) {
-      badgeFsm.textContent = fsm;
+      badgeFsm.textContent = STATUS_ES[fsm] || fsm;
     }
     if (fps !== undefined) {
       badgeFps.textContent = parseFloat(fps).toFixed(1);
@@ -273,12 +280,12 @@ document.addEventListener("DOMContentLoaded", () => {
       const hpKnown = t.player.hp_percent !== null && t.player.hp_percent !== undefined;
       const hp = hpKnown ? Math.max(0, Math.min(100, t.player.hp_percent)) : 0;
       hpBar.style.width = `${hp}%`;
-      hpText.textContent = hpKnown ? `${hp.toFixed(1)}%` : "unknown";
+      hpText.textContent = hpKnown ? `${hp.toFixed(1)}%` : "sin lectura";
 
       const manaKnown = t.player.mana_percent !== null && t.player.mana_percent !== undefined;
       const mana = manaKnown ? Math.max(0, Math.min(100, t.player.mana_percent)) : 0;
       manaBar.style.width = `${mana}%`;
-      manaText.textContent = manaKnown ? `${mana.toFixed(1)}%` : "unknown";
+      manaText.textContent = manaKnown ? `${mana.toFixed(1)}%` : "sin lectura";
 
       coordX.textContent = t.player.x !== null && t.player.x !== undefined ? t.player.x : "?";
       coordY.textContent = t.player.y !== null && t.player.y !== undefined ? t.player.y : "?";
@@ -292,19 +299,19 @@ document.addEventListener("DOMContentLoaded", () => {
       if (signature !== handleTelemetry._perceptionSignature) {
         handleTelemetry._perceptionSignature = signature;
         if (failures) {
-          logMsg(`Perception degraded (${failures}); actuation blocked.`);
+          logMsg(`Percepción reducida (${failures}); no se actúa.`);
         } else {
-          logMsg("Perception reliable.");
+          logMsg("Percepción fiable.");
         }
       }
     }
 
     // Combat
     if (t.combat) {
-      targetName.textContent = t.combat.target_name || "None";
-      engagementStatus.textContent = t.combat.engagement_status || "IDLE";
+      targetName.textContent = t.combat.target_name || "Ninguno";
+      engagementStatus.textContent = STATUS_ES[t.combat.engagement_status] || t.combat.engagement_status || "En espera";
       const targetHpKnown = t.combat.target_hp_percent !== null && t.combat.target_hp_percent !== undefined;
-      targetHp.textContent = targetHpKnown ? `${t.combat.target_hp_percent.toFixed(0)}%` : "unknown";
+      targetHp.textContent = targetHpKnown ? `${t.combat.target_hp_percent.toFixed(0)}%` : "sin lectura";
     }
 
     if (t.profile && typeof renderProfileSummary === "function") {
@@ -316,8 +323,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Route
     if (t.route) {
-      activeRouteName.textContent = t.route.name || "None";
-      activeRouteProgress.textContent = `WP: ${t.route.waypoint_index || 0} / ${t.route.total_waypoints || 0}`;
+      activeRouteName.textContent = t.route.name || "Ninguna";
+      activeRouteProgress.textContent = `Punto: ${t.route.waypoint_index || 0} / ${t.route.total_waypoints || 0}`;
     }
   }
 
@@ -331,7 +338,7 @@ document.addEventListener("DOMContentLoaded", () => {
     telemetryWs = new WebSocket(`${protocol}//${host}/ws/telemetry`, ["minibia-dashboard", `token.${getToken()}`]);
 
     telemetryWs.onopen = () => {
-      logMsg("Telemetry WebSocket connected.");
+      logMsg("Panel conectado.");
     };
 
     telemetryWs.onmessage = (event) => {
@@ -361,7 +368,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     streamWs.onopen = () => {
       streamStatus.className = "indicator-dot connected";
-      streamStatusText.textContent = "CONNECTED";
+      streamStatusText.textContent = "Conectado";
     };
 
     streamWs.onmessage = (event) => {
@@ -380,7 +387,7 @@ document.addEventListener("DOMContentLoaded", () => {
     streamWs.onclose = (event) => {
       if (event.code === 4401) forgetToken();
       streamStatus.className = "indicator-dot disconnected";
-      streamStatusText.textContent = "DISCONNECTED";
+      streamStatusText.textContent = "Desconectado";
       setTimeout(connectStreamWs, 2000);
     };
 
@@ -393,17 +400,17 @@ document.addEventListener("DOMContentLoaded", () => {
   async function refreshRoutes() {
     try {
       const data = await apiCall("/api/routes");
-      routeSelect.innerHTML = '<option value="">-- Select Saved Route --</option>';
+      routeSelect.innerHTML = '<option value="">-- Elige ruta guardada --</option>';
       if (data.routes && data.routes.length > 0) {
         data.routes.forEach((r) => {
           const opt = document.createElement("option");
           opt.value = r.id;
-          opt.textContent = `${r.name} (${r.waypoint_count} wps)`;
+          opt.textContent = `${r.name} (${r.waypoint_count} puntos)`;
           routeSelect.appendChild(opt);
         });
       }
     } catch (e) {
-      logMsg("Failed to refresh routes list.", true);
+      logMsg("No se pudo cargar la lista de rutas.", true);
     }
   }
 
@@ -423,7 +430,7 @@ document.addEventListener("DOMContentLoaded", () => {
         activeRouteName.textContent = data.loaded_route;
       }
     } catch (e) {
-      logMsg("Failed fetching initial status", true);
+      logMsg("No se pudo cargar el estado inicial.", true);
     }
   }
 
@@ -480,7 +487,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await apiCall("/api/control/mode", "POST", { mode: selectedMode });
       logMsg(res.message);
-      badgeMode.textContent = selectedMode;
+      badgeMode.textContent = MODE_ES[selectedMode] || selectedMode;
     } catch (e) {}
   });
 
@@ -488,12 +495,12 @@ document.addEventListener("DOMContentLoaded", () => {
   btnLoadRoute.addEventListener("click", async () => {
     const routeId = routeSelect.value;
     if (!routeId) {
-      logMsg("Please select a route to load.", true);
+      logMsg("Elige una ruta para cargar.", true);
       return;
     }
     try {
       const res = await apiCall(`/api/routes/${routeId}/load`, "POST");
-      logMsg(`Route '${res.name}' loaded.`);
+      logMsg(`Ruta «${res.name}» cargada.`);
       activeRouteName.textContent = res.name;
     } catch (e) {}
   });
@@ -504,20 +511,20 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         await apiCall("/api/routes/record/start", "POST", { name });
         isRecording = true;
-        btnRecordToggle.textContent = "⏹ Stop & Save";
+        btnRecordToggle.textContent = "⏹ Parar y guardar";
         btnRecordToggle.classList.add("recording");
-        logMsg(`Recording route '${name}'...`);
+        logMsg(`Grabando la ruta «${name}»…`);
       } catch (e) {}
     } else {
       try {
         const res = await apiCall("/api/routes/record/stop", "POST");
         isRecording = false;
-        btnRecordToggle.textContent = "⏺ Record";
+        btnRecordToggle.textContent = "⏺ Grabar";
         btnRecordToggle.classList.remove("recording");
         recordRouteName.value = "";
         logMsg(res.status === "DISCARDED"
           ? res.message
-          : `Route '${res.name}' recorded & saved.`);
+          : `Ruta «${res.name}» grabada y guardada.`);
         refreshRoutes();
       } catch (e) {}
     }
@@ -541,39 +548,34 @@ document.addEventListener("DOMContentLoaded", () => {
     activeProfileId = active ? active.id : null;
     btnConfirmProfile.disabled = !data.pending_confirmation;
     if (!active) {
-      badgeProfile.textContent = ".env";
-      profileSummary.textContent = "No profile active (.env config).";
+      badgeProfile.textContent = "sin personaje";
+      profileSummary.textContent = "Sin personaje activo. Crea el tuyo para empezar.";
       return;
     }
     badgeProfile.textContent = data.pending_confirmation
-      ? `${active.name} (confirm?)` : active.name;
+      ? `${active.name} (¿confirmar?)` : active.name;
     profileSelect.value = active.id;
     profileSummary.textContent =
-      `${active.name}${active.level ? ` lvl ${active.level}` : ""} ` +
-      `${active.vocation || ""} · ${active.layout} · ` +
-      `heal ${active.heal_hotkey}@${active.heal_hp_threshold_percent}% · ` +
-      `attack ${active.attack_hotkey}` +
-      (active.mana_burn_enabled ? ` · burn ${active.mana_burn_hotkey}` : "") +
-      ` · initial ${active.initial_mode}` +
+      `${active.name}` +
+      `${active.vocation ? ` · ${active.vocation}` : ""} — ` +
+      `cura con ${active.heal_hotkey} al bajar la vida de ` +
+      `${active.heal_hp_threshold_percent}%` +
       (data.pending_confirmation
-        ? " · PAUSED in OBSERVE_ONLY — confirm the character to enable it"
-        : " · confirmed") +
-      (data.route_warning ? ` · ⚠ ${data.route_warning}` : "") +
-      ` · heal rules: ${(active.heal_rule_names || []).join(", ") || "none"}` +
-      ` · targeting: ${(active.targeting_creatures || []).join(", ") || "none"}` +
-      ` · script: ${active.cave_script || "none"} (${active.cave_actions || 0} actions)`;
+        ? " · en pausa: confirma el personaje para activarlo"
+        : " · confirmado") +
+      (data.route_warning ? ` · ⚠ ${data.route_warning}` : "");
   }
 
   async function refreshProfiles() {
     try {
       const data = await apiCall("/api/profiles");
       profilesById = {};
-      profileSelect.innerHTML = '<option value="">-- Select Character --</option>';
+      profileSelect.innerHTML = '<option value="">-- Elige personaje --</option>';
       (data.profiles || []).forEach((p) => {
         profilesById[p.id] = p;
         const opt = document.createElement("option");
         opt.value = p.id;
-        opt.textContent = `${p.name}${p.level ? ` (lvl ${p.level})` : ""}`;
+        opt.textContent = p.name;
         profileSelect.appendChild(opt);
       });
       renderProfileSummary(data);
@@ -581,17 +583,17 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById("profile-wizard").hidden = false;
       }
     } catch (e) {
-      logMsg("Failed to load profiles", true);
+      logMsg("No se pudieron cargar los personajes.", true);
     }
   }
 
   btnSelectProfile.addEventListener("click", async () => {
-    if (!profileSelect.value) { logMsg("Select a character first.", true); return; }
+    if (!profileSelect.value) { logMsg("Elige un personaje primero.", true); return; }
     try {
       const res = await apiCall(`/api/profiles/${profileSelect.value}/select`, "POST");
       renderProfileSummary(res);
       modeSelect.value = "OBSERVE_ONLY";
-      badgeMode.textContent = "OBSERVE_ONLY";
+      badgeMode.textContent = MODE_ES.OBSERVE_ONLY;
       logMsg(res.message);
     } catch (e) {}
   });
@@ -602,8 +604,8 @@ document.addEventListener("DOMContentLoaded", () => {
       renderProfileSummary(res);
       modeSelect.value = res.requested_mode ||
         (res.active && res.active.initial_mode) || modeSelect.value;
-      badgeMode.textContent = modeSelect.value;
-      logMsg(`${res.message} Press START/RESUME when ready.`);
+      badgeMode.textContent = MODE_ES[modeSelect.value] || modeSelect.value;
+      logMsg(`${res.message} Pulsa Iniciar o Reanudar cuando estés listo.`);
     } catch (e) {}
   });
 
@@ -616,91 +618,127 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   const wizard = document.getElementById("profile-wizard");
+  const wz = (id) => document.getElementById(id);
+  let wizardStep = 1;
+  const WIZARD_TITLES = ["Tu personaje", "Curación", "Revisar y permisos"];
+  function wizardError(msg) { wz("wizard-error").textContent = msg || ""; }
+  function renderWizardStep() {
+    document.querySelectorAll("[data-wizard-step]").forEach((el) => {
+      el.hidden = Number(el.dataset.wizardStep) !== wizardStep;
+    });
+    wz("wizard-progress").textContent =
+      `Paso ${wizardStep} de 3 · ${WIZARD_TITLES[wizardStep - 1]}`;
+    wz("wizard-bar-fill").style.width = `${wizardStep * 100 / 3}%`;
+    wz("btn-wizard-back").disabled = wizardStep === 1;
+    wz("btn-wizard-next").hidden = wizardStep === 3;
+    wz("btn-wizard-save").hidden = wizardStep !== 3;
+    if (wizardStep === 3) {
+      const vocation = wz("wz-vocation").value.trim()
+        ? ` · ${wz("wz-vocation").value.trim()}` : "";
+      wz("wizard-summary").textContent =
+        `${wz("wz-name").value.trim()}${vocation} — cura con ` +
+        `${wz("wz-heal-key").value} al bajar la vida de ${wz("wz-threshold").value}%`;
+    }
+  }
+  function validWizardStep() {
+    wizardError("");
+    if (wizardStep === 1 && !wz("wz-name").value.trim()) {
+      wizardError("Escribe el nombre de tu personaje para seguir.");
+      wz("wz-name").focus(); return false;
+    }
+    if (wizardStep === 2) {
+      const t = Number(wz("wz-threshold").value);
+      if (!Number.isFinite(t) || t < 10 || t > 95) {
+        wizardError("El umbral debe estar entre 10 % y 95 %.");
+        wz("wz-threshold").focus(); return false;
+      }
+    }
+    return true;
+  }
   document.getElementById("btn-wizard").addEventListener("click", () => {
     wizard.hidden = !wizard.hidden;
+    if (!wizard.hidden) { wizardStep = 1; wizardError(""); renderWizardStep(); }
   });
-  document.getElementById("btn-wizard-save")
-    .addEventListener("click", async () => {
-      const wz = (id) => document.getElementById(id);
-      try {
-        const res = await apiCall("/api/profiles/wizard", "POST", {
-          name: wz("wz-name").value,
-          vocation: wz("wz-vocation").value,
-          level: wz("wz-level").value
-            ? Number(wz("wz-level").value) : null,
-          heal_hotkey: wz("wz-heal-key").value,
-          heal_hp_threshold_percent: Number(wz("wz-threshold").value),
-          window: wz("wz-window").value,
-        });
-        wizard.hidden = true;
-        await refreshProfiles();
-        renderProfileSummary(res);
-        modeSelect.value = "OBSERVE_ONLY";
-        badgeMode.textContent = "OBSERVE_ONLY";
-        logMsg(res.message);
-      } catch (e) { logMsg(e.message, true); }
-    });
+  wz("btn-wizard-back").addEventListener("click", () => {
+    if (wizardStep > 1) { wizardStep -= 1; wizardError(""); renderWizardStep(); }
+  });
+  wz("btn-wizard-next").addEventListener("click", () => {
+    if (!validWizardStep()) return;
+    if (wizardStep < 3) { wizardStep += 1; renderWizardStep(); }
+  });
+  wz("btn-wizard-save").addEventListener("click", async () => {
+    try {
+      const res = await apiCall("/api/profiles/wizard", "POST", {
+        name: wz("wz-name").value.trim(),
+        vocation: wz("wz-vocation").value.trim(),
+        heal_hotkey: wz("wz-heal-key").value,
+        heal_hp_threshold_percent: Number(wz("wz-threshold").value),
+        window: wz("wz-window").value,
+      });
+      wizard.hidden = true;
+      await refreshProfiles();
+      renderProfileSummary(res);
+      modeSelect.value = "OBSERVE_ONLY";
+      badgeMode.textContent = MODE_ES.OBSERVE_ONLY;
+      logMsg(res.message);
+    } catch (e) { wizardError(e.message); }
+  });
+  renderWizardStep();
 
   const pf = (id) => document.getElementById(id);
   btnEditProfile.addEventListener("click", () => {
     const p = profilesById[profileSelect.value || activeProfileId];
-    if (!p) { logMsg("Select a character to edit.", true); return; }
-    pf("pf-name").value = p.name; pf("pf-vocation").value = p.vocation || "";
-    pf("pf-level").value = p.level || ""; pf("pf-layout").value = p.layout;
-    pf("pf-initial-mode").value = p.initial_mode;
-    pf("pf-allowed-modes").value = (p.allowed_modes || []).join(",");
-    pf("pf-attack").value = p.attack_hotkey; pf("pf-heal").value = p.heal_hotkey;
+    if (!p) { logMsg("Elige un personaje para editar.", true); return; }
+    pf("pf-name").value = p.name;
+    pf("pf-vocation").value = p.vocation || "";
+    pf("pf-layout").value = p.layout;
+    pf("pf-heal").value = p.heal_hotkey;
     pf("pf-heal-threshold").value = p.heal_hp_threshold_percent;
-    pf("pf-emergency").value = p.emergency_hp_threshold_percent;
-    pf("pf-burn").value = p.mana_burn_hotkey || "";
-    pf("pf-burn-enabled").checked = !!p.mana_burn_enabled;
-    pf("pf-burn-threshold").value = p.mana_burn_threshold_percent;
-    pf("pf-route").value = p.route_name || "";
-    pf("pf-creatures").value = (p.known_creatures || []).join(",");
-    pf("pf-heal-rules").value = JSON.stringify(p.heal_rules || [], null, 1);
-    pf("pf-targeting-rules").value = JSON.stringify(p.targeting_rules || [], null, 1);
-    pf("pf-cave-script").value = JSON.stringify(p.cave_script || {}, null, 1);
     profileEditor.hidden = !profileEditor.hidden;
   });
-
+  pf("btn-cancel-profile").addEventListener("click", () => {
+    profileEditor.hidden = true;
+  });
   btnSaveProfile.addEventListener("click", async () => {
     const id = profileSelect.value || activeProfileId;
     if (!id) return;
+    if (!pf("pf-name").value.trim()) {
+      logMsg("El nombre del personaje no puede quedar vacío.", true); return;
+    }
+    const threshold = Number(pf("pf-heal-threshold").value);
+    if (!Number.isFinite(threshold) || threshold < 10 || threshold > 95) {
+      logMsg("El umbral debe estar entre 10 % y 95 %.", true); return;
+    }
     try {
+      // Solo cambian los campos sencillos; reglas, guion y modos
+      // existentes del perfil se conservan tal cual.
       const body = {
         ...profilesById[id],
-        name: pf("pf-name").value, vocation: pf("pf-vocation").value,
-        level: pf("pf-level").value ? Number(pf("pf-level").value) : null,
+        name: pf("pf-name").value.trim(),
+        vocation: pf("pf-vocation").value.trim(),
         layout: pf("pf-layout").value,
-        initial_mode: pf("pf-initial-mode").value,
-        allowed_modes: pf("pf-allowed-modes").value.split(",").map((s) => s.trim()).filter(Boolean),
-        attack_hotkey: pf("pf-attack").value, heal_hotkey: pf("pf-heal").value,
-        heal_hp_threshold_percent: Number(pf("pf-heal-threshold").value),
-        emergency_hp_threshold_percent: Number(pf("pf-emergency").value),
-        mana_burn_hotkey: pf("pf-burn").value,
-        mana_burn_enabled: pf("pf-burn-enabled").checked,
-        mana_burn_threshold_percent: Number(pf("pf-burn-threshold").value),
-        route_name: pf("pf-route").value || null,
-        known_creatures: pf("pf-creatures").value.split(",").map((s) => s.trim()).filter(Boolean),
-        heal_rules: JSON.parse(pf("pf-heal-rules").value || "[]"),
-        targeting_rules: JSON.parse(pf("pf-targeting-rules").value || "[]"),
-        cave_script: JSON.parse(pf("pf-cave-script").value || "{}"),
+        heal_hotkey: pf("pf-heal").value,
+        heal_hp_threshold_percent: threshold,
       };
       const res = await apiCall(`/api/profiles/${id}`, "PUT", body);
-      logMsg(`Profile ${res.profile.name} saved.` +
-        (res.pending_confirmation ? " Re-confirm to re-enable actuation." : ""));
+      logMsg(`Personaje ${res.profile.name} guardado.` +
+        (res.pending_confirmation ? " Vuelve a confirmarlo para reactivar la curación." : ""));
       profileEditor.hidden = true;
-      const scriptSummary = document.getElementById("script-summary");
+      await refreshProfiles();
+    } catch (e) { logMsg(`No se pudo guardar: ${e.message}`, true); }
+  });
+
+  const scriptSummary = document.getElementById("script-summary");
   function renderScriptSummary(sc) {
     if (!scriptSummary) return;
     const cur = sc.current_action
       ? `${sc.current_action.type}${sc.current_action.label ? ":" + sc.current_action.label : ""}`
       : "-";
     scriptSummary.textContent =
-      `Cave script: ${sc.name || "none"} · ${sc.status} · ` +
-      `step ${sc.index}/${sc.total_actions} · ${cur}` +
+      `Guion de cueva: ${sc.name || "ninguno"} · ${sc.status} · ` +
+      `paso ${sc.index}/${sc.total_actions} · ${cur}` +
       (sc.pause_reason ? ` · ⚠ ${sc.pause_reason}` : "") +
-      (sc.supplies_result ? ` · supplies: ${sc.supplies_result.result}` : "");
+      (sc.supplies_result ? ` · provisiones: ${sc.supplies_result.result}` : "");
   }
   window.renderScriptSummary = renderScriptSummary;
   const scriptBtn = (id, path) => {
@@ -709,17 +747,13 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const res = await apiCall(path, "POST");
         renderScriptSummary(res.script);
-        logMsg(`Cave script: ${res.script.status}`);
-      } catch (e) { logMsg(`Script: ${e.message}`, true); }
+        logMsg(`Guion de cueva: ${res.script.status}`);
+      } catch (e) { logMsg(`Guion: ${e.message}`, true); }
     });
   };
   scriptBtn("btn-script-start", "/api/script/start");
   scriptBtn("btn-script-pause", "/api/script/pause");
   scriptBtn("btn-script-reset", "/api/script/reset");
-
-  refreshProfiles();
-    } catch (e) { logMsg(`Save failed: ${e.message}`, true); }
-  });
 
   // Start connections and polling (after the one-time local
   // login exchange, so no token prompt appears from the app).

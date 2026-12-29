@@ -193,7 +193,7 @@ class AgentCoordinator:
             blockers.insert(0, blocker(
                 "not_running",
                 f"Bot {self.status.value}: no está curando.",
-                "Pulsa START en el panel."))
+                "Pulsa Iniciar en el panel."))
         summary["heal"] = {
             "ready": bool(heal.get("ready")) and not blockers,
             "blockers": blockers,

@@ -40,6 +40,8 @@ class TestGateTable(unittest.TestCase):
             ({"hp_bar_seen": False}, "hp_bar_covered"),
             ({"vitals_reliable": False}, "vitals_unreliable"),
             ({"hp_plausible": False}, "implausible_hp_drop"),
+            ({"heal_readings_stable": False},
+             "heal_readings_stabilizing"),
             ({"cooldown_ready": False}, "cooldown"),
         ]
         for overrides, code in cases:

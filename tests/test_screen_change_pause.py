@@ -116,12 +116,22 @@ class TestScreenChangePause(unittest.TestCase):
         self.assertTrue(self.agent._screen_paused)
         self.agent._fast_heal(SimpleNamespace(hp_percent=50.0))
         self.control.heal.assert_not_called()
-        # Game back and perception reliable: resume and heal.
+        # Game back and perception reliable: resume, but the
+        # first transition frame must not heal (Jose, 2026-12-29:
+        # returning healed at full HP). Fresh readings stabilize
+        # first; only then does the still-low HP heal.
         with self.assertLogs("minibia.agent", level="INFO") as logs:
             self.step(3, make_state(1004.0))
+            self.control.heal.assert_not_called()
+            self.assertFalse(self.agent.heal_status()["ready"])
+            self.step(4, make_state(1004.3))
+            self.control.heal.assert_not_called()
+            self.step(5, make_state(1004.7))
         self.assertFalse(self.agent._screen_paused)
         self.control.heal.assert_called_once_with("F3")
         self.assertTrue(any("bot resumed" in line
+                            for line in logs.output))
+        self.assertTrue(any("Heal readings diag: state=stable" in line
                             for line in logs.output))
         self.assertTrue(self.agent.heal_status()["ready"])
 
