@@ -131,6 +131,19 @@ body.dark-theme {
   transform: scale(0.97);
 }
 
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn:disabled:hover {
+  filter: none;
+}
+
+.btn:disabled:active {
+  transform: none;
+}
+
 .btn-success { background: #059669; color: #fff; }
 .btn-success:hover { background: #10b981; }
 

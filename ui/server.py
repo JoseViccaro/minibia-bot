@@ -492,15 +492,15 @@ async def control_shutdown() -> Dict[str, Any]:
 async def control_start() -> Dict[str, Any]:
     coord = get_coordinator()
     if coord.status == CoordinatorStatus.RUNNING:
-        return {"status": coord.status.value, "message": "Bot is already running."}
+        return {"status": coord.status.value, "message": "Ya está en marcha."}
     
     success = coord.start()
     if not success:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "INVALID_STATE_TRANSITION", "message": "Failed to start bot from current state."},
+            detail={"code": "INVALID_STATE_TRANSITION", "message": f"No se puede arrancar desde el estado {coord.status.value}."},
         )
-    return {"status": coord.status.value, "message": "Bot started successfully."}
+    return {"status": coord.status.value, "message": "Bot en marcha."}
 
 
 @app.post("/api/control/pause")
@@ -510,10 +510,10 @@ async def control_pause() -> Dict[str, Any]:
     if coord.status != CoordinatorStatus.RUNNING:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "INVALID_STATE_TRANSITION", "message": f"Cannot pause bot in state {coord.status.value}."},
+            detail={"code": "INVALID_STATE_TRANSITION", "message": f"PAUSE solo funciona con el bot en marcha; ahora está en {coord.status.value}: pulsa START primero."},
         )
     coord.pause()
-    return {"status": coord.status.value, "message": "Bot paused."}
+    return {"status": coord.status.value, "message": "Bot en pausa. Pulsa RESUME para seguir."}
 
 
 @app.post("/api/control/resume")
@@ -523,10 +523,10 @@ async def control_resume() -> Dict[str, Any]:
     if coord.status != CoordinatorStatus.PAUSED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "INVALID_STATE_TRANSITION", "message": f"Cannot resume bot in state {coord.status.value}."},
+            detail={"code": "INVALID_STATE_TRANSITION", "message": f"RESUME solo reanuda tras PAUSE; ahora está en {coord.status.value}: pulsa START para arrancar."},
         )
     coord.resume()
-    return {"status": coord.status.value, "message": "Bot resumed."}
+    return {"status": coord.status.value, "message": "Bot reanudado."}
 
 
 @app.post("/api/control/emergency-stop")

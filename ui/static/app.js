@@ -129,11 +129,48 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // START/PAUSE/RESUME follow the coordinator status. RESUME
+  // only resumes after PAUSE (the server answers 409 otherwise);
+  // leaving it always enabled made it look broken in IDLE/RUNNING
+  // (Jose, 2026-12-29). Disabled buttons say why, in Spanish.
+  function updateControlButtons(status) {
+    const states = {
+      IDLE: [
+        [false, "Arranca el bot"],
+        [true, "PAUSE solo funciona con el bot en marcha: pulsa START primero"],
+        [true, "RESUME solo reanuda tras PAUSE: pulsa START para arrancar"],
+      ],
+      STOPPED: [
+        [false, "Arranca el bot"],
+        [true, "PAUSE solo funciona con el bot en marcha: pulsa START primero"],
+        [true, "RESUME solo reanuda tras PAUSE: pulsa START para arrancar"],
+      ],
+      RUNNING: [
+        [true, "Ya está en marcha"],
+        [false, "Pausa el bot: deja de curar hasta pulsar RESUME"],
+        [true, "Ya está en marcha; RESUME es para después de PAUSE"],
+      ],
+      PAUSED: [
+        [true, "Está en pausa: pulsa RESUME para seguir"],
+        [true, "Ya está en pausa"],
+        [false, "Sigue donde estaba, tras la pausa"],
+      ],
+    };
+    const cfg = states[status];
+    if (!cfg) return;
+    [btnStart, btnPause, btnResume].forEach((btn, i) => {
+      if (!btn) return;
+      btn.disabled = cfg[i][0];
+      btn.title = cfg[i][1];
+    });
+  }
+
   // Update Status Badges
   function updateStatusBadges(status, mode, fsm, fps, degradedReason) {
     if (status) {
       badgeStatus.textContent = status;
       badgeStatus.className = `badge-value status-${status.toLowerCase()}`;
+      updateControlButtons(status);
     }
     if (mode) {
       // mode is the effective mode; flag degradation so a requested
