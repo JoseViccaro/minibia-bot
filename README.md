@@ -1,4 +1,4 @@
-# MiniBia Autonomous Agent
+# VitaShield (minibia-bot)
 
 [![CI](https://github.com/JoseViccaro/minibia-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/JoseViccaro/minibia-bot/actions/workflows/ci.yml)
 
@@ -104,11 +104,12 @@ ephemeral token is printed in the server console at startup — paste it
 into the dashboard when prompted. See
 [Dashboard security](#dashboard-security).
 
-### Minibia Assist app (macOS, no Terminal)
+### VitaShield app (macOS, no Terminal)
 
 Double-click `packaging/macos/Instalar Minibia Assist.command`
 (right-click > Open if macOS blocks it). It backs up `.env` and
-profiles, updates this repo, and creates **Minibia Assist.app**
+profiles, updates this repo, and creates **Minibia Assist.app** (VitaShield; the .app keeps its
+original name so macOS permissions already granted are kept)
 and **Parar Minibia Assist.app** in `~/Applications`. Opening the
 app starts the dashboard in the background under a watchdog
 (restarts on crash, bounded), opens the browser already logged

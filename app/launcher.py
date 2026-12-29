@@ -1,4 +1,4 @@
-"""Minibia Assist launcher/watchdog for the Mac app bundle.
+"""VitaShield launcher/watchdog for the Mac app bundle.
 
 The .app in ~/Applications execs this module with the repo venv.
 It keeps the dashboard alive without a Terminal:
@@ -32,7 +32,8 @@ import webbrowser
 from pathlib import Path
 from typing import Callable, List, Optional
 
-APP_NAME = "Minibia Assist"
+APP_NAME = "Minibia Assist"  # .app/support-dir name: kept for macOS permissions
+DISPLAY_NAME = "VitaShield"
 MAX_RESTARTS = 5
 RESTART_WINDOW_SECONDS = 600.0
 
@@ -146,7 +147,7 @@ _LOG_FILE: Optional[Path] = None
 
 def _log(message: str) -> None:
     line = (f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
-            f"[{APP_NAME}] {message}")
+            f"[{DISPLAY_NAME}] {message}")
     print(line, flush=True)
     if _LOG_FILE is not None:
         try:
@@ -166,7 +167,7 @@ def _alert(message: str) -> None:
             subprocess.run(
                 ["osascript", "-e",
                  f'display dialog "{safe}" buttons {{"OK"}} '
-                 f'default button "OK" with title "{APP_NAME}"'],
+                 f'default button "OK" with title "{DISPLAY_NAME}"'],
                 timeout=120, check=False,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
@@ -180,7 +181,7 @@ def _notify(message: str) -> None:
             subprocess.run(
                 ["osascript", "-e",
                  f'display notification "{message}" '
-                 f'with title "{APP_NAME}"'],
+                 f'with title "{DISPLAY_NAME}"'],
                 timeout=5, check=False,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
@@ -361,7 +362,7 @@ def run(repo: Path, support: Optional[Path] = None,
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=APP_NAME)
+    parser = argparse.ArgumentParser(description=DISPLAY_NAME)
     # Default: the runtime outside ~/Documents (TCC blocks
     # Finder-launched apps from reading Documents).
     parser.add_argument("--repo",
@@ -374,8 +375,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     _LOG_FILE = support_dir() / "launcher.log"
     if args.stop:
         was_running = stop_running(support_dir())
-        _notify("Minibia Assist parado." if was_running
-                else "Minibia Assist no estaba en marcha.")
+        _notify("VitaShield parado." if was_running
+                else "VitaShield no estaba en marcha.")
         return 0
     try:
         return run(Path(args.repo).expanduser(),
@@ -383,7 +384,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except BaseException:
         _log("ERROR inesperado en el lanzador:\n"
              + traceback.format_exc())
-        _alert("Minibia Assist falló al arrancar. Registro: "
+        _alert("VitaShield falló al arrancar. Registro: "
                f"{support_dir() / 'launcher.log'}")
         return 1
 

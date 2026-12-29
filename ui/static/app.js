@@ -1,4 +1,4 @@
-// MiniBia Bot HUD Client Application
+// VitaShield client application
 document.addEventListener("DOMContentLoaded", () => {
   // DOM Elements - Status & Badges
   const badgeStatus = document.getElementById("badge-status");
@@ -462,14 +462,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const btnShutdown = document.getElementById("btn-shutdown");
   if (btnShutdown) btnShutdown.addEventListener("click", async () => {
-    if (!window.confirm("¿Apagar Minibia Assist del todo? Dejará de curar.")) return;
+    if (!window.confirm("¿Apagar VitaShield del todo? Dejará de curar.")) return;
     try {
       const res = await apiCall("/api/control/shutdown", "POST");
       logMsg(res.message, true);
       if (healthBanner) {
         applyHealthBanner(
           "health-banner health-fail",
-          "Minibia Assist apagado. Ábrelo desde Aplicaciones para volver."
+          "VitaShield apagado. Ábrelo desde Aplicaciones (Minibia Assist) para volver."
         );
       }
     } catch (e) {}
