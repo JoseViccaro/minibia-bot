@@ -413,7 +413,7 @@ class MiniBiaAgent:
             blockers.append(blocker(
                 "no_perception_yet",
                 "Aún sin lectura del juego.",
-                "Pulsa START y trae el juego al frente."))
+                "Pulsa Iniciar y trae el juego al frente."))
         else:
             quality = self._last_quality
             if quality.looks_like_game_not_foreground and not getattr(

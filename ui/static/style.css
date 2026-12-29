@@ -188,7 +188,7 @@ body.dark-theme {
 /* Main Grid */
 .hud-main {
   display: grid;
-  grid-template-columns: 500px 1fr;
+  grid-template-columns: 1fr 500px;
   gap: 16px;
   padding: 16px;
   flex: 1;
@@ -508,4 +508,33 @@ body.dark-theme {
 .health-banner.health-fail {
   border-color: var(--accent-red);
   color: var(--accent-red);
+}
+
+/* Rediseño nivel 2: asistencia manual primero */
+.profile-hero {
+  font-size: 18px; font-weight: 700; line-height: 1.35;
+  background: var(--bg-card); border: 1px solid var(--bg-panel-border);
+  border-radius: 6px; padding: 12px 14px; min-height: 52px;
+}
+.progress-bar-big { height: 26px; border-radius: 6px; }
+.gauge-labels { font-size: 15px; }
+.gauge-value { font-weight: 800; }
+/* Un solo botón principal: el único activo según el estado */
+.control-actions .btn:not(:disabled) {
+  flex: 2; font-size: 19px; padding: 14px 20px;
+}
+.control-actions .btn:disabled { flex: 1; }
+.mode-selection { flex-wrap: wrap; }
+.advanced-panel summary {
+  cursor: pointer; font-weight: 700; letter-spacing: 1.5px;
+  color: var(--accent-cyan); text-transform: uppercase; font-size: 15px;
+}
+.advanced-note { color: var(--text-muted); font-size: 14px; }
+.advanced-badges { flex-wrap: wrap; }
+.advanced-panel .panel { box-shadow: none; }
+@media (max-width: 1024px) {
+  /* Controles antes que la vista en vivo en ventana estrecha:
+     la columna principal va primero en el documento. */
+  .hud-main { grid-template-columns: 1fr; }
+  .hud-header { flex-wrap: wrap; gap: 8px; }
 }

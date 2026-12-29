@@ -510,10 +510,10 @@ async def control_pause() -> Dict[str, Any]:
     if coord.status != CoordinatorStatus.RUNNING:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "INVALID_STATE_TRANSITION", "message": f"PAUSE solo funciona con el bot en marcha; ahora está en {coord.status.value}: pulsa START primero."},
+            detail={"code": "INVALID_STATE_TRANSITION", "message": f"Pausar solo funciona con VitaShield en marcha; pulsa Iniciar primero."},
         )
     coord.pause()
-    return {"status": coord.status.value, "message": "Bot en pausa. Pulsa RESUME para seguir."}
+    return {"status": coord.status.value, "message": "VitaShield en pausa. Pulsa Reanudar para seguir."}
 
 
 @app.post("/api/control/resume")
@@ -523,7 +523,7 @@ async def control_resume() -> Dict[str, Any]:
     if coord.status != CoordinatorStatus.PAUSED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "INVALID_STATE_TRANSITION", "message": f"RESUME solo reanuda tras PAUSE; ahora está en {coord.status.value}: pulsa START para arrancar."},
+            detail={"code": "INVALID_STATE_TRANSITION", "message": f"Reanudar solo sigue tras Pausar; pulsa Iniciar para arrancar."},
         )
     coord.resume()
     return {"status": coord.status.value, "message": "Bot reanudado."}

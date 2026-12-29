@@ -1,114 +1,57 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VitaShield — Minibia heal assistant</title>
+  <title>VitaShield — Asistente de curación de Minibia</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;800&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
 </head>
 <body class="dark-theme">
-  <!-- Top Navigation / Status Header -->
   <header class="hud-header">
     <div class="brand">
       <span class="brand-logo">⚡</span>
       <span class="brand-name">VITA<span class="brand-sub">SHIELD</span></span>
     </div>
-    
     <div class="header-badges">
       <div class="badge-item">
-        <span class="badge-label">STATUS:</span>
-        <span id="badge-status" class="badge-value status-idle">IDLE</span>
+        <span class="badge-label">Estado:</span>
+        <span id="badge-status" class="badge-value status-idle">En espera</span>
       </div>
       <div class="badge-item">
-        <span class="badge-label">FSM:</span>
-        <span id="badge-fsm" class="badge-value state-badge">IDLE</span>
-      </div>
-      <div class="badge-item">
-        <span class="badge-label">MODE:</span>
-        <span id="badge-mode" class="badge-value mode-badge">OBSERVE_ONLY</span>
-      </div>
-      <div class="badge-item">
-        <span class="badge-label">FPS:</span>
-        <span id="badge-fps" class="badge-value">0.0</span>
-      </div>
-      <div class="badge-item">
-        <span class="badge-label">PROFILE:</span>
-        <span id="badge-profile" class="badge-value">.env</span>
+        <span class="badge-label">Personaje:</span>
+        <span id="badge-profile" class="badge-value">sin personaje</span>
       </div>
     </div>
-
     <div class="emergency-container">
-      <button id="btn-emergency-stop" class="btn btn-danger btn-pulse" title="Immediate Actuation Kill">
-        ⚠️ EMERGENCY STOP
+      <button id="btn-emergency-stop" class="btn btn-danger" title="Detiene toda acción al instante">
+        ⚠️ Parada de emergencia
       </button>
     </div>
   </header>
 
-  <!-- Heal readiness banner: why MANUAL_ASSIST can/cannot heal -->
+  <!-- Aviso de curación: altura fija, nunca mueve el panel -->
   <div id="health-banner" class="health-banner health-unknown" role="status">
     Comprobando si la curación está lista…
   </div>
 
-  <!-- Main Grid Layout -->
   <main class="hud-main">
-    <!-- Left Column: Live Canvas Stream -->
-    <section class="panel stream-panel">
-      <div class="panel-header">
-        <h2>LIVE VIEWPORT STREAM</h2>
-        <div class="stream-controls">
-          <span id="stream-status" class="indicator-dot connected"></span>
-          <span id="stream-status-text">CONNECTED</span>
-        </div>
-      </div>
-      <div class="canvas-container">
-        <canvas id="stream-canvas" width="480" height="360"></canvas>
-        <div id="canvas-overlay-watermark" class="overlay-watermark">VITASHIELD</div>
-      </div>
-      <div class="panel-footer stream-footer">
-        <div class="legend-items">
-          <span class="legend-item"><span class="legend-color color-viewport"></span> Viewport</span>
-          <span class="legend-item"><span class="legend-color color-vitals"></span> Vitals</span>
-          <span class="legend-item"><span class="legend-color color-battle"></span> Battle</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Right Column: Telemetry & Controls -->
+    <!-- Columna principal: controles antes que la vista en vivo,
+         también en ventana estrecha -->
     <div class="right-stack">
-      <!-- Agent Execution Control Bar -->
-      <section class="panel control-panel">
-        <div class="panel-header">
-          <h2>AGENT CONTROLS</h2>
-        </div>
-        <div class="control-actions">
-          <button id="btn-start" class="btn btn-success" title="Arranca el bot">▶ START</button>
-          <button id="btn-pause" class="btn btn-warning" disabled title="PAUSE solo funciona con el bot en marcha: pulsa START primero">⏸ PAUSE</button>
-          <button id="btn-resume" class="btn btn-info" disabled title="RESUME solo reanuda tras PAUSE: pulsa START para arrancar">⏯ RESUME</button>
-          <button id="btn-shutdown" class="btn btn-danger">⏻ Apagar VitaShield</button>
-        </div>
-        <div class="mode-selection">
-          <label for="mode-select">Active Bot Mode:</label>
-          <select id="mode-select" class="hud-select">
-            <option value="OBSERVE_ONLY">OBSERVE_ONLY</option>
-            <option value="MANUAL_ASSIST">MANUAL_ASSIST</option>
-            <option value="TARGETING_ONLY">TARGETING_ONLY</option>
-            <option value="CAVEBOT">CAVEBOT</option>
-            <option value="AUTONOMOUS">AUTONOMOUS</option>
-          </select>
-          <button id="btn-set-mode" class="btn btn-secondary">Apply Mode</button>
-        </div>
-      </section>
-
-      <!-- Character Profiles -->
       <section class="panel profile-panel">
-        <div class="panel-header">
-          <h2>CHARACTER PROFILE</h2>
-        </div>
+        <div class="panel-header"><h2>Tu personaje</h2></div>
         <div class="route-content">
+          <div id="profile-summary" class="profile-hero">
+            Sin personaje activo. Crea el tuyo para empezar.
+          </div>
           <div class="route-selector-row">
+            <select id="profile-select" class="hud-select">
+              <option value="">-- Elige personaje --</option>
+            </select>
+            <button id="btn-select-profile" class="btn btn-secondary">Aplicar</button>
             <button id="btn-wizard" class="btn btn-success">Configurar mi personaje</button>
           </div>
           <div id="profile-wizard" hidden>
@@ -146,33 +89,76 @@
             tecla de curación funciona pulsándola tú en el juego.</p>
             <button id="btn-wizard-save" class="btn btn-success">Crear mi personaje</button>
           </div>
+
           <div class="route-selector-row">
-            <select id="profile-select" class="hud-select">
-              <option value="">-- Select Character --</option>
-            </select>
-            <button id="btn-select-profile" class="btn btn-secondary">Apply</button>
+            <button id="btn-confirm-profile" class="btn btn-success" disabled>✓ Confirmar personaje</button>
+            <button id="btn-clear-profile" class="btn btn-secondary">Sin personaje</button>
+            <button id="btn-edit-profile" class="btn btn-secondary">Editar</button>
           </div>
-          <div id="profile-summary" class="route-active-details">
-            No profile active (.env config).
+        </div>
+      </section>
+
+      <section class="panel vitals-panel">
+        <div class="panel-header"><h2>Vida y maná</h2></div>
+        <div class="vitals-content">
+          <div class="gauge-group">
+            <div class="gauge-labels">
+              <span class="gauge-name">Vida</span>
+              <span id="hp-text" class="gauge-value">100%</span>
+            </div>
+            <div class="progress-bar-bg progress-bar-big">
+              <div id="hp-bar" class="progress-bar-fill fill-hp" style="width: 100%;"></div>
+            </div>
           </div>
-          <div class="route-selector-row">
-            <button id="btn-confirm-profile" class="btn btn-success" disabled>✓ Confirm character</button>
-            <button id="btn-clear-profile" class="btn btn-secondary">Use .env</button>
-            <button id="btn-edit-profile" class="btn btn-secondary">Edit</button>
+          <div class="gauge-group">
+            <div class="gauge-labels">
+              <span class="gauge-name">Maná</span>
+              <span id="mana-text" class="gauge-value">100%</span>
+            </div>
+            <div class="progress-bar-bg progress-bar-big">
+              <div id="mana-bar" class="progress-bar-fill fill-mana" style="width: 100%;"></div>
+            </div>
           </div>
-          <div id="script-summary" class="route-active-details">
-            Cave script: none.
-          </div>
-          <div class="route-selector-row">
-            <button id="btn-script-start" class="btn btn-success">▶ Script</button>
-            <button id="btn-script-pause" class="btn btn-secondary">⏸ Script</button>
-            <button id="btn-script-reset" class="btn btn-secondary">↺ Script</button>
-          </div>
-          <div id="profile-editor" hidden>
-            <label>Name <input id="pf-name" class="hud-input"></label>
-            <label>Vocation <input id="pf-vocation" class="hud-input"></label>
-            <label>Level <input id="pf-level" class="hud-input" type="number" min="1"></label>
-            <label>Layout
+        </div>
+      </section>
+
+      <section class="panel control-panel">
+        <div class="panel-header"><h2>Control</h2></div>
+        <div class="control-actions">
+          <button id="btn-start" class="btn btn-success" title="Arranca VitaShield">▶ Iniciar</button>
+          <button id="btn-pause" class="btn btn-warning" disabled title="Pausar solo funciona con VitaShield en marcha: pulsa Iniciar primero">⏸ Pausar</button>
+          <button id="btn-resume" class="btn btn-info" disabled title="Reanudar solo sigue tras Pausar: pulsa Iniciar para arrancar">⏯ Reanudar</button>
+        </div>
+        <div class="mode-selection">
+          <label for="mode-select">Modo:</label>
+          <select id="mode-select" class="hud-select">
+            <option value="OBSERVE_ONLY">Solo observar</option>
+            <option value="MANUAL_ASSIST">Asistencia manual</option>
+            <option value="TARGETING_ONLY">Solo objetivos</option>
+            <option value="CAVEBOT">Cavebot (avanzado)</option>
+            <option value="AUTONOMOUS">Autónomo (avanzado)</option>
+          </select>
+          <button id="btn-set-mode" class="btn btn-secondary">Aplicar modo</button>
+          <button id="btn-shutdown" class="btn btn-danger">⏻ Apagar VitaShield</button>
+        </div>
+      </section>
+
+      <details class="panel advanced-panel">
+        <summary>Modo avanzado</summary>
+        <p class="advanced-note">Cavebot, rutas, combate y editor completo. La asistencia manual no necesita nada de esto.</p>
+        <div class="header-badges advanced-badges">
+          <div class="badge-item"><span class="badge-label">Modo activo:</span>
+            <span id="badge-mode" class="badge-value mode-badge">Solo observar</span></div>
+          <div class="badge-item"><span class="badge-label">Estado interno:</span>
+            <span id="badge-fsm" class="badge-value state-badge">En espera</span></div>
+          <div class="badge-item"><span class="badge-label">Imágenes/s:</span>
+            <span id="badge-fps" class="badge-value">0.0</span></div>
+        </div>
+        <div id="profile-editor" hidden>
+            <label>Nombre <input id="pf-name" class="hud-input"></label>
+            <label>Vocación <input id="pf-vocation" class="hud-input"></label>
+            <label>Nivel <input id="pf-level" class="hud-input" type="number" min="1"></label>
+            <label>Disposición de ventana
               <select id="pf-layout" class="hud-select">
                 <option value="web_desktop_fullscreen">web_desktop_fullscreen</option>
                 <option value="web_desktop_safari">web_desktop_safari</option>
@@ -181,131 +167,95 @@
                 <option value="default">default</option>
               </select>
             </label>
-            <label>Initial mode
+            <label>Modo inicial
               <select id="pf-initial-mode" class="hud-select">
                 <option>OBSERVE_ONLY</option><option>MANUAL_ASSIST</option>
                 <option>TARGETING_ONLY</option><option>CAVEBOT</option>
                 <option>AUTONOMOUS</option>
               </select>
             </label>
-            <label>Allowed modes (comma) <input id="pf-allowed-modes" class="hud-input"></label>
-            <label>Attack key <input id="pf-attack" class="hud-input"></label>
-            <label>Heal key <input id="pf-heal" class="hud-input"></label>
-            <label>Heal at HP % <input id="pf-heal-threshold" class="hud-input" type="number" min="0" max="100"></label>
-            <label>Emergency HP % <input id="pf-emergency" class="hud-input" type="number" min="0" max="100"></label>
-            <label>Mana burn key <input id="pf-burn" class="hud-input" placeholder="F6"></label>
-            <label><input id="pf-burn-enabled" type="checkbox"> Mana burn enabled</label>
-            <label>Burn at mana % <input id="pf-burn-threshold" class="hud-input" type="number" min="0" max="100"></label>
-            <label>Route name <input id="pf-route" class="hud-input" placeholder="(none)"></label>
-            <label>Known creatures (comma) <input id="pf-creatures" class="hud-input"></label>
-            <label>Heal rules JSON <textarea id="pf-heal-rules" class="hud-input" rows="4"></textarea></label>
-            <label>Targeting rules JSON <textarea id="pf-targeting-rules" class="hud-input" rows="4"></textarea></label>
-            <label>Cave script JSON <textarea id="pf-cave-script" class="hud-input" rows="4"></textarea></label>
-            <button id="btn-save-profile" class="btn btn-success">Save profile</button>
+            <label>Modos permitidos (separados por comas) <input id="pf-allowed-modes" class="hud-input"></label>
+            <label>Tecla de ataque <input id="pf-attack" class="hud-input"></label>
+            <label>Tecla de curación <input id="pf-heal" class="hud-input"></label>
+            <label>Curar al bajar la vida de (%) <input id="pf-heal-threshold" class="hud-input" type="number" min="0" max="100"></label>
+            <label>Vida de emergencia (%) <input id="pf-emergency" class="hud-input" type="number" min="0" max="100"></label>
+            <label>Tecla de quema de maná <input id="pf-burn" class="hud-input" placeholder="F6"></label>
+            <label><input id="pf-burn-enabled" type="checkbox"> Quema de maná activada</label>
+            <label>Quemar al llegar el maná a (%) <input id="pf-burn-threshold" class="hud-input" type="number" min="0" max="100"></label>
+            <label>Nombre de ruta <input id="pf-route" class="hud-input" placeholder="(ninguna)"></label>
+            <label>Criaturas conocidas (separadas por comas) <input id="pf-creatures" class="hud-input"></label>
+            <label>Reglas de curación (JSON) <textarea id="pf-heal-rules" class="hud-input" rows="4"></textarea></label>
+            <label>Reglas de objetivos (JSON) <textarea id="pf-targeting-rules" class="hud-input" rows="4"></textarea></label>
+            <label>Guion de cueva (JSON) <textarea id="pf-cave-script" class="hud-input" rows="4"></textarea></label>
+            <button id="btn-save-profile" class="btn btn-success">Guardar personaje</button>
           </div>
+
+        <div id="script-summary" class="route-active-details">Guion de cueva: ninguno.</div>
+        <div class="route-selector-row">
+          <button id="btn-script-start" class="btn btn-success">▶ Guion</button>
+          <button id="btn-script-pause" class="btn btn-secondary">⏸ Guion</button>
+          <button id="btn-script-reset" class="btn btn-secondary">↺ Guion</button>
         </div>
-      </section>
-
-      <!-- Player Vitals & Coordinates -->
-      <section class="panel vitals-panel">
-        <div class="panel-header">
-          <h2>PLAYER VITALS & TELEMETRY</h2>
+        <div class="coords-grid">
+          <div class="coord-card"><span class="coord-axis">X</span><span id="coord-x" class="coord-val">0</span></div>
+          <div class="coord-card"><span class="coord-axis">Y</span><span id="coord-y" class="coord-val">0</span></div>
+          <div class="coord-card"><span class="coord-axis">Z (planta)</span><span id="coord-z" class="coord-val">7</span></div>
         </div>
-        <div class="vitals-content">
-          <!-- HP Bar -->
-          <div class="gauge-group">
-            <div class="gauge-labels">
-              <span class="gauge-name">HEALTH POINTS</span>
-              <span id="hp-text" class="gauge-value">100%</span>
-            </div>
-            <div class="progress-bar-bg">
-              <div id="hp-bar" class="progress-bar-fill fill-hp" style="width: 100%;"></div>
-            </div>
-          </div>
-
-          <!-- Mana Bar -->
-          <div class="gauge-group">
-            <div class="gauge-labels">
-              <span class="gauge-name">MANA POINTS</span>
-              <span id="mana-text" class="gauge-value">100%</span>
-            </div>
-            <div class="progress-bar-bg">
-              <div id="mana-bar" class="progress-bar-fill fill-mana" style="width: 100%;"></div>
-            </div>
-          </div>
-
-          <!-- Position & Navigation Coordinates -->
-          <div class="coords-grid">
-            <div class="coord-card">
-              <span class="coord-axis">X</span>
-              <span id="coord-x" class="coord-val">0</span>
-            </div>
-            <div class="coord-card">
-              <span class="coord-axis">Y</span>
-              <span id="coord-y" class="coord-val">0</span>
-            </div>
-            <div class="coord-card">
-              <span class="coord-axis">Z (Floor)</span>
-              <span id="coord-z" class="coord-val">7</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Combat & Route Management Panel -->
-      <div class="bottom-split">
-        <!-- Combat Status Card -->
         <section class="panel combat-panel">
-          <div class="panel-header">
-            <h2>COMBAT TARGET</h2>
-          </div>
-          <div class="combat-content">
-            <div class="target-card">
-              <div class="target-row">
-                <span class="target-label">TARGET:</span>
-                <span id="target-name" class="target-val">None</span>
-              </div>
-              <div class="target-row">
-                <span class="target-label">ENGAGEMENT:</span>
-                <span id="engagement-status" class="target-val status-idle">IDLE</span>
-              </div>
-              <div class="target-row">
-                <span class="target-label">TARGET HP:</span>
-                <span id="target-hp" class="target-val">0%</span>
-              </div>
-            </div>
+          <div class="panel-header"><h2>Objetivo de combate</h2></div>
+          <div class="target-card">
+            <div class="target-row"><span class="target-label">Objetivo:</span><span id="target-name" class="target-val">Ninguno</span></div>
+            <div class="target-row"><span class="target-label">Estado:</span><span id="engagement-status" class="target-val status-idle">En espera</span></div>
+            <div class="target-row"><span class="target-label">Vida del objetivo:</span><span id="target-hp" class="target-val">0%</span></div>
           </div>
         </section>
-
-        <!-- Route Manager Panel -->
         <section class="panel route-panel">
-          <div class="panel-header">
-            <h2>ROUTE MANAGER</h2>
-          </div>
+          <div class="panel-header"><h2>Rutas</h2></div>
           <div class="route-content">
             <div class="route-selector-row">
               <select id="route-select" class="hud-select">
-                <option value="">-- Select Saved Route --</option>
+                <option value="">-- Elige ruta guardada --</option>
               </select>
-              <button id="btn-load-route" class="btn btn-secondary">Load</button>
+              <button id="btn-load-route" class="btn btn-secondary">Cargar</button>
             </div>
             <div class="route-active-details">
-              <span class="route-info-label">Active:</span>
-              <span id="active-route-name" class="route-info-val">None</span>
-              <span id="active-route-progress" class="route-progress-val">WP: 0 / 0</span>
+              <span class="route-info-label">Activa:</span>
+              <span id="active-route-name" class="route-info-val">Ninguna</span>
+              <span id="active-route-progress" class="route-progress-val">Punto: 0 / 0</span>
             </div>
             <div class="route-record-row">
-              <input type="text" id="record-route-name" class="hud-input" placeholder="New Route Name...">
-              <button id="btn-record-toggle" class="btn btn-record">⏺ Record</button>
+              <input type="text" id="record-route-name" class="hud-input" placeholder="Nombre de la ruta nueva…">
+              <button id="btn-record-toggle" class="btn btn-record">⏺ Grabar</button>
             </div>
           </div>
         </section>
-      </div>
+      </details>
     </div>
+
+    <section class="panel stream-panel">
+      <div class="panel-header">
+        <h2>Vista en vivo</h2>
+        <div class="stream-controls">
+          <span id="stream-status" class="indicator-dot connected"></span>
+          <span id="stream-status-text">Conectado</span>
+        </div>
+      </div>
+      <div class="canvas-container">
+        <canvas id="stream-canvas" width="480" height="360"></canvas>
+        <div id="canvas-overlay-watermark" class="overlay-watermark">VITASHIELD</div>
+      </div>
+      <div class="panel-footer stream-footer">
+        <div class="legend-items">
+          <span class="legend-item"><span class="legend-color color-viewport"></span> Pantalla del juego</span>
+          <span class="legend-item"><span class="legend-color color-vitals"></span> Vida y maná</span>
+          <span class="legend-item"><span class="legend-color color-battle"></span> Batalla</span>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="hud-footer">
-    <span class="footer-msg" id="hud-message-log">System Ready.</span>
+    <span class="footer-msg" id="hud-message-log">VitaShield listo.</span>
     <span class="footer-clock" id="hud-clock">00:00:00</span>
   </footer>
 
