@@ -308,6 +308,7 @@ class LivePerceptionSource(PerceptionSource):
                 visible_entities=battle_list,
                 battle_list=battle_list,
                 chat_messages=list(chat_res.messages),
+                chat_input_active=chat_res.input_active,
                 mode=self.mode,
                 perception_quality=quality,
             ),

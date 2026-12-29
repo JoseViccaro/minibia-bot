@@ -196,6 +196,9 @@ class MiniBiaAgent:
         self.alert_pause_requested = False
         self.alert_stop_requested = False
         self._alert_paused = False
+        # Chat input unlocked: keys type instead of walking, so no
+        # actuation (not even healing) until it locks again.
+        self._chat_input_active = False
         # Click-and-wait navigation state (live 2026-12-28):
         # one click toward the waypoint, then wait for the
         # client to pathfind.  Re-click only on waypoint change
@@ -1025,11 +1028,16 @@ class MiniBiaAgent:
         allows healing, HP at/below threshold, 1s cooldown shared
         with the policy via record_action.
         """
-        if getattr(self, '_alert_paused', False) or getattr(self, 'actuation_paused', False) or not getattr(self, '_game_foreground', False) or not self.permissions.can_heal:
+        if getattr(self, '_alert_paused', False) or getattr(self, 'actuation_paused', False) or getattr(self, '_chat_input_active', False) or not getattr(self, '_game_foreground', False) or not self.permissions.can_heal:
             return
         hp = float(getattr(vitals, "hp_percent", 100.0))
         mana = float(getattr(vitals, "mana_percent", 100.0))
         now = time.time()
+        # Occluded-bar guard (loot container over vitals, live
+        # 2026-12-28): a plunge from full HP to ~0 is not a heal
+        # trigger. Same plausibility check as the tick policy.
+        if not self.vitals_policy.hp_reading_plausible(hp, now):
+            return
         # Profile heal rules: same priority/cooldown selection as
         # the tick policy. No rules = legacy threshold + 1s gate.
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)
@@ -1125,6 +1133,14 @@ class MiniBiaAgent:
         # with the dashboard in front its vitals ROI reads dashboard
         # pixels and the repeat-heal policy spammed F3 (live).
         self._game_foreground = not quality.looks_like_game_not_foreground
+        if game_state.chat_input_active is not None:
+            if game_state.chat_input_active and not self._chat_input_active:
+                logger.info(
+                    "Chat input active: actuation paused until the "
+                    "chat is locked again (keys type, not walk)")
+            elif not game_state.chat_input_active and self._chat_input_active:
+                logger.info("Chat input locked: actuation resumed")
+            self._chat_input_active = game_state.chat_input_active
         self._log_perception_quality(tick, game_state)
         self._note_damage_evidence(
             game_state, game_state.timestamp or time.time())
@@ -1165,6 +1181,16 @@ class MiniBiaAgent:
             return perception_tick
         if self._alert_paused:
             # Paused by an earlier alert; keep perceiving/alerting only.
+            self.route_controller.note_interruption(
+                game_state.timestamp or time.time())
+            self._log_tick(tick, game_state)
+            return perception_tick
+        if self._chat_input_active:
+            # User is typing in chat: WASD writes instead of
+            # walking and any bot keypress lands in the chat box.
+            # Press nothing (healing included), never close the
+            # chat for the user; resume when it locks again.
+            self.control.stop_actions()
             self.route_controller.note_interruption(
                 game_state.timestamp or time.time())
             self._log_tick(tick, game_state)
