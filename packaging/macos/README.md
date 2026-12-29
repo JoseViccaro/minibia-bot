@@ -1,4 +1,4 @@
-# Minibia Assist como app de Mac
+# VitaShield como app de Mac
 
 Sin Terminal: doble clic en **Instalar Minibia Assist.command**
 (si macOS lo bloquea, clic derecho > Abrir). El instalador:
@@ -16,7 +16,9 @@ Sin Terminal: doble clic en **Instalar Minibia Assist.command**
    perfiles y rutas se copian la primera vez y luego manda la
    copia del runtime; el repo de Documentos no se borra.
 3. Crea en `~/Applications`:
-   - **Minibia Assist.app** — abre el panel ya dentro (sin copiar
+   - **Minibia Assist.app** — es VitaShield; la app conserva su
+     nombre original para no perder los permisos de macOS ya
+     concedidos. Abre el panel ya dentro (sin copiar
      token), en segundo plano, con watchdog que lo reinicia si
      cae. Abrirla otra vez solo reabre el panel.
    - **Parar Minibia Assist.app** — lo apaga del todo.
@@ -24,7 +26,7 @@ Sin Terminal: doble clic en **Instalar Minibia Assist.command**
    Por defecto **no**.
 
 También se puede apagar desde el panel con el botón
-«⏻ Apagar Minibia Assist».
+«⏻ Apagar VitaShield».
 
 ## Desinstalar
 
