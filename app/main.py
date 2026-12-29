@@ -1219,7 +1219,7 @@ class MiniBiaAgent:
         try:
             rois = perception.segmenter.segment(frame)
             from perception.health_detector import HealthDetector
-            vitals = HealthDetector().detect(rois.get("vitals"))
+            vitals = HealthDetector().detect_in_frame(frame, rois.get("vitals"))
         except Exception:
             logger.debug("background vitals failed", exc_info=True)
             self._background_heal_reason = "vitals_unreadable"
@@ -1301,7 +1301,7 @@ class MiniBiaAgent:
                     if frame is None:
                         continue
                     rois = self.perception.segmenter.segment(frame)
-                    vitals = detector.detect(rois.get("vitals"))
+                    vitals = detector.detect_in_frame(frame, rois.get("vitals"))
                     if vitals.confidence >= 0.85:
                         self._fast_heal(vitals)
                 except Exception:

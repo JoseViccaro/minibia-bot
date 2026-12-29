@@ -49,7 +49,7 @@ class StubPerception:
         self.segmenter = SimpleNamespace(
             segment=lambda frame: {"vitals": object(), "chat": object()})
         self.chat_detector = SimpleNamespace(
-            detect=lambda crop: SimpleNamespace(input_active=chat_active))
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(input_active=chat_active))
         self._hp, self._conf = hp, confidence
 
     def capture_frame(self):
@@ -101,7 +101,7 @@ class TestBackgroundHeal(unittest.TestCase):
         self._orig = hd.HealthDetector
         hp, conf = self.perception._hp, self.perception._conf
         hd.HealthDetector = lambda: SimpleNamespace(
-            detect=lambda crop: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
                 hp_percent=hp, mana_percent=80.0, confidence=conf,
                 hp_bar_seen=True))
         self.addCleanup(setattr, hd, "HealthDetector", self._orig)
@@ -137,7 +137,7 @@ class TestBackgroundHeal(unittest.TestCase):
     def test_unreliable_vitals_no_key(self):
         import perception.health_detector as hd
         hd.HealthDetector = lambda: SimpleNamespace(
-            detect=lambda crop: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
                 hp_percent=0.0, mana_percent=80.0, confidence=0.60,
                 hp_bar_seen=False))
         self.agent._background_window_capture = (
@@ -157,7 +157,7 @@ class TestBackgroundHeal(unittest.TestCase):
     def test_full_hp_armed_but_no_key(self):
         import perception.health_detector as hd
         hd.HealthDetector = lambda: SimpleNamespace(
-            detect=lambda crop: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
                 hp_percent=100.0, mana_percent=80.0, confidence=0.95,
                 hp_bar_seen=True))
         self.agent._background_window_capture = (
