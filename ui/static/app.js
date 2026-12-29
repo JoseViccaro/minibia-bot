@@ -152,14 +152,53 @@ document.addEventListener("DOMContentLoaded", () => {
   // Heal readiness banner: green only when healing would really
   // fire; otherwise every blocker with its fix, in Spanish.
   const healthBanner = document.getElementById("health-banner");
+  // Hysteresis: while configuring a character the game window
+  // gains/loses focus and ready/blocked can alternate every
+  // re-check. A new state must stay stable this long before it
+  // replaces the banner, so it does not flicker; a persistent
+  // blocker still shows, just seconds later. Hard failures
+  // (permissions) apply at once.
+  const HEALTH_STABLE_MS = 4000;
+  let healthDisplayedKey = null;
+  let healthPendingKey = null;
+  let healthPendingTimer = null;
+  function applyHealthBanner(className, text) {
+    if (healthPendingTimer) clearTimeout(healthPendingTimer);
+    healthPendingTimer = null;
+    healthPendingKey = null;
+    healthDisplayedKey = className + "\n" + text;
+    healthBanner.className = className;
+    healthBanner.textContent = text;
+  }
+  function showHealthBanner(className, text) {
+    const key = className + "\n" + text;
+    if (key === healthDisplayedKey) {
+      // Back to what is already shown: cancel any pending flip.
+      if (healthPendingTimer) clearTimeout(healthPendingTimer);
+      healthPendingTimer = null;
+      healthPendingKey = null;
+      return;
+    }
+    if (healthDisplayedKey === null || className.includes("health-fail")) {
+      applyHealthBanner(className, text);
+      return;
+    }
+    if (key === healthPendingKey) return; // already counting stability
+    healthPendingKey = key;
+    if (healthPendingTimer) clearTimeout(healthPendingTimer);
+    healthPendingTimer = setTimeout(() => {
+      if (healthPendingKey === key) applyHealthBanner(className, text);
+    }, HEALTH_STABLE_MS);
+  }
   function renderHealth(health) {
     if (!healthBanner || !health) return;
     const heal = health.heal || {};
     const failed = (health.checks || []).filter((c) => c.status === "fail");
     if (heal.ready && failed.length === 0) {
-      healthBanner.className = "health-banner health-ready";
-      healthBanner.textContent =
-        "✓ Curación lista: si tu vida baja del umbral, curo solo.";
+      showHealthBanner(
+        "health-banner health-ready",
+        "✓ Curación lista: si tu vida baja del umbral, curo solo."
+      );
       return;
     }
     // One short line per blocker, deduplicated: permission
@@ -180,11 +219,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (topic && blockerText.includes(topic)) return;
       add("• " + c.message + (c.action ? ` ${c.action}` : ""));
     });
-    healthBanner.className =
-      "health-banner " + (failed.length ? "health-fail" : "health-blocked");
-    healthBanner.textContent =
+    showHealthBanner(
+      "health-banner " + (failed.length ? "health-fail" : "health-blocked"),
       "⚠ Ahora mismo NO curaría:\n" +
-      (lines.join("\n") || "sin datos todavía.");
+        (lines.join("\n") || "sin datos todavía.")
+    );
   }
 
   // Update Telemetry UI
@@ -391,9 +430,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await apiCall("/api/control/shutdown", "POST");
       logMsg(res.message, true);
       if (healthBanner) {
-        healthBanner.className = "health-banner health-fail";
-        healthBanner.textContent =
-          "Minibia Assist apagado. Ábrelo desde Aplicaciones para volver.";
+        applyHealthBanner(
+          "health-banner health-fail",
+          "Minibia Assist apagado. Ábrelo desde Aplicaciones para volver."
+        );
       }
     } catch (e) {}
   });
