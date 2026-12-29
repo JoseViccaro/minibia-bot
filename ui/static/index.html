@@ -54,46 +54,95 @@
             <button id="btn-select-profile" class="btn btn-secondary">Aplicar</button>
             <button id="btn-wizard" class="btn btn-success">Configurar mi personaje</button>
           </div>
-          <div id="profile-wizard" hidden>
-            <p>Primera vez: crea tu personaje. Solo se activará la
-            curación automática; el bot no atacará ni se moverá solo.</p>
-            <label>Nombre de tu personaje
-              <input id="wz-name" class="hud-input" placeholder="Ej.: Mi personaje"></label>
-            <label>Vocación (opcional)
-              <input id="wz-vocation" class="hud-input" placeholder="Ej.: Druid"></label>
-            <label>Nivel (opcional)
-              <input id="wz-level" class="hud-input" type="number" min="1"></label>
-            <label>Tecla de curación en el juego
-              <select id="wz-heal-key" class="hud-select">
-                <option>F1</option><option>F2</option>
-                <option selected>F3</option><option>F4</option>
-                <option>F5</option><option>F6</option><option>F7</option>
-                <option>F8</option><option>F9</option><option>F10</option>
-                <option>F11</option><option>F12</option>
-              </select></label>
-            <label>Curarse cuando la vida baje de (%)
-              <input id="wz-threshold" class="hud-input" type="number"
-                     min="10" max="95" value="75"></label>
-            <label>¿Cómo juegas?
-              <select id="wz-window" class="hud-select">
-                <option value="app_minibia_chrome">App Minibia / Chrome</option>
-                <option value="pantalla_completa">Pantalla completa</option>
-                <option value="safari_maximizado">Safari maximizado</option>
-              </select></label>
-            <p>Antes de empezar, en tu Mac: concede a Minibia Assist
-            Grabación de pantalla y permiso para controlar tu
-            navegador/app del juego (Ajustes &gt; Privacidad y
-            seguridad), y activa «Usar las teclas F1, F2, etc. como
-            teclas de función estándar» en Ajustes &gt; Teclado &gt;
-            Atajos de teclado &gt; Teclas de función. Comprueba que tu
-            tecla de curación funciona pulsándola tú en el juego.</p>
-            <button id="btn-wizard-save" class="btn btn-success">Crear mi personaje</button>
+          <div id="profile-wizard" class="wizard" hidden>
+            <div class="wizard-head">
+              <strong>Configurar mi personaje</strong>
+              <span id="wizard-progress">Paso 1 de 3 · Tu personaje</span>
+            </div>
+            <div class="wizard-bar" aria-hidden="true"><div id="wizard-bar-fill"></div></div>
+            <section class="wizard-step" data-wizard-step="1">
+              <p>Solo se activará la curación automática; VitaShield no atacará ni se moverá solo.</p>
+              <div class="form-grid">
+                <label>Nombre de tu personaje
+                  <input id="wz-name" class="hud-input" placeholder="Ej.: Mi personaje" autocomplete="off"></label>
+                <label>Vocación (opcional)
+                  <input id="wz-vocation" class="hud-input" list="vocations" placeholder="Ej.: Druid"></label>
+                <label>Nivel (opcional)
+                  <input id="wz-level" class="hud-input" type="number" min="1" inputmode="numeric"></label>
+              </div>
+            </section>
+            <section class="wizard-step" data-wizard-step="2" hidden>
+              <p>Elige la tecla que ya tienes puesta en el juego para curarte.</p>
+              <div class="form-grid">
+                <label>Tecla de curación
+                  <select id="wz-heal-key" class="hud-select">
+                    <option>F1</option><option>F2</option><option selected>F3</option><option>F4</option>
+                    <option>F5</option><option>F6</option><option>F7</option><option>F8</option>
+                    <option>F9</option><option>F10</option><option>F11</option><option>F12</option>
+                  </select></label>
+                <label>Curarse al bajar la vida de (%)
+                  <input id="wz-threshold" class="hud-input" type="number" min="10" max="95" value="75"></label>
+                <label>¿Cómo juegas?
+                  <select id="wz-window" class="hud-select">
+                    <option value="app_minibia_chrome">App Minibia / Chrome</option>
+                    <option value="pantalla_completa">Pantalla completa</option>
+                    <option value="safari_maximizado">Safari maximizado</option>
+                  </select></label>
+              </div>
+            </section>
+            <section class="wizard-step" data-wizard-step="3" hidden>
+              <div id="wizard-summary" class="wizard-summary"></div>
+              <p>Antes de empezar, concede a <strong>Minibia Assist</strong> Grabación de pantalla y permiso para controlar tu navegador o app del juego en Ajustes &gt; Privacidad y seguridad. Activa también las teclas F1, F2, etc. como teclas de función estándar y comprueba tu tecla de curación pulsándola tú en el juego.</p>
+              <p>Al crearlo quedará en pausa, pendiente de que lo confirmes. Nada se activa solo.</p>
+            </section>
+            <p id="wizard-error" class="form-error" role="alert"></p>
+            <div class="wizard-nav">
+              <button id="btn-wizard-back" class="btn btn-secondary" disabled>Atrás</button>
+              <button id="btn-wizard-next" class="btn btn-success">Siguiente</button>
+              <button id="btn-wizard-save" class="btn btn-success" hidden>Crear mi personaje</button>
+            </div>
           </div>
+          <datalist id="vocations">
+            <option value="Druid"></option><option value="Elder Druid"></option>
+            <option value="Sorcerer"></option><option value="Master Sorcerer"></option>
+            <option value="Knight"></option><option value="Elite Knight"></option>
+            <option value="Paladin"></option><option value="Royal Paladin"></option>
+            <option value="Monk"></option><option value="Exalted Monk"></option>
+          </datalist>
 
           <div class="route-selector-row">
             <button id="btn-confirm-profile" class="btn btn-success" disabled>✓ Confirmar personaje</button>
             <button id="btn-clear-profile" class="btn btn-secondary">Sin personaje</button>
             <button id="btn-edit-profile" class="btn btn-secondary">Editar</button>
+          </div>
+          <div id="profile-editor" class="profile-editor" hidden>
+            <h3>Editar personaje</h3>
+            <div class="form-grid">
+              <label>Nombre <input id="pf-name" class="hud-input" autocomplete="off"></label>
+              <label>Vocación <input id="pf-vocation" class="hud-input" list="vocations"></label>
+              <label>Nivel <input id="pf-level" class="hud-input" type="number" min="1"></label>
+              <label>Tecla de curación
+                <select id="pf-heal" class="hud-select">
+                  <option>F1</option><option>F2</option><option>F3</option><option>F4</option>
+                  <option>F5</option><option>F6</option><option>F7</option><option>F8</option>
+                  <option>F9</option><option>F10</option><option>F11</option><option>F12</option>
+                </select></label>
+              <label>Curar al bajar la vida de (%)
+                <input id="pf-heal-threshold" class="hud-input" type="number" min="10" max="95"></label>
+              <label>¿Cómo juegas?
+                <select id="pf-layout" class="hud-select">
+                  <option value="web_desktop_fullscreen">Pantalla completa</option>
+                  <option value="web_desktop_safari">Safari maximizado</option>
+                  <option value="web_desktop">App Minibia / Chrome</option>
+                  <option value="web_vertical">Ventana vertical</option>
+                  <option value="default">Automático</option>
+                </select></label>
+            </div>
+            <p class="advanced-note">Al guardar quedará pendiente de confirmación antes de volver a curar.</p>
+            <div class="wizard-nav">
+              <button id="btn-cancel-profile" class="btn btn-secondary">Cancelar</button>
+              <button id="btn-save-profile" class="btn btn-success">Guardar personaje</button>
+            </div>
           </div>
         </div>
       </section>
@@ -145,7 +194,7 @@
 
       <details class="panel advanced-panel">
         <summary>Modo avanzado</summary>
-        <p class="advanced-note">Cavebot, rutas, combate y editor completo. La asistencia manual no necesita nada de esto.</p>
+        <p class="advanced-note">Cavebot, rutas y combate. La asistencia manual no necesita nada de esto.</p>
         <div class="header-badges advanced-badges">
           <div class="badge-item"><span class="badge-label">Modo activo:</span>
             <span id="badge-mode" class="badge-value mode-badge">Solo observar</span></div>
@@ -154,42 +203,6 @@
           <div class="badge-item"><span class="badge-label">Imágenes/s:</span>
             <span id="badge-fps" class="badge-value">0.0</span></div>
         </div>
-        <div id="profile-editor" hidden>
-            <label>Nombre <input id="pf-name" class="hud-input"></label>
-            <label>Vocación <input id="pf-vocation" class="hud-input"></label>
-            <label>Nivel <input id="pf-level" class="hud-input" type="number" min="1"></label>
-            <label>Disposición de ventana
-              <select id="pf-layout" class="hud-select">
-                <option value="web_desktop_fullscreen">web_desktop_fullscreen</option>
-                <option value="web_desktop_safari">web_desktop_safari</option>
-                <option value="web_desktop">web_desktop</option>
-                <option value="web_vertical">web_vertical</option>
-                <option value="default">default</option>
-              </select>
-            </label>
-            <label>Modo inicial
-              <select id="pf-initial-mode" class="hud-select">
-                <option>OBSERVE_ONLY</option><option>MANUAL_ASSIST</option>
-                <option>TARGETING_ONLY</option><option>CAVEBOT</option>
-                <option>AUTONOMOUS</option>
-              </select>
-            </label>
-            <label>Modos permitidos (separados por comas) <input id="pf-allowed-modes" class="hud-input"></label>
-            <label>Tecla de ataque <input id="pf-attack" class="hud-input"></label>
-            <label>Tecla de curación <input id="pf-heal" class="hud-input"></label>
-            <label>Curar al bajar la vida de (%) <input id="pf-heal-threshold" class="hud-input" type="number" min="0" max="100"></label>
-            <label>Vida de emergencia (%) <input id="pf-emergency" class="hud-input" type="number" min="0" max="100"></label>
-            <label>Tecla de quema de maná <input id="pf-burn" class="hud-input" placeholder="F6"></label>
-            <label><input id="pf-burn-enabled" type="checkbox"> Quema de maná activada</label>
-            <label>Quemar al llegar el maná a (%) <input id="pf-burn-threshold" class="hud-input" type="number" min="0" max="100"></label>
-            <label>Nombre de ruta <input id="pf-route" class="hud-input" placeholder="(ninguna)"></label>
-            <label>Criaturas conocidas (separadas por comas) <input id="pf-creatures" class="hud-input"></label>
-            <label>Reglas de curación (JSON) <textarea id="pf-heal-rules" class="hud-input" rows="4"></textarea></label>
-            <label>Reglas de objetivos (JSON) <textarea id="pf-targeting-rules" class="hud-input" rows="4"></textarea></label>
-            <label>Guion de cueva (JSON) <textarea id="pf-cave-script" class="hud-input" rows="4"></textarea></label>
-            <button id="btn-save-profile" class="btn btn-success">Guardar personaje</button>
-          </div>
-
         <div id="script-summary" class="route-active-details">Guion de cueva: ninguno.</div>
         <div class="route-selector-row">
           <button id="btn-script-start" class="btn btn-success">▶ Guion</button>

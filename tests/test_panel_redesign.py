@@ -31,13 +31,13 @@ def test_cavebot_behind_advanced_fold():
     html = _html()
     advanced = html.index("<details")
     assert "Modo avanzado" in html[advanced:advanced + 200]
-    for advanced_id in ("profile-editor", "btn-script-start",
+    for advanced_id in ("btn-script-start",
                         "coord-x", "target-name", "route-select",
                         "badge-fsm", "badge-fps", "badge-mode"):
         assert html.index(f'id="{advanced_id}"') > advanced, advanced_id
     # Lo principal queda fuera del pliegue.
-    for main_id in ("btn-wizard", "hp-bar", "mana-bar", "btn-start",
-                    "health-banner", "profile-summary"):
+    for main_id in ("btn-wizard", "profile-editor", "hp-bar", "mana-bar",
+                    "btn-start", "health-banner", "profile-summary"):
         assert html.index(f'id="{main_id}"') < advanced, main_id
 
 
@@ -68,3 +68,35 @@ def test_js_visible_strings_spanish():
     for english in ('"unknown"', '"CONNECTED"', "No profile active",
                     "Select a character", "Failed to load"):
         assert english not in js, english
+
+
+def test_wizard_is_guided_in_three_steps():
+    html = _html()
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    for step in ("1", "2", "3"):
+        assert f'data-wizard-step="{step}"' in html
+    for text in ("Paso 1 de 3", "Tu personaje", "Curación",
+                 "Revisar y permisos", "Atrás", "Siguiente",
+                 "Crear mi personaje", "quedará en pausa"):
+        assert text in html or text in js, text
+    assert "validWizardStep" in js
+    assert "Escribe el nombre de tu personaje" in js
+    assert ".wizard { min-height: 360px" in css
+
+
+def test_profile_editor_without_json():
+    html = _html()
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    for text in ("Editar personaje", "Tecla de curación",
+                 "Curar al bajar la vida de (%)", "¿Cómo juegas?",
+                 "Pantalla completa", "Safari maximizado",
+                 "Guardar personaje", "Cancelar"):
+        assert text in html, text
+    for gone in ("(JSON)", "pf-heal-rules", "pf-targeting-rules",
+                 "pf-cave-script", "pf-allowed-modes",
+                 "web_desktop_fullscreen</option>"):
+        assert gone not in html, gone
+    assert "JSON.parse(pf(" not in js
+    # Guardar conserva el resto del perfil sin tocarlo.
+    assert "...profilesById[id]" in js

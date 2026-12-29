@@ -618,81 +618,121 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   const wizard = document.getElementById("profile-wizard");
+  const wz = (id) => document.getElementById(id);
+  let wizardStep = 1;
+  const WIZARD_TITLES = ["Tu personaje", "Curación", "Revisar y permisos"];
+  function wizardError(msg) { wz("wizard-error").textContent = msg || ""; }
+  function renderWizardStep() {
+    document.querySelectorAll("[data-wizard-step]").forEach((el) => {
+      el.hidden = Number(el.dataset.wizardStep) !== wizardStep;
+    });
+    wz("wizard-progress").textContent =
+      `Paso ${wizardStep} de 3 · ${WIZARD_TITLES[wizardStep - 1]}`;
+    wz("wizard-bar-fill").style.width = `${wizardStep * 100 / 3}%`;
+    wz("btn-wizard-back").disabled = wizardStep === 1;
+    wz("btn-wizard-next").hidden = wizardStep === 3;
+    wz("btn-wizard-save").hidden = wizardStep !== 3;
+    if (wizardStep === 3) {
+      const level = wz("wz-level").value ? ` · nivel ${wz("wz-level").value}` : "";
+      const vocation = wz("wz-vocation").value.trim()
+        ? ` · ${wz("wz-vocation").value.trim()}` : "";
+      wz("wizard-summary").textContent =
+        `${wz("wz-name").value.trim()}${level}${vocation} — cura con ` +
+        `${wz("wz-heal-key").value} al bajar la vida de ${wz("wz-threshold").value}%`;
+    }
+  }
+  function validWizardStep() {
+    wizardError("");
+    if (wizardStep === 1 && !wz("wz-name").value.trim()) {
+      wizardError("Escribe el nombre de tu personaje para seguir.");
+      wz("wz-name").focus(); return false;
+    }
+    if (wizardStep === 2) {
+      const t = Number(wz("wz-threshold").value);
+      if (!Number.isFinite(t) || t < 10 || t > 95) {
+        wizardError("El umbral debe estar entre 10 % y 95 %.");
+        wz("wz-threshold").focus(); return false;
+      }
+    }
+    return true;
+  }
   document.getElementById("btn-wizard").addEventListener("click", () => {
     wizard.hidden = !wizard.hidden;
+    if (!wizard.hidden) { wizardStep = 1; wizardError(""); renderWizardStep(); }
   });
-  document.getElementById("btn-wizard-save")
-    .addEventListener("click", async () => {
-      const wz = (id) => document.getElementById(id);
-      try {
-        const res = await apiCall("/api/profiles/wizard", "POST", {
-          name: wz("wz-name").value,
-          vocation: wz("wz-vocation").value,
-          level: wz("wz-level").value
-            ? Number(wz("wz-level").value) : null,
-          heal_hotkey: wz("wz-heal-key").value,
-          heal_hp_threshold_percent: Number(wz("wz-threshold").value),
-          window: wz("wz-window").value,
-        });
-        wizard.hidden = true;
-        await refreshProfiles();
-        renderProfileSummary(res);
-        modeSelect.value = "OBSERVE_ONLY";
-        badgeMode.textContent = MODE_ES.OBSERVE_ONLY;
-        logMsg(res.message);
-      } catch (e) { logMsg(e.message, true); }
-    });
+  wz("btn-wizard-back").addEventListener("click", () => {
+    if (wizardStep > 1) { wizardStep -= 1; wizardError(""); renderWizardStep(); }
+  });
+  wz("btn-wizard-next").addEventListener("click", () => {
+    if (!validWizardStep()) return;
+    if (wizardStep < 3) { wizardStep += 1; renderWizardStep(); }
+  });
+  wz("btn-wizard-save").addEventListener("click", async () => {
+    try {
+      const res = await apiCall("/api/profiles/wizard", "POST", {
+        name: wz("wz-name").value.trim(),
+        vocation: wz("wz-vocation").value.trim(),
+        level: wz("wz-level").value ? Number(wz("wz-level").value) : null,
+        heal_hotkey: wz("wz-heal-key").value,
+        heal_hp_threshold_percent: Number(wz("wz-threshold").value),
+        window: wz("wz-window").value,
+      });
+      wizard.hidden = true;
+      await refreshProfiles();
+      renderProfileSummary(res);
+      modeSelect.value = "OBSERVE_ONLY";
+      badgeMode.textContent = MODE_ES.OBSERVE_ONLY;
+      logMsg(res.message);
+    } catch (e) { wizardError(e.message); }
+  });
+  renderWizardStep();
 
   const pf = (id) => document.getElementById(id);
   btnEditProfile.addEventListener("click", () => {
     const p = profilesById[profileSelect.value || activeProfileId];
     if (!p) { logMsg("Elige un personaje para editar.", true); return; }
-    pf("pf-name").value = p.name; pf("pf-vocation").value = p.vocation || "";
-    pf("pf-level").value = p.level || ""; pf("pf-layout").value = p.layout;
-    pf("pf-initial-mode").value = p.initial_mode;
-    pf("pf-allowed-modes").value = (p.allowed_modes || []).join(",");
-    pf("pf-attack").value = p.attack_hotkey; pf("pf-heal").value = p.heal_hotkey;
+    pf("pf-name").value = p.name;
+    pf("pf-vocation").value = p.vocation || "";
+    pf("pf-level").value = p.level || "";
+    pf("pf-layout").value = p.layout;
+    pf("pf-heal").value = p.heal_hotkey;
     pf("pf-heal-threshold").value = p.heal_hp_threshold_percent;
-    pf("pf-emergency").value = p.emergency_hp_threshold_percent;
-    pf("pf-burn").value = p.mana_burn_hotkey || "";
-    pf("pf-burn-enabled").checked = !!p.mana_burn_enabled;
-    pf("pf-burn-threshold").value = p.mana_burn_threshold_percent;
-    pf("pf-route").value = p.route_name || "";
-    pf("pf-creatures").value = (p.known_creatures || []).join(",");
-    pf("pf-heal-rules").value = JSON.stringify(p.heal_rules || [], null, 1);
-    pf("pf-targeting-rules").value = JSON.stringify(p.targeting_rules || [], null, 1);
-    pf("pf-cave-script").value = JSON.stringify(p.cave_script || {}, null, 1);
     profileEditor.hidden = !profileEditor.hidden;
   });
-
+  pf("btn-cancel-profile").addEventListener("click", () => {
+    profileEditor.hidden = true;
+  });
   btnSaveProfile.addEventListener("click", async () => {
     const id = profileSelect.value || activeProfileId;
     if (!id) return;
+    if (!pf("pf-name").value.trim()) {
+      logMsg("El nombre del personaje no puede quedar vacío.", true); return;
+    }
+    const threshold = Number(pf("pf-heal-threshold").value);
+    if (!Number.isFinite(threshold) || threshold < 10 || threshold > 95) {
+      logMsg("El umbral debe estar entre 10 % y 95 %.", true); return;
+    }
     try {
+      // Solo cambian los campos sencillos; reglas, guion y modos
+      // existentes del perfil se conservan tal cual.
       const body = {
         ...profilesById[id],
-        name: pf("pf-name").value, vocation: pf("pf-vocation").value,
+        name: pf("pf-name").value.trim(),
+        vocation: pf("pf-vocation").value.trim(),
         level: pf("pf-level").value ? Number(pf("pf-level").value) : null,
         layout: pf("pf-layout").value,
-        initial_mode: pf("pf-initial-mode").value,
-        allowed_modes: pf("pf-allowed-modes").value.split(",").map((s) => s.trim()).filter(Boolean),
-        attack_hotkey: pf("pf-attack").value, heal_hotkey: pf("pf-heal").value,
-        heal_hp_threshold_percent: Number(pf("pf-heal-threshold").value),
-        emergency_hp_threshold_percent: Number(pf("pf-emergency").value),
-        mana_burn_hotkey: pf("pf-burn").value,
-        mana_burn_enabled: pf("pf-burn-enabled").checked,
-        mana_burn_threshold_percent: Number(pf("pf-burn-threshold").value),
-        route_name: pf("pf-route").value || null,
-        known_creatures: pf("pf-creatures").value.split(",").map((s) => s.trim()).filter(Boolean),
-        heal_rules: JSON.parse(pf("pf-heal-rules").value || "[]"),
-        targeting_rules: JSON.parse(pf("pf-targeting-rules").value || "[]"),
-        cave_script: JSON.parse(pf("pf-cave-script").value || "{}"),
+        heal_hotkey: pf("pf-heal").value,
+        heal_hp_threshold_percent: threshold,
       };
       const res = await apiCall(`/api/profiles/${id}`, "PUT", body);
       logMsg(`Personaje ${res.profile.name} guardado.` +
         (res.pending_confirmation ? " Vuelve a confirmarlo para reactivar la curación." : ""));
       profileEditor.hidden = true;
-      const scriptSummary = document.getElementById("script-summary");
+      await refreshProfiles();
+    } catch (e) { logMsg(`No se pudo guardar: ${e.message}`, true); }
+  });
+
+  const scriptSummary = document.getElementById("script-summary");
   function renderScriptSummary(sc) {
     if (!scriptSummary) return;
     const cur = sc.current_action
@@ -718,10 +758,6 @@ document.addEventListener("DOMContentLoaded", () => {
   scriptBtn("btn-script-start", "/api/script/start");
   scriptBtn("btn-script-pause", "/api/script/pause");
   scriptBtn("btn-script-reset", "/api/script/reset");
-
-  refreshProfiles();
-    } catch (e) { logMsg(`No se pudo guardar: ${e.message}`, true); }
-  });
 
   // Start connections and polling (after the one-time local
   // login exchange, so no token prompt appears from the app).
