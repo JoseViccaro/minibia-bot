@@ -386,10 +386,17 @@ static bool send_capture(int fd, unsigned int window_id,
     if (!capture || !get_w || !get_h || !get_row || !provider ||
         !copy_data || !data_ptr || !data_len) return false;
     HRect rect = {{x, y}, {w, h}};
-    /* IncludingWindow (1<<3) or OnScreenOnly (1<<0) for screen;
-       BoundsIgnoreFraming (1<<0) | NominalResolution (1<<4). */
+    /* IncludingWindow (1<<3) or OnScreenOnly (1<<0) for screen.
+       Image options must match mss exactly -- the Terminal path
+       that healed live: BoundsIgnoreFraming (1<<0) |
+       ShouldBeOpaque (1<<1) | NominalResolution (1<<4).
+       Without ShouldBeOpaque the helper frame carries alpha and
+       uncomposited/black pixels where mss returned the opaque
+       composited screen; Jose's app read every panel as
+       unreadable (vitals FAILED) while Terminal healed. */
     unsigned int option = window_id ? (1u << 3) : (1u << 0);
-    void *image = capture(rect, option, window_id, (1u << 0) | (1u << 4));
+    void *image = capture(rect, option, window_id,
+                          (1u << 0) | (1u << 1) | (1u << 4));
     if (!image) return false;
     bool ok = false;
     unsigned long width = get_w(image), height = get_h(image);

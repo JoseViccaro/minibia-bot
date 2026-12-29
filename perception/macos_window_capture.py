@@ -82,6 +82,7 @@ _kCGWindowListExcludeDesktopElements = 1 << 4
 _kCGWindowListOptionIncludingWindow = 1 << 3
 _kCGWindowImageBoundsIgnoreFraming = 1 << 0
 _kCGWindowImageNominalResolution = 1 << 4
+_kCGWindowImageShouldBeOpaque = 1 << 1  # mss parity, see launcher C
 _kCFStringEncodingUTF8 = 0x08000100
 _kCFNumberSInt64Type = 4
 _kCFNumberDoubleType = 13
@@ -258,6 +259,7 @@ def capture_window(window: GameWindow) -> Optional[Any]:
             rect, _kCGWindowListOptionIncludingWindow,
             window.window_id,
             _kCGWindowImageBoundsIgnoreFraming
+            | _kCGWindowImageShouldBeOpaque
             | _kCGWindowImageNominalResolution)
         if not image:
             return None

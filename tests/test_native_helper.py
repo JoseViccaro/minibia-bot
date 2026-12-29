@@ -107,3 +107,38 @@ def test_launcher_source_serves_helper():
     # Still no framework headers (Jose's clang has no SDK).
     assert "#include <ApplicationServices" not in src
     assert "#include <CoreGraphics" not in src
+
+
+def test_helper_capture_options_match_mss_terminal_path():
+    """App capture must equal the mss/Terminal capture that healed.
+
+    mss darwin grab: CGWindowListCreateImage(rect, OnScreenOnly=1,
+    0, BoundsIgnoreFraming|ShouldBeOpaque|NominalResolution).
+    The helper originally omitted ShouldBeOpaque; Jose's app then
+    read every panel unreadable while Terminal healed live.
+    """
+    from pathlib import Path
+    root = Path(__file__).parent.parent
+    src = (root / "packaging" / "macos"
+           / "minibia_assist_launcher.c").read_text()
+    assert "(1u << 0) | (1u << 1) | (1u << 4)" in src
+    win = (root / "perception"
+           / "macos_window_capture.py").read_text()
+    assert "_kCGWindowImageShouldBeOpaque" in win
+
+
+def test_capture_frame_diag_logs_source_and_size(caplog):
+    import logging
+    import numpy as np
+    from perception.screen_capture import CaptureBounds, ScreenCapture
+    cap = ScreenCapture(bounds=CaptureBounds(0, 0, 1470, 956))
+    frame = np.full((956, 1470, 3), 80, dtype=np.uint8)
+    with caplog.at_level(logging.INFO, logger="perception.screen_capture"):
+        cap._log_frame_diag("native-helper", frame)
+        cap._log_frame_diag("native-helper", frame)  # deduped
+    lines = [r.message for r in caplog.records
+             if "Capture frame diag" in r.message]
+    assert len(lines) == 1
+    assert "source=native-helper" in lines[0]
+    assert "frame=1470x956" in lines[0]
+    assert "nonblack=1.00" in lines[0]
