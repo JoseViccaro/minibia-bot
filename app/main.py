@@ -1399,7 +1399,14 @@ class MiniBiaAgent:
         try:
             rois = perception.segmenter.segment(frame)
             from perception.health_detector import HealthDetector
-            vitals = HealthDetector().detect_in_frame(frame, rois.get("vitals"))
+            # One detector for the agent's life: a fresh instance
+            # per attempt resets its diagnostic dedup and spams
+            # the log at background cadence.
+            detector = getattr(self, "_background_vitals_detector", None)
+            if detector is None:
+                detector = HealthDetector()
+                self._background_vitals_detector = detector
+            vitals = detector.detect_in_frame(frame, rois.get("vitals"))
         except Exception:
             logger.debug("background vitals failed", exc_info=True)
             self._set_background_state("vitals_unreadable", detail=detail)
