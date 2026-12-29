@@ -287,6 +287,9 @@ typedef void *(*MouseCreateFn)(void *, unsigned int, HPoint, unsigned int);
 typedef void (*EventPostFn)(unsigned int, void *);
 typedef void (*EventPostPidFn)(int, void *);
 typedef void (*EventFlagsFn)(void *, unsigned long long);
+typedef void (*EventSetTypeFn)(void *, unsigned int);
+typedef void (*EventUnicodeFn)(void *, unsigned long,
+                               const unsigned short *);
 typedef void *(*CaptureFn)(HRect, unsigned int, unsigned int, unsigned int);
 typedef unsigned long (*ImageDimFn)(void *);
 typedef void *(*ImageProviderFn)(void *);
@@ -341,21 +344,78 @@ static void reply_perms(int fd) {
                      screen_granted_now() ? 1 : 0);
     (void)!write(fd, buf, (size_t)n);
 }
-static bool post_key(int pid, int keycode, int down,
-                     unsigned long long flags) {
-    load_frameworks();
+/* NSF1..NSF12 Unicode for an F-key keycode, else 0.  A physical
+ * fn+F3 carries U+F706; Jose verified fn+F3 (and F3 with standard
+ * function keys) heals in the Minibia Chrome PWA while the bot's
+ * bare F3 -- SecondaryFn flag only, no fn sequence, no Unicode --
+ * never arrived (2026-12-29): Safari filled the Unicode in from
+ * the keycode, Chrome derives KeyboardEvent.key from the
+ * characters and saw an unidentified key. */
+static unsigned short function_key_unicode(int keycode) {
+    switch (keycode) {
+        case 122: return 0xF704; /* F1 */
+        case 120: return 0xF705; /* F2 */
+        case 99:  return 0xF706; /* F3 */
+        case 118: return 0xF707; /* F4 */
+        case 96:  return 0xF708; /* F5 */
+        case 97:  return 0xF709; /* F6 */
+        case 98:  return 0xF70A; /* F7 */
+        case 100: return 0xF70B; /* F8 */
+        case 101: return 0xF70C; /* F9 */
+        case 109: return 0xF70D; /* F10 */
+        case 103: return 0xF70E; /* F11 */
+        case 111: return 0xF70F; /* F12 */
+        default:  return 0;
+    }
+}
+#define FN_KEYCODE 63
+#define EVENT_TYPE_FLAGS_CHANGED 12 /* kCGEventFlagsChanged */
+#define FLAG_SECONDARY_FN (1ULL << 23)
+static bool post_one_key(int pid, int keycode, int down,
+                         unsigned long long flags,
+                         unsigned short unicode_cp, int event_type) {
     EventCreateFn create = (EventCreateFn)sym(g_cg, "CGEventCreateKeyboardEvent");
     EventFlagsFn set_flags = (EventFlagsFn)sym(g_cg, "CGEventSetFlags");
+    EventSetTypeFn set_type = (EventSetTypeFn)sym(g_cg, "CGEventSetType");
+    EventUnicodeFn set_unicode = (EventUnicodeFn)sym(
+        g_cg, "CGEventKeyboardSetUnicodeString");
     EventPostFn post = (EventPostFn)sym(g_cg, "CGEventPost");
     EventPostPidFn post_pid = (EventPostPidFn)sym(g_cg, "CGEventPostToPid");
     CFReleaseFn release = (CFReleaseFn)sym(g_cf, "CFRelease");
     if (!create || !post || (pid > 0 && !post_pid)) return false;
     void *event = create(NULL, (unsigned short)keycode, down != 0);
     if (!event) return false;
-    if (flags && set_flags) set_flags(event, flags);
+    if (event_type && set_type) set_type(event, (unsigned int)event_type);
+    if (set_flags) set_flags(event, flags);
+    if (unicode_cp && set_unicode)
+        set_unicode(event, 1, &unicode_cp);
     if (pid > 0) post_pid(pid, event); else post(0, event);
     if (release) release(event);
     return true;
+}
+static bool post_key(int pid, int keycode, int down,
+                     unsigned long long flags) {
+    load_frameworks();
+    unsigned short unicode_cp = function_key_unicode(keycode);
+    if (!unicode_cp)
+        return post_one_key(pid, keycode, down, flags, 0, 0);
+    /* Replicate physical fn+F-key: flagsChanged(fn) around the
+     * F-key, SecondaryFn kept so no Dictation/system key fires. */
+    flags |= FLAG_SECONDARY_FN;
+    if (down) {
+        char diag[160];
+        snprintf(diag, sizeof(diag),
+                 "DIAG tecla keycode=%d flags=0x%llx unicode=U+%04X "
+                 "fn_wrap=1 pid=%d", keycode, flags, unicode_cp, pid);
+        log_line(diag);
+        if (!post_one_key(pid, FN_KEYCODE, 1, FLAG_SECONDARY_FN,
+                          0, EVENT_TYPE_FLAGS_CHANGED))
+            return false;
+        return post_one_key(pid, keycode, 1, flags, unicode_cp, 0);
+    }
+    bool ok = post_one_key(pid, keycode, 0, flags, unicode_cp, 0);
+    return post_one_key(pid, FN_KEYCODE, 0, 0, 0,
+                        EVENT_TYPE_FLAGS_CHANGED) && ok;
 }
 static bool post_click(double x, double y, int down) {
     load_frameworks();

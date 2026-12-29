@@ -142,3 +142,17 @@ def test_capture_frame_diag_logs_source_and_size(caplog):
     assert "source=native-helper" in lines[0]
     assert "frame=1470x956" in lines[0]
     assert "nonblack=1.00" in lines[0]
+
+
+def test_launcher_fkey_replicates_physical_fn_press():
+    """Helper C must wrap F-keys like the Quartz poster: fn
+    flagsChanged (keycode 63, type 12) + NSF Unicode, or the
+    Minibia Chrome PWA ignores the heal key (Jose 2026-12-29)."""
+    from pathlib import Path
+    src = (Path(__file__).parent.parent / "packaging" / "macos"
+           / "minibia_assist_launcher.c").read_text()
+    for token in ("CGEventKeyboardSetUnicodeString", "CGEventSetType",
+                  "function_key_unicode", "0xF706", "FN_KEYCODE 63",
+                  "EVENT_TYPE_FLAGS_CHANGED 12", "FLAG_SECONDARY_FN",
+                  "DIAG tecla"):
+        assert token in src
