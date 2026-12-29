@@ -61,6 +61,8 @@ class FakeHelperServer:
                     conn.sendall(
                         b"OK 1\n42|777|Safari|Minibia|0.0|0.0|"
                         b"1470.0|956.0|1|0\n")
+                elif cmd == "ACTIVATE":
+                    conn.sendall(b"OK prev=555 already=0\n")
                 elif cmd in ("KEY", "KEYPID", "CLICK"):
                     conn.sendall(b"OK\n")
                 else:
@@ -76,6 +78,9 @@ def test_permissions_keys_capture_windows(tmp_path):
             "accessibility": True, "screen_recording": True}
         assert helper.post_key(99, True, 1 << 23)
         assert helper.post_key_to_pid(777, 99, False, 0)
+        assert helper.activate_pid(777) == {
+            "prev_pid": 555, "already_front": False}
+        assert "ACTIVATE 777" in server.requests
         assert helper.click(10, 20, True)
         frame = helper.capture_screen(0, 0, 1470, 956)
         assert frame.shape == (1, 2, 3)
@@ -92,6 +97,7 @@ def test_missing_helper_fails_closed(tmp_path):
     assert not helper.available()
     assert helper.permissions() is None
     assert not helper.post_key(99, True)
+    assert helper.activate_pid(777) is None
     assert helper.capture_screen(0, 0, 10, 10) is None
     assert helper.list_windows() == []
 
@@ -102,6 +108,8 @@ def test_launcher_source_serves_helper():
            / "minibia_assist_launcher.c").read_text()
     for token in ("helper.sock", "MINIBIA_HELPER_SOCKET",
                   "CAPTURE_WINDOW", "KEYPID", "LIST_WINDOWS",
+                  "ACTIVATE", "SetFrontProcessWithOptions",
+                  "GetFrontProcess", "DIAG activacion",
                   "CGEventPostToPid", "CGWindowListCreateImage"):
         assert token in src
     # Still no framework headers (Jose's clang has no SDK).
