@@ -44,6 +44,7 @@ def test_initial_html_disables_pause_and_resume():
     assert 'id="btn-pause" class="btn btn-warning" disabled' in html
     assert 'id="btn-resume" class="btn btn-info" disabled' in html
     assert 'id="btn-start" class="btn btn-success" title=' in html
+    assert "RESUME solo reanuda tras PAUSE" in html
 
 
 def test_disabled_buttons_look_disabled():
