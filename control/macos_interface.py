@@ -26,7 +26,7 @@ from __future__ import annotations
 import ctypes
 import inspect
 import time
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from app.logger import get_logger
 from control.game_interface import (
@@ -178,6 +178,55 @@ def make_quartz_keyboard_poster(quartz, pid: Optional[int] = None):
     return poster
 
 
+def make_quartz_activator(app_services):
+    """Activate-by-pid via Carbon Process Manager (ctypes).
+
+    Terminal path twin of the helper's ACTIVATE: GetFrontProcess /
+    GetProcessPID / GetProcessForPID / SetFrontProcessWithOptions
+    with kSetFrontProcessFrontWindowOnly (1), so only the game's
+    front window comes forward. Returns {'prev_pid': int,
+    'already_front': bool} or None on any failure.
+    """
+    class _PSN(ctypes.Structure):
+        _fields_ = [("high", ctypes.c_uint32),
+                    ("low", ctypes.c_uint32)]
+
+    try:
+        get_front = app_services.GetFrontProcess
+        get_pid = app_services.GetProcessPID
+        for_pid = app_services.GetProcessForPID
+        set_front = app_services.SetFrontProcessWithOptions
+    except AttributeError:
+        return None
+    for fn in (get_front, get_pid, for_pid, set_front):
+        fn.restype = ctypes.c_int32
+    get_front.argtypes = [ctypes.POINTER(_PSN)]
+    get_pid.argtypes = [ctypes.POINTER(_PSN),
+                        ctypes.POINTER(ctypes.c_int32)]
+    for_pid.argtypes = [ctypes.c_int32, ctypes.POINTER(_PSN)]
+    set_front.argtypes = [ctypes.POINTER(_PSN), ctypes.c_uint32]
+
+    def activator(pid: int) -> Optional[Dict[str, Any]]:
+        front = _PSN()
+        if get_front(ctypes.byref(front)) != 0:
+            return None
+        front_pid = ctypes.c_int32(0)
+        if get_pid(ctypes.byref(front), ctypes.byref(front_pid)) != 0:
+            return None
+        if int(front_pid.value) == int(pid):
+            return {"prev_pid": int(pid), "already_front": True}
+        target = _PSN()
+        if for_pid(int(pid), ctypes.byref(target)) != 0:
+            return None
+        # kSetFrontProcessFrontWindowOnly = 1
+        if set_front(ctypes.byref(target), 1) != 0:
+            return None
+        return {"prev_pid": int(front_pid.value),
+                "already_front": False}
+
+    return activator
+
+
 class MacOSGameInterface(GameInterface):
     supports_held_movement = True
     supports_click_navigation = True
@@ -194,6 +243,8 @@ class MacOSGameInterface(GameInterface):
         pid_poster: Optional[Callable[..., bool]] = None,
         mouse_poster: Optional[Callable[..., bool]] = None,
         trusted: Optional[Callable[[], bool]] = None,
+        activator: Optional[Callable[[int], Any]] = None,
+        activation_settle_s: float = 0.12,
     ) -> None:
         self.cooldown_ms = cooldown_ms
         self.attack_hotkey = (attack_hotkey or "SPACE").strip().upper()
@@ -206,6 +257,8 @@ class MacOSGameInterface(GameInterface):
         self._key_diag_seen: set = set()
         self._mouse_poster = mouse_poster
         self._pid_poster = pid_poster
+        self._activator = activator
+        self._activation_settle_s = max(0.0, activation_settle_s)
         # Native helper: privileged ops must run in the app
         # process, TCC judges the Python child otherwise.
         if poster is None and trusted is None:
@@ -217,6 +270,8 @@ class MacOSGameInterface(GameInterface):
                     self._pid_poster = helper.post_key_to_pid
                 if mouse_poster is None:
                     self._mouse_poster = helper.click
+                if activator is None:
+                    self._activator = helper.activate_pid
                 trusted = lambda: bool(
                     (helper.permissions(refresh=True) or {})
                     .get("accessibility"))
@@ -251,6 +306,8 @@ class MacOSGameInterface(GameInterface):
                         _pid_posters[int(pid)] = poster_for_pid
                     return poster_for_pid(keycode, key_down, flags)
                 self._pid_poster = pid_poster
+            if self._activator is None:
+                self._activator = make_quartz_activator(app_services)
             if trusted is None:
                 trusted = lambda: bool(app_services.AXIsProcessTrusted())
             if poster is None:
@@ -374,7 +431,17 @@ class MacOSGameInterface(GameInterface):
     def press_key_to_pid(self, pid: int, key_or_code,
                          hold_duration: float = 0.05,
                          channel: str = "heal") -> bool:
-        """Press a key delivered only to ``pid`` (no focus steal)."""
+        """Press a key delivered only to ``pid``.
+
+        Safari discards keys posted to its pid while another app
+        is active (Jose nearly died live 2026-12-29: heal posts
+        ok=True, HP stuck, no heal). So when the game app is not
+        front, activate it briefly (front window only), post the
+        full key, then restore focus to the previous app in a
+        finally -- even if posting fails. Already front: no steal,
+        no restore. Activation failure: fail closed, post nothing
+        blind into whichever app Jose is using.
+        """
         if not pid or self._pid_poster is None:
             return False
         if isinstance(key_or_code, int):
@@ -385,13 +452,47 @@ class MacOSGameInterface(GameInterface):
             return False
         if not self._check_cooldown(channel):
             return False
-        flags = event_flags_for_keycode(keycode)
-        self._log_key_diag(keycode, True, flags, pid=int(pid))
-        if not self._pid_poster(pid, keycode, True, flags):
+        if self._activator is None:
+            logger.warning(
+                "Heal activation unavailable (pid=%s); not posting "
+                "blind into the front app", pid)
             return False
-        if hold_duration > 0:
-            time.sleep(hold_duration)
-        return bool(self._pid_poster(pid, keycode, False, flags))
+        try:
+            activation = self._activator(int(pid))
+        except Exception:
+            logger.warning("Heal activation raised (pid=%s)",
+                           pid, exc_info=True)
+            activation = None
+        if not activation:
+            logger.warning(
+                "Heal activation failed (pid=%s); fail closed, "
+                "no key posted", pid)
+            return False
+        prev_pid = int(activation.get("prev_pid") or 0)
+        already_front = bool(activation.get("already_front"))
+        logger.info(
+            "Heal activation diag: game_pid=%s prev_pid=%s "
+            "already_front=%s", pid, prev_pid, int(already_front))
+        try:
+            if not already_front and self._activation_settle_s > 0:
+                time.sleep(self._activation_settle_s)
+            flags = event_flags_for_keycode(keycode)
+            self._log_key_diag(keycode, True, flags, pid=int(pid))
+            if not self._pid_poster(pid, keycode, True, flags):
+                return False
+            if hold_duration > 0:
+                time.sleep(hold_duration)
+            return bool(self._pid_poster(pid, keycode, False, flags))
+        finally:
+            if not already_front and prev_pid > 0 \
+                    and prev_pid != int(pid):
+                try:
+                    restored = self._activator(prev_pid)
+                except Exception:
+                    restored = None
+                logger.info(
+                    "Heal focus restore diag: prev_pid=%s ok=%s",
+                    prev_pid, bool(restored))
 
     def heal_background(self, spell_or_item: str, pid: int) -> bool:
         hotkey = self._hotkey_action(spell_or_item) or "F1"

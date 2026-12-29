@@ -168,16 +168,57 @@ class TestBackgroundHeal(unittest.TestCase):
 
 
 class TestPidPoster(unittest.TestCase):
-    def test_heal_background_posts_f3_with_fn_flag_to_pid(self):
-        posts = []
-        iface = MacOSGameInterface(
+    """Safari drops pid keys while inactive (Jose, 2026-12-29):
+    activate briefly, post, restore focus; fail closed."""
+
+    def make_iface(self, posts, activations, activation_result,
+                   post_result=True):
+        def activator(pid):
+            activations.append(pid)
+            if callable(activation_result):
+                return activation_result(pid)
+            return activation_result
+        return MacOSGameInterface(
             poster=lambda *a: True, trusted=lambda: True,
             pid_poster=lambda pid, code, down, flags=0: posts.append(
-                (pid, code, down, flags)) or True,
-            mouse_poster=lambda *a: True)
+                (pid, code, down, flags)) or post_result,
+            mouse_poster=lambda *a: True,
+            activator=activator, activation_settle_s=0)
+
+    def test_heal_background_posts_f3_with_fn_flag_to_pid(self):
+        posts, activations = [], []
+        iface = self.make_iface(
+            posts, activations,
+            lambda pid: {"prev_pid": 555, "already_front": pid == 555})
         self.assertTrue(iface.heal_background("F3", 777))
         self.assertEqual(posts[0], (777, 99, True, EVENT_FLAG_SECONDARY_FN))
         self.assertEqual(posts[1], (777, 99, False, EVENT_FLAG_SECONDARY_FN))
+        # Activated game, then restored focus to previous app.
+        self.assertEqual(activations, [777, 555])
+
+    def test_already_front_no_steal_no_restore(self):
+        posts, activations = [], []
+        iface = self.make_iface(
+            posts, activations,
+            {"prev_pid": 777, "already_front": True})
+        self.assertTrue(iface.heal_background("F3", 777))
+        self.assertEqual(activations, [777])
+        self.assertEqual(len(posts), 2)
+
+    def test_activation_failure_no_key_posted(self):
+        posts, activations = [], []
+        iface = self.make_iface(posts, activations, None)
+        self.assertFalse(iface.heal_background("F3", 777))
+        self.assertEqual(posts, [])
+
+    def test_restore_even_when_key_post_fails(self):
+        posts, activations = [], []
+        iface = self.make_iface(
+            posts, activations,
+            lambda pid: {"prev_pid": 555, "already_front": pid == 555},
+            post_result=False)
+        self.assertFalse(iface.heal_background("F3", 777))
+        self.assertEqual(activations, [777, 555])
 
     def test_no_pid_no_post(self):
         iface = MacOSGameInterface(
@@ -212,6 +253,13 @@ class TestForegroundHealToPid(unittest.TestCase):
             9, 4242, "Minibia", "Minibia", 0, 0, 1470, 950, True)
         self.assertTrue(self.agent._dispatch_heal("F3"))
         self.control.heal_background.assert_called_once_with("F3", 4242)
+        self.control.heal.assert_not_called()
+
+    def test_dispatch_heal_pid_failure_no_global_post(self):
+        self.agent._game_window_finder = lambda: GameWindow(
+            9, 4242, "Safari", "Minibia", 0, 0, 1470, 950, True)
+        self.control.heal_background.return_value = False
+        self.assertFalse(self.agent._dispatch_heal("F3"))
         self.control.heal.assert_not_called()
 
     def test_dispatch_heal_global_fallback_without_window(self):

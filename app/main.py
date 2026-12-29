@@ -1227,10 +1227,15 @@ class MiniBiaAgent:
                     getattr(window, "title", "?"), ok)
                 if ok:
                     return True
+                # Fail closed: with a known game pid, a failed
+                # pid post (e.g. activation refused) must never
+                # fall back to a global post into whichever app
+                # Jose is using (background heal, 2026-12-29).
                 logger.warning(
                     "Heal pid post failed (pid=%s owner=%s); "
-                    "falling back to global post",
+                    "fail closed, no global post",
                     window.pid, getattr(window, "owner", "?"))
+                return False
             elif not self._heal_global_fallback_logged:
                 self._heal_global_fallback_logged = True
                 logger.warning(

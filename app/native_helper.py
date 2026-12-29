@@ -18,6 +18,7 @@ Protocol (one request per connection):
   PING | PERMISSIONS | REQUEST_PERMISSIONS
   KEY <keycode> <down 0/1> <flags>
   KEYPID <pid> <keycode> <down> <flags>
+  ACTIVATE <pid>  -> OK prev=<pid> already=<0/1>
   CLICK <x> <y> <down>
   CAPTURE_SCREEN <left> <top> <width> <height>
   CAPTURE_WINDOW <window_id> <x> <y> <width> <height>
@@ -132,6 +133,32 @@ class NativeHelper:
             f"KEYPID {int(pid)} {int(keycode)} "
             f"{1 if key_down else 0} {int(flags)}")
         return bool(reply and reply.startswith("OK"))
+
+    def activate_pid(self, pid: int) -> Optional[Dict[str, Any]]:
+        """Bring pid's app front (front window only).
+
+        Returns {'prev_pid': int, 'already_front': bool} or None
+        on failure (fail closed: caller must not post blind).
+        Safari drops keys posted to its pid while another app is
+        active (Jose nearly died live 2026-12-29), so background
+        healing activates the game briefly and restores focus.
+        """
+        if not pid or int(pid) <= 0:
+            return None
+        reply = self._request(f"ACTIVATE {int(pid)}")
+        if not reply or not reply.startswith("OK"):
+            return None
+        result: Dict[str, Any] = {"prev_pid": 0,
+                                  "already_front": False}
+        for part in reply.split()[1:]:
+            if part.startswith("prev="):
+                try:
+                    result["prev_pid"] = int(part[5:])
+                except ValueError:
+                    return None
+            elif part.startswith("already="):
+                result["already_front"] = part[8:] == "1"
+        return result
 
     def click(self, x: float, y: float, down: bool) -> bool:
         reply = self._request(
