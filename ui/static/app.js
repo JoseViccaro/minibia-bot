@@ -500,6 +500,9 @@ document.addEventListener("DOMContentLoaded", () => {
         profileSelect.appendChild(opt);
       });
       renderProfileSummary(data);
+      if (!data.active) {
+        document.getElementById("profile-wizard").hidden = false;
+      }
     } catch (e) {
       logMsg("Failed to load profiles", true);
     }
@@ -534,6 +537,32 @@ document.addEventListener("DOMContentLoaded", () => {
       logMsg(res.message);
     } catch (e) {}
   });
+
+  const wizard = document.getElementById("profile-wizard");
+  document.getElementById("btn-wizard").addEventListener("click", () => {
+    wizard.hidden = !wizard.hidden;
+  });
+  document.getElementById("btn-wizard-save")
+    .addEventListener("click", async () => {
+      const wz = (id) => document.getElementById(id);
+      try {
+        const res = await apiCall("/api/profiles/wizard", "POST", {
+          name: wz("wz-name").value,
+          vocation: wz("wz-vocation").value,
+          level: wz("wz-level").value
+            ? Number(wz("wz-level").value) : null,
+          heal_hotkey: wz("wz-heal-key").value,
+          heal_hp_threshold_percent: Number(wz("wz-threshold").value),
+          window: wz("wz-window").value,
+        });
+        wizard.hidden = true;
+        await refreshProfiles();
+        renderProfileSummary(res);
+        modeSelect.value = "OBSERVE_ONLY";
+        badgeMode.textContent = "OBSERVE_ONLY";
+        logMsg(res.message);
+      } catch (e) { logMsg(e.message, true); }
+    });
 
   const pf = (id) => document.getElementById(id);
   btnEditProfile.addEventListener("click", () => {

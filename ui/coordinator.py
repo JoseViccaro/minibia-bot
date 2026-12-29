@@ -19,6 +19,7 @@ from mapping.route_recorder import RecorderState, RouteRecorder
 from perception.base import PerceptionTick, capture_tick_from
 from profiles.models import CharacterProfile, ProfileError
 from profiles.store import ProfileStore
+from profiles.wizard import profile_from_wizard
 from storage.route_storage import RouteStorageManager
 
 try:
@@ -250,6 +251,21 @@ class AgentCoordinator:
             # require confirmation again before actuation resumes.
             self.select_profile(profile.id)
         return profile
+
+    def create_profile_from_wizard(
+            self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """First-run wizard: create own profile, select it safely.
+
+        Never overwrites an existing profile (unique id) and the
+        selection goes through select_profile(), so the bot pauses
+        in OBSERVE_ONLY until the operator confirms the character.
+        """
+        store = self._ensure_profile_store()
+        profile = profile_from_wizard(
+            data, [p.id for p in store.list_profiles()])
+        store.upsert(profile)
+        summary = self.select_profile(profile.id)
+        return {"profile": profile.to_dict(), **summary}
 
     def delete_profile(self, profile_id: str) -> bool:
         return self._ensure_profile_store().delete(profile_id)

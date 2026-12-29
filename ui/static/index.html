@@ -109,6 +109,44 @@
         </div>
         <div class="route-content">
           <div class="route-selector-row">
+            <button id="btn-wizard" class="btn btn-success">Configurar mi personaje</button>
+          </div>
+          <div id="profile-wizard" hidden>
+            <p>Primera vez: crea tu personaje. Solo se activará la
+            curación automática; el bot no atacará ni se moverá solo.</p>
+            <label>Nombre de tu personaje
+              <input id="wz-name" class="hud-input" placeholder="Ej.: Mi personaje"></label>
+            <label>Vocación (opcional)
+              <input id="wz-vocation" class="hud-input" placeholder="Ej.: Druid"></label>
+            <label>Nivel (opcional)
+              <input id="wz-level" class="hud-input" type="number" min="1"></label>
+            <label>Tecla de curación en el juego
+              <select id="wz-heal-key" class="hud-select">
+                <option>F1</option><option>F2</option>
+                <option selected>F3</option><option>F4</option>
+                <option>F5</option><option>F6</option><option>F7</option>
+                <option>F8</option><option>F9</option><option>F10</option>
+                <option>F11</option><option>F12</option>
+              </select></label>
+            <label>Curarse cuando la vida baje de (%)
+              <input id="wz-threshold" class="hud-input" type="number"
+                     min="10" max="95" value="75"></label>
+            <label>¿Cómo juegas?
+              <select id="wz-window" class="hud-select">
+                <option value="app_minibia_chrome">App Minibia / Chrome</option>
+                <option value="pantalla_completa">Pantalla completa</option>
+                <option value="safari_maximizado">Safari maximizado</option>
+              </select></label>
+            <p>Antes de empezar, en tu Mac: concede a Minibia Assist
+            Grabación de pantalla y permiso para controlar tu
+            navegador/app del juego (Ajustes &gt; Privacidad y
+            seguridad), y activa «Usar las teclas F1, F2, etc. como
+            teclas de función estándar» en Ajustes &gt; Teclado &gt;
+            Atajos de teclado &gt; Teclas de función. Comprueba que tu
+            tecla de curación funciona pulsándola tú en el juego.</p>
+            <button id="btn-wizard-save" class="btn btn-success">Crear mi personaje</button>
+          </div>
+          <div class="route-selector-row">
             <select id="profile-select" class="hud-select">
               <option value="">-- Select Character --</option>
             </select>

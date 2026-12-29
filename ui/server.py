@@ -576,6 +576,26 @@ async def list_profiles() -> Dict[str, Any]:
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
+@app.post("/api/profiles/wizard")
+async def create_profile_wizard(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """First-run setup: own heal-only profile, selected safely."""
+    coord = get_coordinator()
+    try:
+        result = coord.create_profile_from_wizard(payload)
+    except ProfileError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return {
+        "status": coord.status.value,
+        "mode": coord.effective_mode.value,
+        **result,
+        "message": (
+            "Personaje creado. El bot está pausado sin actuar: "
+            "revisa los datos y pulsa «Confirmar personaje» para "
+            "activar la curación automática."),
+    }
+
+
 @app.post("/api/profiles")
 async def create_profile(payload: Dict[str, Any]) -> Dict[str, Any]:
     try:
