@@ -16,6 +16,10 @@ from core.models import (
     BotMode, Direction, EntityType, GameState, ModePermissions,
     PerceptionStatus, Position,
 )
+from decision.actuation_gate import (
+    ATTACK, BURN, CAST, HEAL, MOVE, ActuationGate, GateDecision,
+    GateState,
+)
 from decision.alerts import AlertEngine, AlertEvent, AlertReaction, AlertType
 from decision.combat_manager import CombatConfig, CombatManager, EngagementStatus
 from decision.vitals_policy import VitalsAction, VitalsPolicy
@@ -441,6 +445,18 @@ class MiniBiaAgent:
                 self, "_background_heal_ready", False)),
             "background_heal_reason": getattr(
                 self, "_background_heal_reason", "not_tried"),
+            # ActuationGate verdict, same reasons the banner shows.
+            "gate": {
+                "allowed": bool(getattr(
+                    getattr(self, "_last_gate_decision", None),
+                    "allowed", True)),
+                "code": getattr(
+                    getattr(self, "_last_gate_decision", None),
+                    "code", None),
+                "reason_es": getattr(
+                    getattr(self, "_last_gate_decision", None),
+                    "reason_es", None),
+            },
         }
 
     def route_telemetry(self) -> Dict[str, Any]:
@@ -514,7 +530,7 @@ class MiniBiaAgent:
                     self.cave_script.pause_reason)
             return True
         if decision.kind == "hotkey":
-            if self.control.cast_spell(decision.hotkey):
+            if self._gate(CAST).allowed and self.control.cast_spell(decision.hotkey):
                 self.cave_script.mark_hotkey_dispatched()
                 logger.info(
                     "Cave script %s press: %s",
@@ -952,7 +968,7 @@ class MiniBiaAgent:
                             self.config, "viewport_center_y", 442)
                             + dy * tile)
                         click = getattr(self.control, "click_at", None)
-                        if callable(click) and click(cx, cy):
+                        if callable(click) and self._gate(MOVE).allowed and click(cx, cy):
                             self._last_route_click_at = now
                             self._route_click_waypoint = wp_index
                             logger.info(
@@ -971,13 +987,13 @@ class MiniBiaAgent:
                     and getattr(self.control, "supports_held_movement", False) is True):
                 hold = getattr(self.control, "hold_move", None)
                 if callable(hold):
-                    dispatched = bool(hold(decision.direction))
+                    dispatched = bool(self._gate(MOVE).allowed and hold(decision.direction))
                     held = dispatched
             if not dispatched:
                 release = getattr(self.control, "release_move", None)
                 if callable(release):
                     release()
-                dispatched = bool(self.control.move(decision.direction))
+                dispatched = bool(self._gate(MOVE).allowed and self.control.move(decision.direction))
             if dispatched:
                 logger.info(
                     "Route step: %s waypoint=%s%s%s",
@@ -1151,12 +1167,53 @@ class MiniBiaAgent:
         self._game_window_cache_at = now
         return window
 
+    # -- ActuationGate: the single door every key press goes through.
+    _actuation_gate = ActuationGate()
+
+    def _gate(self, action: str, **overrides) -> GateDecision:
+        """Ask the gate with the agent's current guard state.
+
+        Callers pass reading-specific verdicts (vitals reliable,
+        HP bar seen, plausibility, cooldown, background window
+        captured) as overrides; mode/pause/chat/visibility come
+        from the agent so no path can forget them.
+        """
+        perm = {
+            HEAL: self.permissions.can_heal,
+            ATTACK: self.permissions.can_attack,
+            CAST: self.permissions.can_cast_spells,
+            BURN: self.permissions.can_cast_spells,
+            MOVE: self.permissions.can_move,
+        }[action]
+        state = GateState(
+            mode_allows=perm,
+            paused=bool(getattr(self, "actuation_paused", False)),
+            alert_paused=bool(getattr(self, "_alert_paused", False)),
+            chat_input_active=bool(
+                getattr(self, "_chat_input_active", False)),
+            game_visible=bool(
+                getattr(self, "_game_foreground", False)
+                or getattr(self, "_background_heal_ready", False)),
+            control_available=not getattr(
+                self, "_control_degraded_reason", None),
+        )
+        if overrides:
+            state = replace(state, **overrides)
+        decision = self._actuation_gate.evaluate(action, state)
+        self._last_gate_decision = decision
+        return decision
+
     def _dispatch_heal(self, spell: str) -> bool:
         """Post heal key to game pid in MANUAL_ASSIST (see init).
 
         Falls back to global posting only when no game window/pid
         is known, and logs that fallback so it is never silent.
         """
+        # Visibility was already decided by the calling path
+        # (tick quality / fast-thread foreground check); the gate
+        # here re-checks mode/pause/chat so no caller can forget.
+        if not self._gate(HEAL, game_visible=True).allowed:
+            return False
         if self._effective_mode is BotMode.MANUAL_ASSIST:
             window = self._locate_game_window()
             heal_bg = getattr(self.control, "heal_background", None)
@@ -1189,7 +1246,7 @@ class MiniBiaAgent:
         allows healing, HP at/below threshold, 1s cooldown shared
         with the policy via record_action.
         """
-        if getattr(self, '_alert_paused', False) or getattr(self, 'actuation_paused', False) or getattr(self, '_chat_input_active', False) or getattr(self, '_screen_paused', False) or not getattr(self, '_game_foreground', False) or not self.permissions.can_heal:
+        if getattr(self, '_screen_paused', False) or not self._gate(HEAL).allowed:
             return
         hp = float(getattr(vitals, "hp_percent", 100.0))
         mana = float(getattr(vitals, "mana_percent", 100.0))
@@ -1197,7 +1254,10 @@ class MiniBiaAgent:
         # Occluded-bar guard (loot container over vitals, live
         # 2026-12-28): a plunge from full HP to ~0 is not a heal
         # trigger. Same plausibility check as the tick policy.
-        if not self.vitals_policy.hp_reading_plausible(hp, now):
+        if not self._gate(
+                HEAL,
+                hp_plausible=self.vitals_policy.hp_reading_plausible(
+                    hp, now)).allowed:
             return
         # Profile heal rules: same priority/cooldown selection as
         # the tick policy. No rules = legacy threshold + 1s gate.
@@ -1237,10 +1297,7 @@ class MiniBiaAgent:
         """
         self._background_heal_ready = False
         if self._effective_mode is not BotMode.MANUAL_ASSIST \
-                or not self.permissions.can_heal \
-                or getattr(self, "actuation_paused", False) \
-                or getattr(self, "_alert_paused", False) \
-                or getattr(self, "_chat_input_active", False):
+                or not self._gate(HEAL, game_visible=True).allowed:
             self._background_heal_reason = "gated"
             return False
         perception = self.perception
@@ -1284,7 +1341,10 @@ class MiniBiaAgent:
             logger.debug("background vitals failed", exc_info=True)
             self._background_heal_reason = "vitals_unreadable"
             return False
-        if vitals.confidence < 0.85 or not vitals.hp_bar_seen:
+        if not self._gate(
+                HEAL, game_visible=True,
+                vitals_reliable=vitals.confidence >= 0.85,
+                hp_bar_seen=bool(vitals.hp_bar_seen)).allowed:
             self._background_heal_reason = "vitals_unreliable"
             return False
         # Window captured and bars read: background healing is
@@ -1293,7 +1353,10 @@ class MiniBiaAgent:
         self._background_heal_reason = "ready"
         hp = float(vitals.hp_percent)
         mana = float(vitals.mana_percent)
-        if not self.vitals_policy.hp_reading_plausible(hp, now):
+        if not self._gate(
+                HEAL, game_visible=True,
+                hp_plausible=self.vitals_policy.hp_reading_plausible(
+                    hp, now)).allowed:
             return False
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)
         if self.vitals_policy.config.heal_rules:
@@ -1310,13 +1373,19 @@ class MiniBiaAgent:
         # heal key into an unlocked chat box.
         try:
             chat = perception.chat_detector.detect(rois.get("chat"))
-            if chat.input_active:
+            if not self._gate(
+                    HEAL, game_visible=True,
+                    chat_input_active=bool(chat.input_active)).allowed:
                 self._background_heal_ready = False
                 self._background_heal_reason = "chat_active"
                 return False
         except Exception:
             logger.debug("background chat check failed",
                          exc_info=True)
+        if not self._gate(HEAL, game_visible=True).allowed:
+            self._background_heal_ready = False
+            self._background_heal_reason = "gated"
+            return False
         heal_bg = getattr(self.control, "heal_background", None)
         if heal_bg is None or not heal_bg(spell, int(window.pid)):
             self._background_heal_ready = False
@@ -1572,7 +1641,7 @@ class MiniBiaAgent:
                     self.vitals_policy.last_decision = vitals
                     self._log_mana_burn_blocked(game_state, burn_block, now)
                 elif vitals.executable:
-                    if self.control.cast_spell(vitals.spell_or_item or ""):
+                    if self._gate(BURN).allowed and self.control.cast_spell(vitals.spell_or_item or ""):
                         self.vitals_policy.record_action(vitals)
                         logger.info(
                             "Mana burn press: %s (mana %.1f%%, "
@@ -1708,7 +1777,7 @@ class MiniBiaAgent:
                             if self.permissions.can_attack else None
                         )
                         if reason is not None:
-                            if self.control.attack(active_target.id):
+                            if self._gate(ATTACK).allowed and self.control.attack(active_target.id):
                                 self.combat_manager.record_attack(
                                     now, target_id=active_target.id
                                 )
@@ -1733,14 +1802,14 @@ class MiniBiaAgent:
                                     dy = 0
                                 else:
                                     dx = 0
-                                if (dx, dy) in _DELTA_TO_DIRECTION:
+                                if (dx, dy) in _DELTA_TO_DIRECTION and self._gate(MOVE).allowed:
                                     self.control.move(
                                         _DELTA_TO_DIRECTION[(dx, dy)])
                         else:
                             dx = _sign(active_target.position.x - player_pos.x)
                             dy = _sign(active_target.position.y - player_pos.y)
                             if (dx, dy) in _DELTA_TO_DIRECTION:
-                                if self.control.move(_DELTA_TO_DIRECTION[(dx, dy)]):
+                                if self._gate(MOVE).allowed and self.control.move(_DELTA_TO_DIRECTION[(dx, dy)]):
                                     self._pending_approach = (
                                         active_target.id, player_pos,
                                     )
@@ -1749,7 +1818,7 @@ class MiniBiaAgent:
                     spell_key = (
                         self.combat_manager.spell_press_reason()
                         if self.permissions.can_cast_spells else None)
-                    if spell_key and self.control.cast_spell(spell_key):
+                    if spell_key and self._gate(CAST).allowed and self.control.cast_spell(spell_key):
                         self.combat_manager.record_spell_cast()
                         logger.info(
                             "Targeting spell press: %s target=%s",
@@ -1760,7 +1829,7 @@ class MiniBiaAgent:
             # above).  Casting F6 does not disturb the attack
             # toggle, so it runs after the attack press.
             if vitals.action is VitalsAction.BURN_MANA and vitals.executable:
-                if self.control.cast_spell(vitals.spell_or_item or ""):
+                if self._gate(BURN).allowed and self.control.cast_spell(vitals.spell_or_item or ""):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
                         "Mana burn press: %s (mana %.1f%%, in combat)",
@@ -1781,7 +1850,7 @@ class MiniBiaAgent:
         # steering this tick.  (In combat it runs in the combat
         # branch above.)
         if vitals.action is VitalsAction.BURN_MANA and vitals.executable:
-            if self.control.cast_spell(vitals.spell_or_item or ""):
+            if self._gate(BURN).allowed and self.control.cast_spell(vitals.spell_or_item or ""):
                 self.vitals_policy.record_action(vitals)
                 logger.info(
                     "Mana burn press: %s (mana %.1f%%)",
