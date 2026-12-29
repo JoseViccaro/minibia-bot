@@ -113,3 +113,5 @@ def test_level_not_requested_or_shown_in_panel():
     assert "(nivel" not in js
     # Guardar el editor conserva cualquier dato previo del perfil.
     assert "...profilesById[id]" in js
+
+# Rama combinada de prueba 61+62+63: relanzar CI (intermitente ubuntu py3.9).
