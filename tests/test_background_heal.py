@@ -204,6 +204,7 @@ class TestPidPoster(unittest.TestCase):
         self.assertTrue(iface.heal_background("F3", 777))
         self.assertEqual(activations, [777])
         self.assertEqual(len(posts), 2)
+        self.assertEqual(posts[0][1], 99)  # F3 still posted
 
     def test_activation_failure_no_key_posted(self):
         posts, activations = [], []
