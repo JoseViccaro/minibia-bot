@@ -131,6 +131,19 @@ body.dark-theme {
   transform: scale(0.97);
 }
 
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn:disabled:hover {
+  filter: none;
+}
+
+.btn:disabled:active {
+  transform: none;
+}
+
 .btn-success { background: #059669; color: #fff; }
 .btn-success:hover { background: #10b981; }
 
@@ -476,6 +489,13 @@ body.dark-theme {
   border: 1px solid var(--bg-panel-border);
   background: var(--bg-panel);
   color: var(--text-muted);
+  /* Fixed height for 3 lines (ready = 1, blocked = header + 2):
+     switching green/yellow/red or line count never moves the
+     dashboard below; extra blockers scroll inside the banner. */
+  height: calc(4.5em + 22px);
+  overflow-y: auto;
+  transition: border-color 0.3s ease, color 0.3s ease,
+    background-color 0.3s ease;
 }
 .health-banner.health-ready {
   border-color: var(--accent-green);

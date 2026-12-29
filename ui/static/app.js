@@ -129,11 +129,48 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // START/PAUSE/RESUME follow the coordinator status. RESUME
+  // only resumes after PAUSE (the server answers 409 otherwise);
+  // leaving it always enabled made it look broken in IDLE/RUNNING
+  // (Jose, 2026-12-29). Disabled buttons say why, in Spanish.
+  function updateControlButtons(status) {
+    const states = {
+      IDLE: [
+        [false, "Arranca el bot"],
+        [true, "PAUSE solo funciona con el bot en marcha: pulsa START primero"],
+        [true, "RESUME solo reanuda tras PAUSE: pulsa START para arrancar"],
+      ],
+      STOPPED: [
+        [false, "Arranca el bot"],
+        [true, "PAUSE solo funciona con el bot en marcha: pulsa START primero"],
+        [true, "RESUME solo reanuda tras PAUSE: pulsa START para arrancar"],
+      ],
+      RUNNING: [
+        [true, "Ya está en marcha"],
+        [false, "Pausa el bot: deja de curar hasta pulsar RESUME"],
+        [true, "Ya está en marcha; RESUME es para después de PAUSE"],
+      ],
+      PAUSED: [
+        [true, "Está en pausa: pulsa RESUME para seguir"],
+        [true, "Ya está en pausa"],
+        [false, "Sigue donde estaba, tras la pausa"],
+      ],
+    };
+    const cfg = states[status];
+    if (!cfg) return;
+    [btnStart, btnPause, btnResume].forEach((btn, i) => {
+      if (!btn) return;
+      btn.disabled = cfg[i][0];
+      btn.title = cfg[i][1];
+    });
+  }
+
   // Update Status Badges
   function updateStatusBadges(status, mode, fsm, fps, degradedReason) {
     if (status) {
       badgeStatus.textContent = status;
       badgeStatus.className = `badge-value status-${status.toLowerCase()}`;
+      updateControlButtons(status);
     }
     if (mode) {
       // mode is the effective mode; flag degradation so a requested
@@ -152,14 +189,53 @@ document.addEventListener("DOMContentLoaded", () => {
   // Heal readiness banner: green only when healing would really
   // fire; otherwise every blocker with its fix, in Spanish.
   const healthBanner = document.getElementById("health-banner");
+  // Hysteresis: while configuring a character the game window
+  // gains/loses focus and ready/blocked can alternate every
+  // re-check. A new state must stay stable this long before it
+  // replaces the banner, so it does not flicker; a persistent
+  // blocker still shows, just seconds later. Hard failures
+  // (permissions) apply at once.
+  const HEALTH_STABLE_MS = 4000;
+  let healthDisplayedKey = null;
+  let healthPendingKey = null;
+  let healthPendingTimer = null;
+  function applyHealthBanner(className, text) {
+    if (healthPendingTimer) clearTimeout(healthPendingTimer);
+    healthPendingTimer = null;
+    healthPendingKey = null;
+    healthDisplayedKey = className + "\n" + text;
+    healthBanner.className = className;
+    healthBanner.textContent = text;
+  }
+  function showHealthBanner(className, text) {
+    const key = className + "\n" + text;
+    if (key === healthDisplayedKey) {
+      // Back to what is already shown: cancel any pending flip.
+      if (healthPendingTimer) clearTimeout(healthPendingTimer);
+      healthPendingTimer = null;
+      healthPendingKey = null;
+      return;
+    }
+    if (healthDisplayedKey === null || className.includes("health-fail")) {
+      applyHealthBanner(className, text);
+      return;
+    }
+    if (key === healthPendingKey) return; // already counting stability
+    healthPendingKey = key;
+    if (healthPendingTimer) clearTimeout(healthPendingTimer);
+    healthPendingTimer = setTimeout(() => {
+      if (healthPendingKey === key) applyHealthBanner(className, text);
+    }, HEALTH_STABLE_MS);
+  }
   function renderHealth(health) {
     if (!healthBanner || !health) return;
     const heal = health.heal || {};
     const failed = (health.checks || []).filter((c) => c.status === "fail");
     if (heal.ready && failed.length === 0) {
-      healthBanner.className = "health-banner health-ready";
-      healthBanner.textContent =
-        "✓ Curación lista: si tu vida baja del umbral, curo solo.";
+      showHealthBanner(
+        "health-banner health-ready",
+        "✓ Curación lista: si tu vida baja del umbral, curo solo."
+      );
       return;
     }
     // One short line per blocker, deduplicated: permission
@@ -180,11 +256,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (topic && blockerText.includes(topic)) return;
       add("• " + c.message + (c.action ? ` ${c.action}` : ""));
     });
-    healthBanner.className =
-      "health-banner " + (failed.length ? "health-fail" : "health-blocked");
-    healthBanner.textContent =
+    showHealthBanner(
+      "health-banner " + (failed.length ? "health-fail" : "health-blocked"),
       "⚠ Ahora mismo NO curaría:\n" +
-      (lines.join("\n") || "sin datos todavía.");
+        (lines.join("\n") || "sin datos todavía.")
+    );
   }
 
   // Update Telemetry UI
@@ -391,9 +467,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await apiCall("/api/control/shutdown", "POST");
       logMsg(res.message, true);
       if (healthBanner) {
-        healthBanner.className = "health-banner health-fail";
-        healthBanner.textContent =
-          "Minibia Assist apagado. Ábrelo desde Aplicaciones para volver.";
+        applyHealthBanner(
+          "health-banner health-fail",
+          "Minibia Assist apagado. Ábrelo desde Aplicaciones para volver."
+        );
       }
     } catch (e) {}
   });
@@ -500,6 +577,9 @@ document.addEventListener("DOMContentLoaded", () => {
         profileSelect.appendChild(opt);
       });
       renderProfileSummary(data);
+      if (!data.active) {
+        document.getElementById("profile-wizard").hidden = false;
+      }
     } catch (e) {
       logMsg("Failed to load profiles", true);
     }
@@ -534,6 +614,32 @@ document.addEventListener("DOMContentLoaded", () => {
       logMsg(res.message);
     } catch (e) {}
   });
+
+  const wizard = document.getElementById("profile-wizard");
+  document.getElementById("btn-wizard").addEventListener("click", () => {
+    wizard.hidden = !wizard.hidden;
+  });
+  document.getElementById("btn-wizard-save")
+    .addEventListener("click", async () => {
+      const wz = (id) => document.getElementById(id);
+      try {
+        const res = await apiCall("/api/profiles/wizard", "POST", {
+          name: wz("wz-name").value,
+          vocation: wz("wz-vocation").value,
+          level: wz("wz-level").value
+            ? Number(wz("wz-level").value) : null,
+          heal_hotkey: wz("wz-heal-key").value,
+          heal_hp_threshold_percent: Number(wz("wz-threshold").value),
+          window: wz("wz-window").value,
+        });
+        wizard.hidden = true;
+        await refreshProfiles();
+        renderProfileSummary(res);
+        modeSelect.value = "OBSERVE_ONLY";
+        badgeMode.textContent = "OBSERVE_ONLY";
+        logMsg(res.message);
+      } catch (e) { logMsg(e.message, true); }
+    });
 
   const pf = (id) => document.getElementById(id);
   btnEditProfile.addEventListener("click", () => {
