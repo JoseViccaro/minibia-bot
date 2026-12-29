@@ -73,17 +73,54 @@ class AgentTelemetry:
                 "Revisa el juego y pulsa RESUME si es seguro."))
         if getattr(agent, "_screen_paused", False) and not getattr(
                 agent, "_background_heal_ready", False):
-            blockers.append(blocker(
-                "screen_paused",
+            # Name the exact background failure: a generic banner
+            # left Jose guessing while the log stayed silent.
+            reason = getattr(
+                agent, "_background_heal_reason", "not_tried")
+            messages = {
+                "game_window_not_found": (
+                    "No encuentro la ventana del juego en segundo plano.",
+                    "Deja Chrome abierto sin minimizar, con la "
+                    "pestaña de Minibia activa."),
+                "window_capture_failed": (
+                    "No puedo capturar la ventana del juego en "
+                    "segundo plano.",
+                    "Desminimiza Chrome y deja la pestaña de "
+                    "Minibia activa."),
+                "window_too_small": (
+                    "La ventana del juego es demasiado pequeña "
+                    "para leer tu vida.",
+                    "Haz la ventana de Chrome más grande."),
+                "vitals_unreliable": (
+                    "No leo tu vida en la ventana en segundo plano.",
+                    "Deja la pestaña de Minibia activa y las "
+                    "barras descubiertas."),
+                "vitals_unreadable": (
+                    "No leo tu vida en la ventana en segundo plano.",
+                    "Deja la pestaña de Minibia activa y las "
+                    "barras descubiertas."),
+                "pid_post_failed": (
+                    "No pude activar el juego para curarte.",
+                    "Trae el juego al frente; no pulso a ciegas."),
+                "chat_active": (
+                    "Chat desbloqueado.",
+                    "Bloquéalo con el candado para reanudar."),
+            }
+            message, action = messages.get(reason, (
                 "Pausado: no se ve la pantalla del juego.",
                 "Deja su ventana abierta sin minimizar, con la "
                 "pestaña del juego activa."))
+            blockers.append(blocker(
+                f"background_{reason}", message, action))
         if not getattr(agent, "_heal_readings_stable", True) and (
                 getattr(agent, "_game_foreground", False)
                 or getattr(agent, "_background_heal_ready", False)):
             blockers.append(blocker(
                 "heal_readings_stabilizing",
-                "Confirmando tu vida tras volver al juego.",
+                ("Confirmando tu vida en segundo plano."
+                 if getattr(agent, "_background_heal_ready", False)
+                 and not getattr(agent, "_game_foreground", False)
+                 else "Confirmando tu vida tras volver al juego."),
                 "Espera un instante; no curo sobre lecturas "
                 "de la transición."))
         if agent._chat_input_active:

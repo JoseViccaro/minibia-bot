@@ -49,7 +49,8 @@ class StubPerception:
         self.segmenter = SimpleNamespace(
             segment=lambda frame: {"vitals": object(), "chat": object()})
         self.chat_detector = SimpleNamespace(
-            detect_in_frame=lambda frame, crop=None: SimpleNamespace(input_active=chat_active))
+            detect=lambda crop, timestamp=None: SimpleNamespace(
+                input_active=chat_active))
         self._hp, self._conf = hp, confidence
 
     def capture_frame(self):
@@ -129,7 +130,10 @@ class TestBackgroundHeal(unittest.TestCase):
         self.control.heal_background.assert_not_called()
         self.assertFalse(self.agent.heal_status()["ready"])
         msgs = [b["message"] for b in self.agent.heal_status()["blockers"]]
-        self.assertIn("Pausado: no se ve la pantalla del juego.", msgs)
+        self.assertIn(
+            "No encuentro la ventana del juego en segundo plano.", msgs)
+        self.assertEqual(self.agent._background_heal_reason,
+                         "game_window_not_found")
 
     def test_minimized_capture_failure_no_key(self):
         self.agent._background_window_capture = lambda: (WINDOW, None)
@@ -150,14 +154,56 @@ class TestBackgroundHeal(unittest.TestCase):
         self.control.heal_background.assert_not_called()
 
     def test_chat_unlocked_no_key(self):
-        self.perception.chat_detector = SimpleNamespace(
-            detect=lambda crop: SimpleNamespace(input_active=True))
+        # Foreground-known chat state gates background healing:
+        # switching app cannot unlock the game chat.
+        self.agent._chat_input_active = True
         self.agent._background_window_capture = (
             lambda: (WINDOW, frame_with_hp()))
         self.step_lost()
         self.step_lost(ts=1001.0, tick=2)
         self.control.heal_background.assert_not_called()
-        self.assertEqual(self.agent._background_heal_reason, "chat_active")
+
+    def test_windowed_aspect_frame_still_heals(self):
+        # Windowed Chrome includes browser chrome: aspect differs
+        # from fullscreen capture bounds. Aspect alone must not
+        # silently disable background healing (live 2026-12-29).
+        windowed = GameWindow(
+            window_id=43, pid=777, owner="Google Chrome",
+            title="Minibia", x=0, y=0, width=1200, height=900,
+            on_screen=False)
+        frame = np.zeros((900, 1200, 3), dtype=np.uint8)
+        self.agent._background_window_capture = lambda: (windowed, frame)
+        self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_called_once_with("F3", 777)
+
+    def test_fast_thread_cadence_reads_background(self):
+        # Independent of the slow tick: switching away, the fast
+        # thread stabilizes two readings and heals.
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.agent._screen_paused = True
+        self.agent._disarm_heal_readings("game_foreground_lost")
+        self.assertFalse(
+            self.agent._maybe_background_heal_from_fast_thread(2000.0))
+        self.control.heal_background.assert_not_called()
+        self.assertTrue(
+            self.agent._maybe_background_heal_from_fast_thread(2000.5))
+        self.control.heal_background.assert_called_once_with("F3", 777)
+
+    def test_background_banner_names_vitals_failure(self):
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=0.0, mana_percent=80.0, confidence=0.60,
+                hp_bar_seen=False))
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        msgs = [b["message"] for b in self.agent.heal_status()["blockers"]]
+        self.assertIn(
+            "No leo tu vida en la ventana en segundo plano.", msgs)
 
     def test_full_hp_armed_but_no_key(self):
         import perception.health_detector as hd
