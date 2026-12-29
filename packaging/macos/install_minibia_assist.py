@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Instala «Minibia Assist» como app de Mac, sin Terminal.
+"""Instala VitaShield como app de Mac, sin Terminal.
 
 Doble clic en «Instalar Minibia Assist.command»: respalda la
 configuración, actualiza ~/Documents/minibia-bot a la rama de la
@@ -774,7 +774,7 @@ def main() -> int:
     _step("6/6 Preguntando por el arranque al iniciar sesión...")
     if sys.platform == "darwin":
         answer = _dialog(
-            "¿Quieres que Minibia Assist arranque solo al iniciar "
+            "¿Quieres que VitaShield arranque solo al iniciar "
             "sesión en el Mac? Podrás pararlo con la app «Parar "
             "Minibia Assist».",
             buttons=("No", "Sí"), default="No")

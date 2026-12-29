@@ -1,4 +1,4 @@
-"""FastAPI Application providing REST API and real-time WebSockets for MiniBia Dashboard."""
+"""FastAPI Application providing REST API and real-time WebSockets for the VitaShield dashboard."""
 from __future__ import annotations
 
 import asyncio
@@ -136,7 +136,7 @@ def _announce_ephemeral_token() -> None:
         return
     _ephemeral_token_announced = True
     print(
-        "\nMiniBia dashboard token (ephemeral, this run only):\n"
+        "\nVitaShield dashboard token (ephemeral, this run only):\n"
         f"  {token}\n"
         "Paste it into the dashboard when prompted. "
         "Set DASHBOARD_TOKEN to use a fixed token.\n",
@@ -265,7 +265,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     config = get_config()
     validate_dashboard_bind(config.dashboard_host, config.dashboard_token)
     _announce_ephemeral_token()
-    logger.info("Starting MiniBia Dashboard Server...")
+    logger.info("Starting VitaShield dashboard server...")
     coord = get_coordinator()
     get_storage_manager()
     get_route_recorder()
@@ -279,7 +279,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     yield
 
-    logger.info("Shutting down MiniBia Dashboard Server...")
+    logger.info("Shutting down VitaShield dashboard server...")
     coord.remove_telemetry_listener(_on_coordinator_telemetry)
     coord.remove_frame_listener(_on_coordinator_frame)
     coord.stop()
@@ -287,7 +287,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(
-    title="MiniBia Dashboard",
+    title="VitaShield",
     description="Interactive Gaming HUD and Autonomous Bot Control Center",
     version="1.0.0",
     lifespan=lifespan,
@@ -453,7 +453,7 @@ async def local_login(body: LocalLoginRequest) -> Dict[str, Any]:
     except OSError:
         raise HTTPException(
             status_code=401,
-            detail="No local login pending. Open Minibia Assist again.")
+            detail="No local login pending. Open VitaShield again (Minibia Assist app).")
     finally:
         try:
             code_path.unlink()
@@ -464,7 +464,7 @@ async def local_login(body: LocalLoginRequest) -> Dict[str, Any]:
         raise HTTPException(
             status_code=401,
             detail="Local login code expired or invalid. "
-                   "Open Minibia Assist again.")
+                   "Open VitaShield again (Minibia Assist app).")
     return {"token": get_dashboard_token()}
 
 
@@ -484,7 +484,7 @@ async def control_shutdown() -> Dict[str, Any]:
     threading.Timer(
         0.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
     return {"status": "shutting_down",
-            "message": "Minibia Assist se está apagando."}
+            "message": "VitaShield se está apagando."}
 
 
 @app.post("/api/control/start")
