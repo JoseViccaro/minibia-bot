@@ -100,3 +100,16 @@ def test_profile_editor_without_json():
     assert "JSON.parse(pf(" not in js
     # Guardar conserva el resto del perfil sin tocarlo.
     assert "...profilesById[id]" in js
+
+
+def test_level_not_requested_or_shown_in_panel():
+    """El nivel sube a diario: ni se pide ni caduca en el resumen."""
+    html = _html()
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "wz-level" not in html
+    assert "pf-level" not in html
+    assert "No te pedimos el nivel" in html
+    assert "nivel ${" not in js
+    assert "(nivel" not in js
+    # Guardar el editor conserva cualquier dato previo del perfil.
+    assert "...profilesById[id]" in js

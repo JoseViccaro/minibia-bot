@@ -556,7 +556,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ? `${active.name} (¿confirmar?)` : active.name;
     profileSelect.value = active.id;
     profileSummary.textContent =
-      `${active.name}${active.level ? ` · nivel ${active.level}` : ""}` +
+      `${active.name}` +
       `${active.vocation ? ` · ${active.vocation}` : ""} — ` +
       `cura con ${active.heal_hotkey} al bajar la vida de ` +
       `${active.heal_hp_threshold_percent}%` +
@@ -575,7 +575,7 @@ document.addEventListener("DOMContentLoaded", () => {
         profilesById[p.id] = p;
         const opt = document.createElement("option");
         opt.value = p.id;
-        opt.textContent = `${p.name}${p.level ? ` (nivel ${p.level})` : ""}`;
+        opt.textContent = p.name;
         profileSelect.appendChild(opt);
       });
       renderProfileSummary(data);
@@ -633,11 +633,10 @@ document.addEventListener("DOMContentLoaded", () => {
     wz("btn-wizard-next").hidden = wizardStep === 3;
     wz("btn-wizard-save").hidden = wizardStep !== 3;
     if (wizardStep === 3) {
-      const level = wz("wz-level").value ? ` · nivel ${wz("wz-level").value}` : "";
       const vocation = wz("wz-vocation").value.trim()
         ? ` · ${wz("wz-vocation").value.trim()}` : "";
       wz("wizard-summary").textContent =
-        `${wz("wz-name").value.trim()}${level}${vocation} — cura con ` +
+        `${wz("wz-name").value.trim()}${vocation} — cura con ` +
         `${wz("wz-heal-key").value} al bajar la vida de ${wz("wz-threshold").value}%`;
     }
   }
@@ -672,7 +671,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await apiCall("/api/profiles/wizard", "POST", {
         name: wz("wz-name").value.trim(),
         vocation: wz("wz-vocation").value.trim(),
-        level: wz("wz-level").value ? Number(wz("wz-level").value) : null,
         heal_hotkey: wz("wz-heal-key").value,
         heal_hp_threshold_percent: Number(wz("wz-threshold").value),
         window: wz("wz-window").value,
@@ -693,7 +691,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!p) { logMsg("Elige un personaje para editar.", true); return; }
     pf("pf-name").value = p.name;
     pf("pf-vocation").value = p.vocation || "";
-    pf("pf-level").value = p.level || "";
     pf("pf-layout").value = p.layout;
     pf("pf-heal").value = p.heal_hotkey;
     pf("pf-heal-threshold").value = p.heal_hp_threshold_percent;
@@ -719,7 +716,6 @@ document.addEventListener("DOMContentLoaded", () => {
         ...profilesById[id],
         name: pf("pf-name").value.trim(),
         vocation: pf("pf-vocation").value.trim(),
-        level: pf("pf-level").value ? Number(pf("pf-level").value) : null,
         layout: pf("pf-layout").value,
         heal_hotkey: pf("pf-heal").value,
         heal_hp_threshold_percent: threshold,
