@@ -463,3 +463,29 @@ body.dark-theme {
   font-size: 12px;
   color: var(--text-muted);
 }
+
+/* Heal readiness banner */
+.health-banner {
+  margin: 10px 20px 0;
+  padding: 10px 14px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-line;
+  border: 1px solid var(--bg-panel-border);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+}
+.health-banner.health-ready {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+.health-banner.health-blocked {
+  border-color: var(--accent-yellow);
+  color: var(--accent-yellow);
+}
+.health-banner.health-fail {
+  border-color: var(--accent-red);
+  color: var(--accent-red);
+}

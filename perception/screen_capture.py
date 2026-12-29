@@ -1,6 +1,10 @@
 """Screen capture backend management, coordinate clamping, and frame validation."""
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 from dataclasses import dataclass
 from enum import Enum
 import time
@@ -71,6 +75,7 @@ class ScreenCapture:
         self.dpi_scale = dpi_scale
         self.fallback_to_mock = fallback_to_mock
         self._last_capture_time: Optional[float] = None
+        self._last_frame_diag: Optional[str] = None
         self._min_interval: float = 1.0 / max(1, fps) if fps > 0 else 0.0
 
     def get_scaled_bounds(self) -> CaptureBounds:
@@ -185,6 +190,19 @@ class ScreenCapture:
             return self._capture_mock()
 
     def _capture_mss(self) -> Any:
+        # Native helper first on macOS: capture must run in the
+        # app process or TCC denies the Python child.
+        from app.native_helper import shared_helper
+        helper = shared_helper()
+        if helper is not None:
+            b = self.bounds
+            frame = helper.capture_screen(
+                b.left, b.top, b.width, b.height)
+            if frame is not None:
+                self._log_frame_diag("native-helper", frame)
+                return frame
+            raise CaptureRegionError(
+                "native helper could not capture the screen")
         bounds = self.get_scaled_bounds()
         monitor = {
             "left": bounds.left,
@@ -197,8 +215,34 @@ class ScreenCapture:
             if np is not None:
                 img = np.frombuffer(sct_img.rgb, dtype=np.uint8)
                 img = img.reshape((sct_img.size[1], sct_img.size[0], 3))
+                self._log_frame_diag("mss", img)
                 return img
             return sct_img
+
+    def _log_frame_diag(self, source: str, frame: Any) -> None:
+        # One line per (source, bounds, frame size): proves on
+        # Jose's Mac whether the app helper frame matches the
+        # Terminal/mss frame that healed live (1470x956 nominal,
+        # mostly non-black with the game in front).
+        try:
+            shape = getattr(frame, "shape", None)
+            if shape is None or len(shape) < 2:
+                return
+            sample = frame[::16, ::16]
+            nonblack = float((sample.max(axis=2) > 16).mean()) \
+                if hasattr(sample, "max") else -1.0
+            diag = (f"source={source} bounds={self.bounds.left},"
+                    f"{self.bounds.top} {self.bounds.width}x"
+                    f"{self.bounds.height} frame={shape[1]}x{shape[0]} "
+                    f"nonblack={nonblack:.2f}")
+            if diag.rsplit(" nonblack=", 1)[0] == \
+                    (self._last_frame_diag or "").rsplit(
+                        " nonblack=", 1)[0]:
+                return
+            self._last_frame_diag = diag
+            logger.info("Capture frame diag: %s", diag)
+        except Exception:
+            pass
 
     def _capture_pillow(self) -> Any:
         bounds = self.get_scaled_bounds()

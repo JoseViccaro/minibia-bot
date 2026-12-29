@@ -6,16 +6,20 @@ the screen capture already assumes. Requires Accessibility
 permission for the process running the bot (Terminal / the Python
 interpreter): without it CGEventPost silently drops events, so the
 constructor checks AXIsProcessTrusted and refuses to pretend.
-Function keys are posted as real F-key keycodes WITH the
-kCGEventFlagMaskSecondaryFn flag -- the same flag a physical
-fn+F6 press carries. Without it macOS treats the bare keycode as
-the media/system key printed on the keycap (F5 = Dictation,
-F6 = Do Not Disturb, F3 = Mission Control) and can pop the
-"enable Dictation?" dialog even with Dictation switched off,
-because the system shortcut layer sees a microphone-key press.
-With the fn flag the event is a standard F1..F12 press for the
-focused app regardless of the "Use F1, F2, etc. as standard
-function keys" setting, and no system function fires.
+Function keys replicate a physical fn+F-key press in full:
+flagsChanged for the fn key (keycode 63) around the F-key, the
+kCGEventFlagMaskSecondaryFn flag, and the NSF1..NSF12 Unicode
+character (U+F704..U+F70F) via CGEventKeyboardSetUnicodeString.
+Jose verified live (2026-12-29) that his physical fn+F3 heals in
+the Minibia Chrome PWA and, after enabling standard function
+keys, physical F3 heals too -- but the bot's bare F3 event (flag
+only, no fn sequence, no Unicode) never arrived: Safari filled
+the Unicode in from the keycode (Terminal path healed), Chrome
+derives KeyboardEvent.key from the characters and saw an
+unidentified key. The SecondaryFn flag also keeps macOS from
+treating the bare keycode as the media/system key printed on
+the keycap (F5 = Dictation, F6 = Do Not Disturb), so no
+Dictation dialog pops.
 """
 from __future__ import annotations
 
@@ -58,6 +62,19 @@ FUNCTION_KEY_CODES = frozenset(
     KEY_CODES[f"F{i}"] for i in range(1, 13)
 )
 
+# fn modifier key itself (kVK_Function) and the NSF1..NSF12
+# private-use Unicode a physical F-key press carries.
+FN_KEYCODE = 63
+EVENT_TYPE_FLAGS_CHANGED = 12  # kCGEventFlagsChanged
+FUNCTION_KEY_UNICODE: Dict[int, int] = {
+    KEY_CODES[f"F{i}"]: 0xF703 + i for i in range(1, 13)
+}
+
+
+def unicode_for_keycode(keycode: int) -> int:
+    """NSF Unicode codepoint for an F-key keycode, else 0."""
+    return FUNCTION_KEY_UNICODE.get(keycode, 0)
+
 
 def event_flags_for_keycode(keycode: int) -> int:
     """Quartz flags for a keycode: fn flag for F1..F12, else none."""
@@ -83,6 +100,10 @@ def _load_frameworks():
         ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool,
     ]
     quartz.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    # CGEventPostToPid: deliver to one process only, no focus steal.
+    # Whether the browser forwards it to the page while inactive is
+    # the browser's call; the caller verifies by watching HP react.
+    quartz.CGEventPostToPid.argtypes = [ctypes.c_int32, ctypes.c_void_p]
 
     class _CGPoint(ctypes.Structure):
         _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
@@ -93,9 +114,68 @@ def _load_frameworks():
         ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32,
     ]
     quartz.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    quartz.CGEventSetType.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    quartz.CGEventKeyboardSetUnicodeString.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_uint16),
+    ]
     quartz.CFRelease.argtypes = [ctypes.c_void_p]
     app_services.AXIsProcessTrusted.restype = ctypes.c_bool
     return quartz, app_services
+
+
+
+def make_quartz_keyboard_poster(quartz, pid: Optional[int] = None):
+    """Poster replicating a physical fn+F-key press (see header).
+
+    F-key down: flagsChanged(fn, SecondaryFn) then F down with
+    SecondaryFn + NSF Unicode. F-key up: F up, then
+    flagsChanged(fn, no flags). Non-F keys post as before.
+    ``pid`` set delivers via CGEventPostToPid (background heal).
+    """
+    def _send(event) -> bool:
+        if not event:
+            return False
+        try:
+            if pid:
+                quartz.CGEventPostToPid(int(pid), event)
+            else:
+                quartz.CGEventPost(_KCG_HID_EVENT_TAP, event)
+        finally:
+            quartz.CFRelease(event)
+        return True
+
+    def _fn_flags_changed(pressed: bool) -> bool:
+        event = quartz.CGEventCreateKeyboardEvent(
+            None, FN_KEYCODE, pressed)
+        if not event:
+            return False
+        quartz.CGEventSetType(event, EVENT_TYPE_FLAGS_CHANGED)
+        quartz.CGEventSetFlags(
+            event, EVENT_FLAG_SECONDARY_FN if pressed else 0)
+        return _send(event)
+
+    def poster(keycode: int, key_down: bool, flags: int = 0) -> bool:
+        unicode_cp = unicode_for_keycode(keycode)
+        if unicode_cp:
+            flags |= EVENT_FLAG_SECONDARY_FN
+            if key_down and not _fn_flags_changed(True):
+                return False
+        event = quartz.CGEventCreateKeyboardEvent(
+            None, keycode, key_down)
+        if not event:
+            return False
+        if flags:
+            quartz.CGEventSetFlags(event, flags)
+        if unicode_cp:
+            chars = (ctypes.c_uint16 * 1)(unicode_cp)
+            quartz.CGEventKeyboardSetUnicodeString(event, 1, chars)
+        ok = _send(event)
+        if unicode_cp and not key_down:
+            ok = _fn_flags_changed(False) and ok
+        return ok
+
+    return poster
 
 
 class MacOSGameInterface(GameInterface):
@@ -111,6 +191,7 @@ class MacOSGameInterface(GameInterface):
         move_keys: str = "wasd",
         move_press_ms: int = 150,
         poster: Optional[Callable[..., bool]] = None,
+        pid_poster: Optional[Callable[..., bool]] = None,
         mouse_poster: Optional[Callable[..., bool]] = None,
         trusted: Optional[Callable[[], bool]] = None,
     ) -> None:
@@ -122,7 +203,23 @@ class MacOSGameInterface(GameInterface):
         self.move_press_ms = move_press_ms
         self._last_dispatch: Dict[str, float] = {}
         self._held_move_keycodes: list = []
+        self._key_diag_seen: set = set()
         self._mouse_poster = mouse_poster
+        self._pid_poster = pid_poster
+        # Native helper: privileged ops must run in the app
+        # process, TCC judges the Python child otherwise.
+        if poster is None and trusted is None:
+            from app.native_helper import shared_helper
+            helper = shared_helper()
+            if helper is not None and helper.available():
+                poster = helper.post_key
+                if pid_poster is None:
+                    self._pid_poster = helper.post_key_to_pid
+                if mouse_poster is None:
+                    self._mouse_poster = helper.click
+                trusted = lambda: bool(
+                    (helper.permissions(refresh=True) or {})
+                    .get("accessibility"))
         if poster is None or trusted is None:
             quartz, app_services = _load_frameworks()
             if mouse_poster is None:
@@ -142,28 +239,25 @@ class MacOSGameInterface(GameInterface):
                         quartz.CFRelease(event)
                     return True
                 self._mouse_poster = mouse_poster
+            if pid_poster is None:
+                _pid_posters: Dict[int, Callable] = {}
+
+                def pid_poster(pid: int, keycode: int,
+                               key_down: bool, flags: int = 0) -> bool:
+                    poster_for_pid = _pid_posters.get(int(pid))
+                    if poster_for_pid is None:
+                        poster_for_pid = make_quartz_keyboard_poster(
+                            quartz, pid=int(pid))
+                        _pid_posters[int(pid)] = poster_for_pid
+                    return poster_for_pid(keycode, key_down, flags)
+                self._pid_poster = pid_poster
             if trusted is None:
                 trusted = lambda: bool(app_services.AXIsProcessTrusted())
             if poster is None:
-                def poster(keycode: int, key_down: bool,
-                           flags: int = 0) -> bool:
-                    event = quartz.CGEventCreateKeyboardEvent(
-                        None, keycode, key_down
-                    )
-                    if not event:
-                        return False
-                    try:
-                        if flags:
-                            quartz.CGEventSetFlags(event, flags)
-                        quartz.CGEventPost(_KCG_HID_EVENT_TAP, event)
-                    finally:
-                        quartz.CFRelease(event)
-                    return True
+                poster = make_quartz_keyboard_poster(quartz)
         if not trusted():
             raise MacOSControlUnavailable(
-                "accessibility_permission_missing: grant Accessibility "
-                "to Terminal/Python in System Settings > Privacy & "
-                "Security > Accessibility, then restart the bot"
+                "Falta el permiso de Accesibilidad de Minibia Assist."
             )
         self._poster = poster
         try:
@@ -179,8 +273,23 @@ class MacOSGameInterface(GameInterface):
         except (TypeError, ValueError):
             self._poster_takes_flags = True
 
+    def _log_key_diag(self, keycode: int, key_down: bool,
+                      flags: int, pid: int = 0) -> None:
+        diag = (keycode, key_down, flags, pid)
+        if diag in self._key_diag_seen:
+            return
+        self._key_diag_seen.add(diag)
+        unicode_cp = unicode_for_keycode(keycode)
+        logger.info(
+            "Key dispatch diag: keycode=%s down=%s flags=0x%x "
+            "unicode=%s fn_wrap=%s pid=%s",
+            keycode, int(key_down), flags,
+            f"U+{unicode_cp:04X}" if unicode_cp else "none",
+            int(bool(unicode_cp)), pid)
+
     def _post(self, keycode: int, key_down: bool) -> bool:
         flags = event_flags_for_keycode(keycode)
+        self._log_key_diag(keycode, key_down, flags)
         if self._poster_takes_flags:
             return bool(self._poster(keycode, key_down, flags))
         # Injected 2-arg posters (older tests/fakes).
@@ -261,6 +370,34 @@ class MacOSGameInterface(GameInterface):
         logger.debug("Executing heal action: %s via %s",
                      spell_or_item, hotkey)
         return self.press_key(hotkey, channel="heal")
+
+    def press_key_to_pid(self, pid: int, key_or_code,
+                         hold_duration: float = 0.05,
+                         channel: str = "heal") -> bool:
+        """Press a key delivered only to ``pid`` (no focus steal)."""
+        if not pid or self._pid_poster is None:
+            return False
+        if isinstance(key_or_code, int):
+            keycode = key_or_code
+        else:
+            keycode = KEY_CODES.get(str(key_or_code).strip().upper())
+        if keycode is None:
+            return False
+        if not self._check_cooldown(channel):
+            return False
+        flags = event_flags_for_keycode(keycode)
+        self._log_key_diag(keycode, True, flags, pid=int(pid))
+        if not self._pid_poster(pid, keycode, True, flags):
+            return False
+        if hold_duration > 0:
+            time.sleep(hold_duration)
+        return bool(self._pid_poster(pid, keycode, False, flags))
+
+    def heal_background(self, spell_or_item: str, pid: int) -> bool:
+        hotkey = self._hotkey_action(spell_or_item) or "F1"
+        logger.debug("Background heal: %s via %s to pid %s",
+                     spell_or_item, hotkey, pid)
+        return self.press_key_to_pid(pid, hotkey, channel="heal")
 
     def cast_spell(self, spell: str) -> bool:
         hotkey = self._hotkey_action(spell)

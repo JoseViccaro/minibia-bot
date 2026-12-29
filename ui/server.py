@@ -4,7 +4,11 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import secrets
+import signal
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -148,6 +152,12 @@ class DashboardAuthMiddleware:
     """
 
     PROTECTED_PREFIXES = ("/api/", "/docs", "/redoc", "/openapi.json")
+    # One-time local login: the Mac app writes a short-lived code
+    # to a private file and opens the dashboard with it in the URL
+    # fragment (never sent to the server or logs). The page POSTs
+    # it here; foreign Origins are still rejected below and the
+    # code is consumed on any attempt.
+    PUBLIC_PATHS = frozenset({"/api/local-login"})
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -167,6 +177,9 @@ class DashboardAuthMiddleware:
             auth = headers.get("authorization", "")
             if auth.lower().startswith("bearer "):
                 candidate = auth[7:].strip()
+        if scope["path"] in self.PUBLIC_PATHS:
+            await self.app(scope, receive, send)
+            return
         if not _token_matches(candidate):
             await self._reject(send, 401, "Missing or invalid dashboard token.")
             return
@@ -410,7 +423,68 @@ async def get_status() -> Dict[str, Any]:
         "loaded_route": coord.current_route_name,
         "telemetry": coord.latest_telemetry,
         "fps": round(coord._fps, 1),
+        "health": coord.health_summary(),
     }
+
+
+@app.get("/api/health")
+async def get_health() -> Dict[str, Any]:
+    """Startup checks + why healing is or is not ready right now."""
+    return get_coordinator().health_summary()
+
+
+class LocalLoginRequest(BaseModel):
+    code: str = Field(..., min_length=16, max_length=256)
+
+
+@app.post("/api/local-login")
+async def local_login(body: LocalLoginRequest) -> Dict[str, Any]:
+    """Exchange the Mac app's one-time code for the dashboard token.
+
+    The code lives in a private file only the local user can read,
+    expires in two minutes and is consumed on any attempt, so the
+    token itself never travels in a URL and Jose never copies it.
+    """
+    code_path = Path(os.getenv(
+        "MINIBIA_LOGIN_CODE_FILE", "data/.dashboard-login-code"))
+    try:
+        expected = code_path.read_text(encoding="utf-8").strip()
+        age = time.time() - code_path.stat().st_mtime
+    except OSError:
+        raise HTTPException(
+            status_code=401,
+            detail="No local login pending. Open Minibia Assist again.")
+    finally:
+        try:
+            code_path.unlink()
+        except OSError:
+            pass
+    if age > 120 or len(expected) < 32 or not secrets.compare_digest(
+            body.code.strip(), expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Local login code expired or invalid. "
+                   "Open Minibia Assist again.")
+    return {"token": get_dashboard_token()}
+
+
+@app.post("/api/control/shutdown")
+async def control_shutdown() -> Dict[str, Any]:
+    """Stop the whole app (dashboard + watchdog), not just the bot."""
+    stop_file = os.getenv("MINIBIA_STOP_FILE")
+    if stop_file:
+        try:
+            Path(stop_file).parent.mkdir(parents=True, exist_ok=True)
+            Path(stop_file).write_text("stop\n", encoding="utf-8")
+        except OSError:
+            logger.exception("could not write stop file %s", stop_file)
+    get_coordinator().stop()
+    # Let the response flush, then terminate this process; the
+    # watchdog sees the stop file and does not restart it.
+    threading.Timer(
+        0.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+    return {"status": "shutting_down",
+            "message": "Minibia Assist se está apagando."}
 
 
 @app.post("/api/control/start")

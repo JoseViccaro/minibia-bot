@@ -1,0 +1,221 @@
+"""Background MANUAL_ASSIST healing (Jose, 2026-12-28).
+
+Switching to another app must not stop healing: capture the game
+window itself and post the heal key only to the browser pid.
+Fail closed when the window cannot be found/captured/read
+(minimized, other tab active, size mismatch, chat unlocked).
+"""
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
+
+from app.config import BotConfig
+from app.main import MiniBiaAgent
+from control.game_interface import GameInterface
+from control.macos_interface import EVENT_FLAG_SECONDARY_FN, MacOSGameInterface
+from core.models import BotMode, GameState, PerceptionQuality, PlayerState, Position, SubsystemQuality
+from perception.macos_window_capture import GameWindow, select_game_window
+from perception.screen_capture import CaptureBounds
+
+FOREGROUND_LOST = PerceptionQuality(
+    vitals=SubsystemQuality.failed("low_vitals_confidence"),
+    battle=SubsystemQuality.degraded("battle_ocr_low_confidence"),
+    chat=SubsystemQuality.unknown("chat_panel_not_confirmed"),
+    inventory=SubsystemQuality.failed("inventory_detector_error"),
+)
+WINDOW = GameWindow(window_id=42, pid=777, owner="Safari",
+                    title="Minibia", x=0, y=0, width=1470,
+                    height=956, on_screen=False)
+
+
+def frame_with_hp(hp_fraction=0.5):
+    """1470x956 frame; vitals ROI bars per fullscreen preset are
+    read through the real segmenter+detector in the agent, so here
+    we stub segmenter/detector instead (see StubPerception)."""
+    return np.zeros((956, 1470, 3), dtype=np.uint8)
+
+
+class StubPerception:
+    mode = BotMode.MANUAL_ASSIST
+
+    def __init__(self, hp=50.0, confidence=0.95, chat_active=False):
+        self.state = None
+        self.capture = SimpleNamespace(
+            bounds=CaptureBounds(0, 0, 1470, 956))
+        self.segmenter = SimpleNamespace(
+            segment=lambda frame: {"vitals": object(), "chat": object()})
+        self.chat_detector = SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(input_active=chat_active))
+        self._hp, self._conf = hp, confidence
+
+    def capture_frame(self):
+        return self.state
+
+
+def make_agent(perception, control):
+    agent = MiniBiaAgent(
+        config=BotConfig(bot_mode=BotMode.MANUAL_ASSIST,
+                         heal_hp_threshold_percent=75.0,
+                         heal_spell_or_item="F3"),
+        perception_source=perception, game_interface=control)
+    return agent
+
+
+def lost_state(ts=1000.0):
+    return GameState(
+        timestamp=ts,
+        player=PlayerState(position=Position(100, 100, 7), hp=50,
+                           max_hp=100, mana=50, max_mana=100),
+        visible_tiles=[], visible_entities=[], battle_list=[],
+        mode=BotMode.MANUAL_ASSIST,
+        perception_quality=FOREGROUND_LOST)
+
+
+class TestSelectGameWindow(unittest.TestCase):
+    def test_picks_browser_minibia_window(self):
+        other = GameWindow(1, 10, "Finder", "Minibia notes", 0, 0,
+                           1470, 956, True)
+        tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)
+        self.assertIs(select_game_window([other, tab, WINDOW]), WINDOW)
+
+    def test_no_guess_without_minibia_title(self):
+        tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)
+        self.assertIsNone(select_game_window([tab]))
+
+
+class TestBackgroundHeal(unittest.TestCase):
+    def setUp(self):
+        self.control = MagicMock(spec=GameInterface)
+        self.control.heal.return_value = True
+        self.control.heal_background.return_value = True
+        self.perception = StubPerception()
+        self.agent = make_agent(self.perception, self.control)
+        # Stub vitals detector path: patch HealthDetector via agent
+        # perception segmenter already stubbed; detector is created
+        # inside _try_background_heal, so patch the class.
+        import perception.health_detector as hd
+        self._orig = hd.HealthDetector
+        hp, conf = self.perception._hp, self.perception._conf
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=hp, mana_percent=80.0, confidence=conf,
+                hp_bar_seen=True))
+        self.addCleanup(setattr, hd, "HealthDetector", self._orig)
+
+    def step_lost(self):
+        self.perception.state = lost_state()
+        self.agent._step(1)
+
+    def test_heals_to_browser_pid_when_other_app_in_front(self):
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        self.control.heal_background.assert_called_once_with("F3", 777)
+        self.control.heal.assert_not_called()  # never to front app
+        self.assertTrue(self.agent._background_heal_ready)
+        self.assertTrue(self.agent.heal_status()["ready"])
+
+    def test_no_window_no_key_and_banner(self):
+        self.agent._background_window_capture = lambda: (None, None)
+        self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.assertFalse(self.agent.heal_status()["ready"])
+        msgs = [b["message"] for b in self.agent.heal_status()["blockers"]]
+        self.assertIn("Pausado: no se ve la pantalla del juego.", msgs)
+
+    def test_minimized_capture_failure_no_key(self):
+        self.agent._background_window_capture = lambda: (WINDOW, None)
+        self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.assertEqual(self.agent._background_heal_reason,
+                         "window_capture_failed")
+
+    def test_unreliable_vitals_no_key(self):
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=0.0, mana_percent=80.0, confidence=0.60,
+                hp_bar_seen=False))
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        self.control.heal_background.assert_not_called()
+
+    def test_chat_unlocked_no_key(self):
+        self.perception.chat_detector = SimpleNamespace(
+            detect=lambda crop: SimpleNamespace(input_active=True))
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.assertEqual(self.agent._background_heal_reason, "chat_active")
+
+    def test_full_hp_armed_but_no_key(self):
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=100.0, mana_percent=80.0, confidence=0.95,
+                hp_bar_seen=True))
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        self.control.heal_background.assert_not_called()
+        self.assertTrue(self.agent._background_heal_ready)
+
+
+class TestPidPoster(unittest.TestCase):
+    def test_heal_background_posts_f3_with_fn_flag_to_pid(self):
+        posts = []
+        iface = MacOSGameInterface(
+            poster=lambda *a: True, trusted=lambda: True,
+            pid_poster=lambda pid, code, down, flags=0: posts.append(
+                (pid, code, down, flags)) or True,
+            mouse_poster=lambda *a: True)
+        self.assertTrue(iface.heal_background("F3", 777))
+        self.assertEqual(posts[0], (777, 99, True, EVENT_FLAG_SECONDARY_FN))
+        self.assertEqual(posts[1], (777, 99, False, EVENT_FLAG_SECONDARY_FN))
+
+    def test_no_pid_no_post(self):
+        iface = MacOSGameInterface(
+            poster=lambda *a: True, trusted=lambda: True,
+            pid_poster=lambda *a: True, mouse_poster=lambda *a: True)
+        self.assertFalse(iface.heal_background("F3", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestForegroundHealToPid(unittest.TestCase):
+    """macOS 27.3 per-app override: global post never reached the
+    Minibia PWA in front (live 2026-12-29); MANUAL_ASSIST must
+    post the heal key to the game pid, global only as fallback."""
+
+    def setUp(self):
+        self.control = MagicMock(spec=GameInterface)
+        self.control.heal.return_value = True
+        self.control.heal_background.return_value = True
+        self.agent = make_agent(StubPerception(), self.control)
+
+    def test_pwa_owner_window_is_selectable(self):
+        pwa = GameWindow(9, 4242, "Minibia",
+                         "Minibia — Free Browser Tibia MMORPG",
+                         0, 0, 1470, 950, True)
+        self.assertIs(select_game_window([pwa]), pwa)
+
+    def test_dispatch_heal_posts_to_game_pid(self):
+        self.agent._game_window_finder = lambda: GameWindow(
+            9, 4242, "Minibia", "Minibia", 0, 0, 1470, 950, True)
+        self.assertTrue(self.agent._dispatch_heal("F3"))
+        self.control.heal_background.assert_called_once_with("F3", 4242)
+        self.control.heal.assert_not_called()
+
+    def test_dispatch_heal_global_fallback_without_window(self):
+        self.agent._game_window_finder = lambda: None
+        self.assertTrue(self.agent._dispatch_heal("F3"))
+        self.control.heal_background.assert_not_called()
+        self.control.heal.assert_called_once_with("F3")

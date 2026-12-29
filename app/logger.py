@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import logging.handlers
 import os
 import sys
 from datetime import datetime, timezone
@@ -73,13 +74,21 @@ def setup_logging(config: BotConfig | None = None) -> None:
     console_handler.setFormatter(formatter)
     root_logger.addHandler(console_handler)
 
-    # File Handler
+    # File Handler: rotating and human-readable. The dashboard app
+    # runs for hours with no Terminal attached, so the log file is
+    # the record Jose can open/paste; JSON lines were unreadable
+    # for that and an unbounded file grows forever.
     if config.log_to_file:
         log_path = Path(config.log_file_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(str(log_path), encoding="utf-8")
+        file_handler = logging.handlers.RotatingFileHandler(
+            str(log_path),
+            maxBytes=max(10_000, int(getattr(config, "log_max_bytes", 5_000_000))),
+            backupCount=max(0, int(getattr(config, "log_backup_count", 5))),
+            encoding="utf-8",
+        )
         file_handler.setLevel(level)
-        file_handler.setFormatter(JSONFormatter())
+        file_handler.setFormatter(StandardFormatter())
         root_logger.addHandler(file_handler)
 
 
