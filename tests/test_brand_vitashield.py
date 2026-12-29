@@ -1,4 +1,4 @@
-"""VitaShield rebrand: visible name changes, macOS identity does not.
+"""VitaShield rebrand: visible name changes (VitaShield), macOS identity does not.
 
 Renaming the .app or its bundle identifier would orphan the TCC
 permissions Jose already granted, so APP_NAME and the derived bundle
