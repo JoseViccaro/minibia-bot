@@ -252,6 +252,7 @@ def run(repo: Path, support: Optional[Path] = None,
         return 0
 
     stop_file.unlink(missing_ok=True)
+    (support / "restart-requested").unlink(missing_ok=True)
     watchdog_pid_file.write_text(str(os.getpid()), encoding="utf-8")
     backup_config(repo, support)
 
@@ -333,6 +334,15 @@ def run(repo: Path, support: Optional[Path] = None,
             return_code = child.wait()
             if stopping or stop_file.exists():
                 break
+            restart_file = support / "restart-requested"
+            if restart_file.exists():
+                # Actualización desde el panel: relanzar ya con el
+                # código nuevo, sin contar como caída. El bucle
+                # reabre el panel con un código de acceso nuevo.
+                restart_file.unlink(missing_ok=True)
+                _log("Reinicio por actualización desde el panel.")
+                _notify("VitaShield actualizado; reabro el panel.")
+                continue
             backoff = policy.note_crash(time.time())
             if backoff is None:
                 _notify(

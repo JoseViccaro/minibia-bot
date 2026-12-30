@@ -20,6 +20,7 @@ respaldo antes de cada instalación).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import plistlib
 import shlex
@@ -370,6 +371,25 @@ def compile_native_launcher(repo: Path, home: Path):
     detail = _last_lines(
         ((last.stdout or "") + (last.stderr or "")) if last else "")
     return None, f"clang falló compilando el lanzador: {detail}"
+
+
+def write_update_config(home: Path, repo: Path) -> Path:
+    """Rama y commit instalados, para actualizar desde el panel.
+
+    El actualizador del panel solo sigue esta rama del repo fijo
+    JoseViccaro/minibia-bot; así Jose no instala un zip por cada
+    arreglo. Este es el último instalador necesario para eso.
+    """
+    result = _run(["git", "-C", str(repo), "rev-parse", "HEAD"])
+    commit = (result.stdout or "").strip()
+    if result.returncode != 0 or len(commit) != 40:
+        commit = ""
+    conf = support_dir(home) / "update.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(json.dumps(
+        {"branch": BRANCH, "commit": commit}, indent=2) + "\n",
+        encoding="utf-8")
+    return conf
 
 
 def write_launcher_conf(home: Path, runtime: Path) -> Path:
@@ -742,6 +762,7 @@ def main() -> int:
     # there).  Without clang, fall back to the script bundle
     # and say plainly how to grant permissions the old way.
     write_launcher_conf(home, runtime)
+    write_update_config(home, repo)
     native_binary, native_error = compile_native_launcher(
         repo, home)
     if native_binary is not None:

@@ -491,6 +491,52 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (e) {}
   });
 
+  // Actualización desde el panel: buscar, y solo si hay versión
+  // nueva se activa «Actualizar ahora». El estado tiene altura
+  // fija en CSS para que el panel no se mueva.
+  const btnUpdateCheck = document.getElementById("btn-update-check");
+  const btnUpdateApply = document.getElementById("btn-update-apply");
+  const updateStatus = document.getElementById("update-status");
+  let pendingUpdateCommit = "";
+  function setUpdateStatus(msg) {
+    if (updateStatus) updateStatus.textContent = msg;
+    logMsg(msg);
+  }
+  if (btnUpdateCheck) btnUpdateCheck.addEventListener("click", async () => {
+    btnUpdateCheck.disabled = true;
+    setUpdateStatus("Buscando actualización…");
+    try {
+      const res = await apiCall("/api/update/check");
+      pendingUpdateCommit = res.available ? res.latest_commit : "";
+      if (btnUpdateApply) {
+        btnUpdateApply.disabled = !res.available;
+        btnUpdateApply.title = res.available
+          ? "Descarga la versión nueva y reinicia VitaShield"
+          : "Primero pulsa «Buscar actualización»";
+      }
+      setUpdateStatus(res.message);
+    } catch (e) {
+      setUpdateStatus("No pude buscar la actualización. No he cambiado nada.");
+    } finally {
+      btnUpdateCheck.disabled = false;
+    }
+  });
+  if (btnUpdateApply) btnUpdateApply.addEventListener("click", async () => {
+    if (!pendingUpdateCommit) return;
+    if (!window.confirm("¿Actualizar VitaShield ahora? Se reiniciará solo y el panel se reabrirá. Tus personajes y permisos se conservan.")) return;
+    btnUpdateApply.disabled = true;
+    btnUpdateCheck.disabled = true;
+    setUpdateStatus("Descargando y aplicando la actualización… no cierres VitaShield.");
+    try {
+      const res = await apiCall("/api/update/apply", "POST",
+        { commit: pendingUpdateCommit });
+      setUpdateStatus(res.message);
+    } catch (e) {
+      setUpdateStatus("La actualización no se aplicó. Sigues con la versión anterior.");
+      btnUpdateCheck.disabled = false;
+    }
+  });
+
   // Event Listeners - Route Management
   btnLoadRoute.addEventListener("click", async () => {
     const routeId = routeSelect.value;

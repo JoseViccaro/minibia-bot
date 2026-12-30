@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app import updater
 from app.config import BotConfig, get_config
 from app.logger import get_logger
 from core.models import BotMode, Position
@@ -433,6 +434,10 @@ async def get_health() -> Dict[str, Any]:
     return get_coordinator().health_summary()
 
 
+class UpdateApplyRequest(BaseModel):
+    commit: str = Field(..., min_length=40, max_length=40)
+
+
 class LocalLoginRequest(BaseModel):
     code: str = Field(..., min_length=16, max_length=256)
 
@@ -466,6 +471,44 @@ async def local_login(body: LocalLoginRequest) -> Dict[str, Any]:
             detail="Local login code expired or invalid. "
                    "Open VitaShield again (Minibia Assist app).")
     return {"token": get_dashboard_token()}
+
+
+@app.get("/api/update/check")
+async def update_check() -> Dict[str, Any]:
+    """¿Hay versión nueva en la rama configurada? Solo consulta."""
+    try:
+        return await asyncio.to_thread(updater.check_update)
+    except updater.UpdateError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/update/apply")
+async def update_apply(body: UpdateApplyRequest) -> Dict[str, Any]:
+    """Actualiza el código desde el panel y reinicia el servicio.
+
+    Nunca con el bot en marcha: primero Pausar o parar, para no
+    dejar a Jose sin curación a mitad de una pelea. Perfiles,
+    configuración y permisos se conservan; si la versión nueva
+    no arranca, el actualizador vuelve solo a la anterior.
+    """
+    if get_coordinator().status == CoordinatorStatus.RUNNING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Pausa VitaShield antes de actualizar, para no "
+                   "quedarte sin curación a mitad de una pelea.")
+    try:
+        result = await asyncio.to_thread(
+            updater.apply_update, body.commit)
+    except updater.UpdateError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    if result.get("updated"):
+        get_coordinator().stop()
+        # Sin archivo de parada: el watchdog ve
+        # restart-requested y relanza el panel ya actualizado,
+        # reabriéndolo con un código de acceso nuevo.
+        threading.Timer(
+            0.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+    return result
 
 
 @app.post("/api/control/shutdown")
