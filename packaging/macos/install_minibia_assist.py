@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """Instala VitaShield como app de Mac, sin Terminal.
 
-Doble clic en «Instalar Minibia Assist.command»: respalda la
-configuración, actualiza ~/Documents/minibia-bot a la rama de la
-app (solo si no hay cambios sin guardar), sincroniza el código a
-~/Library/Application Support/Minibia Assist/runtime con su propio
-.venv, crea las apps en ~/Applications y pregunta si arrancar al
-iniciar sesión (LaunchAgent, apagado por defecto).
+Doble clic en «Instalar Minibia Assist.command»: descarga el
+código del repositorio fijo JoseViccaro/minibia-bot verificando
+rama y commit exactos (fail-closed), lo sincroniza a
+~/Library/Application Support/Minibia Assist/runtime con su
+propio .venv, crea las apps en ~/Applications y pregunta si
+arrancar al iniciar sesión (LaunchAgent, apagado por defecto).
+
+Instalación autónoma y limpia: NO presupone
+~/Documents/minibia-bot ni copia .env, perfiles ni datos de
+nadie (el zip anterior fallaba en un Mac limpio justo por eso,
+2026-12-31). Si ya había una instalación, su configuración del
+runtime se respalda y se conserva; en un Mac nuevo el primer
+arranque ofrece «Configurar mi personaje» y nada actúa hasta
+que la persona confirma su personaje y pulsa Iniciar.
 
 El entorno de ejecución vive FUERA de ~/Documents a propósito:
 macOS (TCC) no deja que una app lanzada desde Finder lea
 Documents sin permiso expreso, y el arranque moría con
 «Operation not permitted: .../Documents/minibia-bot/.venv/
-pyvenv.cfg» (2026-12-28). El repo de Documents queda intacto
-como fuente de actualización; .env, perfiles y rutas se copian
-al runtime la primera vez y luego manda el runtime (con
-respaldo antes de cada instalación).
+pyvenv.cfg» (2026-12-28).
 """
 from __future__ import annotations
 
@@ -23,14 +28,28 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
 from pathlib import Path
 
-BRANCH = "feat/minibia-assist-mac-app"
+REPO = "JoseViccaro/minibia-bot"
+BRANCH = "feat/panel-updater"
+# Commit exacto que este instalador sabe instalar. Si la rama
+# avanza, el instalador se detiene sin tocar nada y hace falta
+# un zip nuevo; después de instalar, las actualizaciones llegan
+# desde el propio panel siguiendo BRANCH.
+EXPECTED_COMMIT = "a6aad10883fc9eb33b7cef61e34c6e7799fa4ab9"
+MAX_DOWNLOAD_BYTES = 60 * 1024 * 1024
+_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 APP_NAME = "Minibia Assist"
 STOP_APP_NAME = "Parar Minibia Assist"
 LAUNCH_AGENT_LABEL = "com.joseviccaro.minibia-assist"
@@ -43,6 +62,128 @@ def support_dir(home: Path) -> Path:
 def runtime_dir(home: Path) -> Path:
     """Where the app actually runs: outside ~/Documents (TCC)."""
     return support_dir(home) / "runtime"
+
+
+class InstallSourceError(Exception):
+    """Motivo en español, listo para enseñar al instalar."""
+
+
+def _open_url(opener, url: str, timeout: float):
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "VitaShield-installer",
+    })
+    if opener is not None:
+        return opener(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def branch_commit(opener=None) -> str:
+    """Commit actual de BRANCH en el repo fijo; error si no."""
+    url = ("https://api.github.com/repos/" + REPO + "/commits/"
+           + urllib.parse.quote(BRANCH, safe="/"))
+    try:
+        with _open_url(opener, url, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        raise InstallSourceError(
+            "No pude consultar GitHub (¿sin internet?). "
+            "No he cambiado nada.") from exc
+    commit = str(payload.get("sha", "")) if isinstance(
+        payload, dict) else ""
+    if not _COMMIT_RE.match(commit):
+        raise InstallSourceError(
+            "GitHub devolvió una versión que no puedo verificar; "
+            "no toco nada.")
+    return commit
+
+
+def _verify_expected_commit(opener=None) -> None:
+    if branch_commit(opener=opener) != EXPECTED_COMMIT:
+        raise InstallSourceError(
+            "La versión disponible ya no es la que este "
+            "instalador verificó; no he cambiado nada. "
+            "Pide un instalador nuevo.")
+
+
+def _extract_source_archive(archive: Path, dest: Path) -> Path:
+    """Extrae solo el repo fijo en el commit exacto esperado."""
+    expected_top = f"minibia-bot-{EXPECTED_COMMIT}"
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            names = zf.namelist()
+            tops = {name.split("/")[0] for name in names if name}
+            if tops != {expected_top}:
+                raise InstallSourceError(
+                    "Lo descargado no corresponde a la versión "
+                    "verificada; no lo instalo.")
+            for info in zf.infolist():
+                target = (dest / info.filename).resolve()
+                if not str(target).startswith(
+                        str(dest.resolve()) + os.sep):
+                    raise InstallSourceError(
+                        "La descarga contiene rutas no seguras; "
+                        "no la instalo.")
+            zf.extractall(dest)
+    except zipfile.BadZipFile as exc:
+        raise InstallSourceError(
+            "La descarga está dañada; no he cambiado nada."
+        ) from exc
+    root = dest / expected_top
+    required = ["app/main.py", "app/launcher.py", "ui/server.py",
+                "ui/static/index.html", "pyproject.toml",
+                "packaging/macos/install_minibia_assist.py",
+                "packaging/macos/minibia_assist_launcher.c"]
+    if any(not (root / rel).is_file() for rel in required):
+        raise InstallSourceError(
+            "A la descarga le faltan archivos de VitaShield; "
+            "no la instalo.")
+    installer = (root / "packaging/macos"
+                 / "install_minibia_assist.py").read_text(
+                     encoding="utf-8", errors="replace")
+    launcher = (root / "app/launcher.py").read_text(
+        encoding="utf-8", errors="replace")
+    if APP_NAME not in installer or APP_NAME not in launcher:
+        raise InstallSourceError(
+            "La descarga cambiaría la identidad de la app; "
+            "no la instalo.")
+    return root
+
+
+def download_source(home: Path, opener=None):
+    """(carpeta código, carpeta temporal a borrar) verificada.
+
+    Verifica el commit de la rama antes y después de descargar
+    el archivo de ese commit exacto: si algo no cuadra, no se
+    instala nada (fail-closed, como el actualizador del panel).
+    """
+    _verify_expected_commit(opener=opener)
+    support = support_dir(home)
+    support.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(
+        prefix=".install-source-", dir=str(support)))
+    try:
+        archive = tmp / "source.zip"
+        url = (f"https://codeload.github.com/{REPO}/zip/"
+               f"{EXPECTED_COMMIT}")
+        try:
+            with _open_url(opener, url, timeout=60) as resp:
+                data = resp.read(MAX_DOWNLOAD_BYTES + 1)
+        except (OSError, urllib.error.URLError) as exc:
+            raise InstallSourceError(
+                "La descarga de VitaShield falló (¿sin "
+                "internet?). No he cambiado nada.") from exc
+        if len(data) > MAX_DOWNLOAD_BYTES:
+            raise InstallSourceError(
+                "La descarga es demasiado grande; no la instalo.")
+        archive.write_bytes(data)
+        _verify_expected_commit(opener=opener)
+        extract_dir = tmp / "extract"
+        extract_dir.mkdir()
+        return _extract_source_archive(archive, extract_dir), tmp
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
 
 
 def backup_config(repo: Path, home: Path) -> None:
@@ -71,12 +212,15 @@ def _sync_ignored(name: str) -> bool:
     return name in _SYNC_IGNORE or name.endswith(".egg-info")
 
 
-def sync_runtime(repo: Path, home: Path) -> Path:
+def sync_runtime(repo: Path, home: Path,
+                 copy_config: bool = True) -> Path:
     """Mirror repo code into the runtime, preserving its state.
 
-    First install copies .env + data/ (profiles, routes db) from
-    the repo; later installs keep the runtime copies, because the
-    app may have edited profiles/routes there. Stale code files
+    With copy_config, a first install copies .env + data/ from
+    the source; the standalone installer passes False so a new
+    Mac starts clean and nobody's profiles travel. Later
+    installs always keep the runtime copies, because the app
+    may have edited profiles/routes there. Stale code files
     from older versions are removed. Idempotent.
     """
     runtime = runtime_dir(home)
@@ -100,12 +244,14 @@ def sync_runtime(repo: Path, home: Path) -> Path:
             existing.unlink()
         elif existing.is_dir() and not any(existing.iterdir()):
             existing.rmdir()
-    # First install: bring config + data over from Documents.
-    if not (runtime / ".env").exists() and (repo / ".env").exists():
+    # First install only when allowed: bring config + data over.
+    # The standalone installer never does: clean first run.
+    if copy_config and not (runtime / ".env").exists() \
+            and (repo / ".env").exists():
         shutil.copy2(repo / ".env", runtime / ".env")
         (runtime / ".env").chmod(0o600)
     repo_data = repo / "data"
-    if repo_data.is_dir():
+    if copy_config and repo_data.is_dir():
         for src in repo_data.rglob("*"):
             if src.is_dir():
                 continue
@@ -199,7 +345,8 @@ def _last_lines(text: str, count: int = 6) -> str:
     return "\n".join(lines[-count:])
 
 
-def install_dependencies(runtime: Path, repo: Path, home: Path):
+def install_dependencies(runtime: Path, repo: Path | None,
+                         home: Path):
     """(ok, warnings, error): core first, OCR optional.
 
     Retries the core install once. If pip still fails but the
@@ -210,7 +357,8 @@ def install_dependencies(runtime: Path, repo: Path, home: Path):
     python = runtime / ".venv" / "bin" / "python"
     log = support_dir(home) / "install.log"
     warnings = []
-    seeded = seed_site_packages(repo, runtime)
+    seeded = seed_site_packages(repo, runtime) \
+        if repo is not None else 0
     if seeded:
         _step(f"   Reutilizados {seeded} paquetes ya instalados.")
     result = _pip_install(python, CORE_REQUIREMENTS, runtime, log)
@@ -373,17 +521,24 @@ def compile_native_launcher(repo: Path, home: Path):
     return None, f"clang falló compilando el lanzador: {detail}"
 
 
-def write_update_config(home: Path, repo: Path) -> Path:
+def write_update_config(home: Path, repo: Path | None = None,
+                        commit: str = "") -> Path:
     """Rama y commit instalados, para actualizar desde el panel.
 
     El actualizador del panel solo sigue esta rama del repo fijo
-    JoseViccaro/minibia-bot; así Jose no instala un zip por cada
-    arreglo. Este es el último instalador necesario para eso.
+    JoseViccaro/minibia-bot; así nadie instala un zip por cada
+    arreglo. El instalador autónomo pasa el commit verificado
+    que descargó; sin él, se lee del repo si se da uno.
     """
-    result = _run(["git", "-C", str(repo), "rev-parse", "HEAD"])
-    commit = (result.stdout or "").strip()
-    if result.returncode != 0 or len(commit) != 40:
+    if not _COMMIT_RE.match(commit or ""):
         commit = ""
+        if repo is not None:
+            result = _run(["git", "-C", str(repo),
+                           "rev-parse", "HEAD"])
+            candidate = (result.stdout or "").strip()
+            if result.returncode == 0 \
+                    and _COMMIT_RE.match(candidate):
+                commit = candidate
     conf = support_dir(home) / "update.json"
     conf.parent.mkdir(parents=True, exist_ok=True)
     conf.write_text(json.dumps(
@@ -687,59 +842,36 @@ def _fail(message: str) -> int:
     return 1
 
 
-def update_repo(repo: Path) -> str:
-    """Fetch + checkout the app branch; '' on success, else error."""
-    status = _run(["git", "-C", str(repo), "status", "--porcelain",
-                   "--untracked-files=no"])
-    if status.returncode != 0:
-        return "No pude revisar el repositorio con git."
-    if status.stdout.strip():
-        return ("Hay cambios sin guardar en minibia-bot; no toco "
-                "nada. Guárdalos o descártalos y reintenta.")
-    fetch = _run(["git", "-C", str(repo), "fetch", "origin", BRANCH])
-    if fetch.returncode != 0:
-        return ("No pude descargar la actualización (¿sin "
-                "internet?). Reintenta con conexión.")
-    checkout = _run(["git", "-C", str(repo), "checkout", BRANCH])
-    if checkout.returncode != 0:
-        return f"No pude cambiar a la rama {BRANCH}."
-    pull = _run(["git", "-C", str(repo), "pull", "--ff-only"])
-    if pull.returncode != 0:
-        return "La actualización no encaja con tu copia local."
-    return ""
-
-
 def main() -> int:
     home = Path.home()
-    repo = home / "Documents" / "minibia-bot"
-    python = repo / ".venv" / "bin" / "python"
-    if not python.exists():
-        return _fail(
-            "No encuentro el bot en ~/Documents/minibia-bot con su "
-            "entorno .venv. No he cambiado nada.")
-
     runtime = runtime_dir(home)
-    _step("1/6 Respaldando tu configuración...")
-    backup_config(repo, home)
+    _step("1/6 Respaldando tu configuración si ya la había...")
     if runtime.exists():
         backup_config(runtime, home)
-    _step("2/6 Actualizando minibia-bot a la rama de la app...")
-    error = update_repo(repo)
-    if error:
-        return _fail(error + " Tu configuración quedó respaldada.")
+    _step("2/6 Descargando VitaShield verificado "
+          f"({EXPECTED_COMMIT[:7]}, rama {BRANCH})...")
+    try:
+        repo, source_tmp = download_source(home)
+    except InstallSourceError as exc:
+        return _fail(str(exc))
 
     # The app must not run from ~/Documents: TCC blocks Finder-
-    # launched apps there. Sync code + own venv to Application
-    # Support; Documents stays only as the update source.
-    _step("3/6 Preparando el entorno fuera de Documentos...")
-    runtime = sync_runtime(repo, home)
+    # launched apps there. Sync the verified code + own venv to
+    # Application Support. copy_config=False: a clean Mac gets
+    # no .env/profiles from anyone; an existing runtime keeps
+    # its own configuration untouched.
+    try:
+        _step("3/6 Preparando el entorno fuera de Documentos...")
+        runtime = sync_runtime(repo, home, copy_config=False)
+    finally:
+        shutil.rmtree(source_tmp, ignore_errors=True)
     runtime_python, venv_created, error = ensure_runtime_venv(
         runtime, sys.executable)
     if error:
         return _fail(error)
 
     _step("4/6 Instalando dependencias (puede tardar un poco)...")
-    ok, warnings, error = install_dependencies(runtime, repo, home)
+    ok, warnings, error = install_dependencies(runtime, None, home)
     for warning in warnings:
         _step("   Aviso: " + warning)
     if not ok:
@@ -762,9 +894,9 @@ def main() -> int:
     # there).  Without clang, fall back to the script bundle
     # and say plainly how to grant permissions the old way.
     write_launcher_conf(home, runtime)
-    write_update_config(home, repo)
+    write_update_config(home, commit=EXPECTED_COMMIT)
     native_binary, native_error = compile_native_launcher(
-        repo, home)
+        runtime, home)
     if native_binary is not None:
         _step("   Lanzador nativo listo: macOS registrará "
               "Minibia Assist en Privacidad y seguridad.")
