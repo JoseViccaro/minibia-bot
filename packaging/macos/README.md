@@ -1,20 +1,23 @@
 # VitaShield como app de Mac
 
 Sin Terminal: doble clic en **Instalar Minibia Assist.command**
-(si macOS lo bloquea, clic derecho > Abrir). El instalador:
+(si macOS lo bloquea, clic derecho > Abrir). Instalación
+autónoma y limpia: no necesitas tener el bot en Documentos ni
+ninguna configuración previa. El instalador:
 
-1. Respalda `.env` y perfiles en
+1. Respalda tu configuración si ya había una instalación en
    `~/Library/Application Support/Minibia Assist/backups/`.
-2. Actualiza `~/Documents/minibia-bot` a la rama de la app
-   (si hay cambios sin guardar, no toca nada y avisa) y
-   sincroniza el código a
+2. Descarga el código del repositorio fijo
+   `JoseViccaro/minibia-bot` verificando rama y commit exactos;
+   si no cuadran, se detiene sin cambiar nada. Lo sincroniza a
    `~/Library/Application Support/Minibia Assist/runtime/`
-   con su propio entorno Python. La app corre desde ahí, no
+   con su propio entorno Python, sin copiar `.env`, perfiles
+   ni datos de nadie. En un Mac nuevo, el primer arranque
+   ofrece **Configurar mi personaje**: creas el tuyo con tu
+   tecla y tu umbral, y nada actúa hasta que lo confirmas y
+   pulsas Iniciar. La app corre desde Application Support, no
    desde Documentos: macOS no deja que una app abierta desde
-   Finder lea `~/Documents` sin permiso expreso, y por eso no
-   hace falta conceder Acceso total al disco. Tu `.env`,
-   perfiles y rutas se copian la primera vez y luego manda la
-   copia del runtime; el repo de Documentos no se borra.
+   Finder lea `~/Documents` sin permiso expreso.
 3. Crea en `~/Applications`:
    - **Minibia Assist.app** — es VitaShield; la app conserva su
      nombre original para no perder los permisos de macOS ya
@@ -36,8 +39,8 @@ elimina las dos apps de `~/Applications`. Pregunta por los
 datos de `~/Library/Application Support/Minibia Assist/`:
 por defecto conserva configuración, perfiles, rutas, respaldos
 y registros (borra solo el código y el entorno del runtime);
-«Borrar todo» elimina la carpeta entera. Nunca toca
-`~/Documents/minibia-bot`.
+«Borrar todo» elimina la carpeta entera. No necesita
+ningún repo en Documentos.
 
 ## Primera vez: permisos
 
