@@ -42,12 +42,12 @@ import zipfile
 from pathlib import Path
 
 REPO = "JoseViccaro/minibia-bot"
-BRANCH = "feat/panel-updater"
+BRANCH = "fix/vitals-dark-panel-15"
 # Commit exacto que este instalador sabe instalar. Si la rama
 # avanza, el instalador se detiene sin tocar nada y hace falta
 # un zip nuevo; después de instalar, las actualizaciones llegan
 # desde el propio panel siguiendo BRANCH.
-EXPECTED_COMMIT = "a6aad10883fc9eb33b7cef61e34c6e7799fa4ab9"
+EXPECTED_COMMIT = "deca5807cfe0a22a9b1e7803103028115c7cf4f7"
 MAX_DOWNLOAD_BYTES = 60 * 1024 * 1024
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 APP_NAME = "Minibia Assist"
