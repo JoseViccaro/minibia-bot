@@ -211,14 +211,17 @@ class TestSafeSwitching(ProfileTestBase):
         self.assertEqual(coord.config.bot_mode, BotMode.OBSERVE_ONLY)
 
     def test_editing_active_profile_requires_reconfirmation(self):
+        # A layout edit is a switch: pause + confirm again.  A
+        # heal-key/threshold-only edit applies in place instead
+        # (tests/test_green_after_heal_edit.py, Jose 2027-01-01).
         coord = self.make_coordinator()
         coord.select_profile("impulso")
         coord.confirm_profile()
         data = coord.list_profiles()["profiles"][0]
-        data["heal_hp_threshold_percent"] = 70.0
+        data["layout"] = "web_desktop"
         coord.save_profile(data)
         self.assertTrue(coord.profile_pending_confirmation)
-        self.assertEqual(coord.config.heal_hp_threshold_percent, 70.0)
+        self.assertEqual(coord.config.perception_layout, "web_desktop")
 
     def test_unknown_route_warns_and_loads_nothing(self):
         coord = self.make_coordinator()

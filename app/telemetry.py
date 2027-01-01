@@ -124,12 +124,23 @@ class AgentTelemetry:
         if not getattr(agent, "_heal_readings_stable", True) and (
                 getattr(agent, "_game_foreground", False)
                 or getattr(agent, "_background_heal_ready", False)):
+            # Progress, not a mystery wait: Jose asked why green
+            # takes so long (2027-01-01).  Count/required come
+            # from the same stabilization gate that blocks.
+            source = getattr(agent, "_heal_stable_source", None)
+            requirements = getattr(
+                agent, "_HEAL_STABLE_REQUIREMENTS", {})
+            required = requirements.get(source, (3, 0.6))[0]
+            count = min(
+                getattr(agent, "_heal_stable_count", 0), required)
+            where = (
+                "en segundo plano"
+                if getattr(agent, "_background_heal_ready", False)
+                and not getattr(agent, "_game_foreground", False)
+                else "tras volver al juego")
             blockers.append(blocker(
                 "heal_readings_stabilizing",
-                ("Confirmando tu vida en segundo plano."
-                 if getattr(agent, "_background_heal_ready", False)
-                 and not getattr(agent, "_game_foreground", False)
-                 else "Confirmando tu vida tras volver al juego."),
+                f"Confirmando tu vida {where} ({count}/{required}).",
                 "Espera un instante; no curo sobre lecturas "
                 "de la transición."))
         if agent._chat_input_active:

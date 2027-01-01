@@ -88,7 +88,7 @@ class TestReturnToGameDoesNotHealAtFullHp(unittest.TestCase):
         status = self.agent.heal_status()
         self.assertFalse(status["ready"])
         self.assertIn(
-            "Confirmando tu vida tras volver al juego.",
+            "Confirmando tu vida tras volver al juego (1/3).",
             [b["message"] for b in status["blockers"]])
         self.step(4, make_state(1004.3, hp_percent=100.0))
         self.step(5, make_state(1004.7, hp_percent=100.0))

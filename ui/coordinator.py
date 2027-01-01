@@ -189,7 +189,18 @@ class AgentCoordinator:
         heal = self._agent_telemetry(
             "heal_status", {"ready": False, "blockers": []})
         blockers = list(heal.get("blockers") or [])
-        if self.status is not CoordinatorStatus.RUNNING:
+        if self.profile_pending_confirmation:
+            # One clear step, not a pile of consequences: mode,
+            # pause and not-running all stem from the pending
+            # confirmation, so naming them left Jose guessing
+            # which button mattered (2027-01-01).
+            blockers = [b for b in blockers if b.get("code") not in (
+                "mode", "paused")]
+            blockers.insert(0, blocker(
+                "profile_pending_confirmation",
+                "Falta confirmar el personaje.",
+                "Pulsa ✓ CONFIRMAR PERSONAJE y luego Iniciar."))
+        elif self.status is not CoordinatorStatus.RUNNING:
             blockers.insert(0, blocker(
                 "not_running",
                 f"Bot {self.status.value}: no está curando.",
@@ -198,6 +209,9 @@ class AgentCoordinator:
             "ready": bool(heal.get("ready")) and not blockers,
             "blockers": blockers,
             "mode": heal.get("mode"),
+            # The green banner names the real key; dropping it
+            # here made it fall back to «tu tecla».
+            "heal_key": heal.get("heal_key"),
         }
         summary["status"] = self.status.value
         return summary
@@ -214,7 +228,8 @@ class AgentCoordinator:
 
     @property
     def profile_pending_confirmation(self) -> bool:
-        return self._active_profile is not None and not self._profile_confirmed
+        return (getattr(self, "_active_profile", None) is not None
+                and not getattr(self, "_profile_confirmed", False))
 
     def profile_summary(self) -> Dict[str, Any]:
         """Visible active-profile state for status/telemetry/dashboard."""
@@ -268,10 +283,57 @@ class AgentCoordinator:
                 for rule in profile.heal_rules))
         store.upsert(profile)
         if self._active_profile and self._active_profile.id == profile.id:
-            # Editing the active character is a switch: pause and
-            # require confirmation again before actuation resumes.
-            self.select_profile(profile.id)
+            if (existing is not None and self._profile_confirmed
+                    and self._only_heal_settings_changed(
+                        existing, profile)):
+                # Jose, 2027-01-01: changing only the heal key or
+                # threshold of the already-confirmed character
+                # forced confirm + Iniciar again and the banner
+                # took ages to go green.  Saving is his explicit
+                # choice of the new key; character, layout and
+                # mode are unchanged, so apply in place and stay
+                # confirmed/running.  Any other edit is a switch.
+                with self._state_lock:
+                    self._active_profile = profile
+                    self.config = replace(
+                        self.config,
+                        heal_spell_or_item=profile.heal_hotkey,
+                        heal_hp_threshold_percent=(
+                            profile.heal_hp_threshold_percent),
+                        emergency_hp_threshold_percent=(
+                            profile.emergency_hp_threshold_percent),
+                        heal_rules=profile.sorted_heal_rules,
+                    )
+                    if hasattr(self.agent, "apply_heal_settings"):
+                        self.agent.apply_heal_settings(self.config)
+                    else:  # foreign/test agents
+                        self.agent.config = self.config
+                logger.info(
+                    "Heal settings saved in place: %s heal=%s@%.0f%% "
+                    "(still confirmed, no re-confirmation)",
+                    profile.name, profile.heal_hotkey,
+                    profile.heal_hp_threshold_percent)
+            else:
+                # Editing the active character is a switch: pause
+                # and require confirmation again before actuation
+                # resumes.
+                self.select_profile(profile.id)
         return profile
+
+    @staticmethod
+    def _only_heal_settings_changed(
+            existing: CharacterProfile,
+            profile: CharacterProfile) -> bool:
+        """True when nothing but heal key/thresholds/rules differ."""
+        return replace(
+            existing,
+            heal_hotkey=profile.heal_hotkey,
+            heal_hp_threshold_percent=(
+                profile.heal_hp_threshold_percent),
+            emergency_hp_threshold_percent=(
+                profile.emergency_hp_threshold_percent),
+            heal_rules=profile.heal_rules,
+        ) == profile
 
     def create_profile_from_wizard(
             self, data: Dict[str, Any]) -> Dict[str, Any]:
