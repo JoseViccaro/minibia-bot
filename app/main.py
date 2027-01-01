@@ -1306,7 +1306,7 @@ class MiniBiaAgent:
                 "Heal dispatch diag: game window is not foreground "
                 "on Windows; fail closed, no key posted")
             return False
-        if self._effective_mode is BotMode.MANUAL_ASSIST and sys.platform != "win32":
+        if self._effective_mode is BotMode.MANUAL_ASSIST and not getattr(self, "_windows_foreground_required", False):
             window = self._locate_game_window()
             heal_bg = getattr(self.control, "heal_background", None)
             if window is not None and getattr(window, "pid", 0) \
