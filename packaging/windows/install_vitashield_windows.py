@@ -255,8 +255,7 @@ def write_shortcuts(runtime: Path, desktop: Optional[Path] = None) -> List[Path]
     for name, stop in (("VitaShield.bat", False),
                        ("Parar VitaShield.bat", True)):
         path = desktop / name
-        path.write_text(shortcut_text(runtime, stop=stop),
-                        encoding="utf-8", newline="")
+        path.write_bytes(shortcut_text(runtime, stop=stop).encode("utf-8"))
         written.append(path)
     return written
 

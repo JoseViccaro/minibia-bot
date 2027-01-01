@@ -46,6 +46,7 @@ def _agent() -> MiniBiaAgent:
     agent.actuation_paused = False
     agent._alert_paused = False
     agent._heal_readings_stable = True
+    agent._windows_foreground_required = True
     return agent
 
 

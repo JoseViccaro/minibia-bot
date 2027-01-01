@@ -241,6 +241,13 @@ class MiniBiaAgent:
         # Windows v1 foreground evidence: Win32 foreground window
         # must be the game before SendInput (injectable for tests).
         self._foreground_window_finder = None
+        # Only the real Windows runtime (live perception + real
+        # control) enforces Win32 foreground; injected test doubles
+        # simulate the macOS paths on any CI platform.
+        self._windows_foreground_required = (
+            sys.platform == "win32"
+            and perception_source is None
+            and game_interface is None)
         self._windows_foreground_cache = None
         self._windows_foreground_cache_at = 0.0
         self._background_heal_reason = "not_tried"
@@ -1294,7 +1301,7 @@ class MiniBiaAgent:
                 "Heal dispatch diag: heal key %r not configured; "
                 "fail closed, no key posted", spell)
             return False
-        if sys.platform == "win32" and not self._windows_game_foreground():
+        if getattr(self, "_windows_foreground_required", False) and not self._windows_game_foreground():
             logger.warning(
                 "Heal dispatch diag: game window is not foreground "
                 "on Windows; fail closed, no key posted")
@@ -1426,7 +1433,7 @@ class MiniBiaAgent:
 
     def _try_background_heal_locked(self, now: float) -> bool:
         was_ready = bool(self._background_heal_ready)
-        if sys.platform == "win32":
+        if getattr(self, "_windows_foreground_required", False):
             # Windows v1 is foreground-only: no background capture,
             # no key into another app. Banner says bring game front.
             self._set_background_state("background_not_supported")
@@ -1655,7 +1662,7 @@ class MiniBiaAgent:
         # with the dashboard in front its vitals ROI reads dashboard
         # pixels and the repeat-heal policy spammed F3 (live).
         foreground_lost = quality.looks_like_game_not_foreground
-        if sys.platform == "win32" and not foreground_lost:
+        if getattr(self, "_windows_foreground_required", False) and not foreground_lost:
             # Pixels alone are not enough on Windows: SendInput
             # lands on the foreground app (see helper above).
             foreground_lost = not self._windows_game_foreground()
