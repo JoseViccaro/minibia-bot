@@ -304,6 +304,12 @@ def collect_health(
             permission_checks() if permission_checks
             else _macos_permission_checks()
         )
+    elif system == "Windows":
+        checks.append(HealthCheck(
+            "platform_permissions", OK,
+            "Windows: sin permisos especiales; VitaShield solo "
+            "cura con el juego al frente.",
+        ))
     else:
         checks.append(HealthCheck(
             "platform_permissions", UNKNOWN,
@@ -351,8 +357,8 @@ def collect_health(
             "dashboard_token", WARN,
             "Sin token fijo en .env: se genera uno temporal en "
             "cada arranque.",
-            "La app de Mac entra con un código local de un solo "
-            "uso; para uso manual define DASHBOARD_TOKEN en .env.",
+            "La app entra con un código local de un solo uso; "
+            "para uso manual define DASHBOARD_TOKEN en .env.",
         ))
 
     if port_check is not None:

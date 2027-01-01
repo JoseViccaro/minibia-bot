@@ -64,6 +64,10 @@ def support_root(runtime: Optional[Path] = None) -> Path:
     if sys.platform == "darwin":
         return (Path.home() / "Library" / "Application Support"
                 / APP_NAME)
+    if sys.platform == "win32":
+        local = os.getenv("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+        return base / "VitaShield"
     return Path.home() / ".local" / "share" / "minibia-assist"
 
 
