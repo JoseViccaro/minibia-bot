@@ -181,6 +181,23 @@ class TestBackgroundHeal(unittest.TestCase):
         self.step_lost()
         self.control.heal_background.assert_not_called()
 
+    def test_unlocated_bars_false_hp_no_key(self):
+        # Maximised live 2027-01-01: dynamic pair not found
+        # (source="none") yet fixed ROI read HP 53.1% at 0.90
+        # and background activated/healed at real HP 100%.
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=53.1, mana_percent=0.0, confidence=0.90,
+                hp_bar_seen=True, source="none"))
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_not_called()
+        self.assertEqual(self.agent._background_heal_reason,
+                         "vitals_unreliable")
+
     def test_chat_unlocked_no_key(self):
         # Foreground-known chat state gates background healing:
         # switching app cannot unlock the game chat.

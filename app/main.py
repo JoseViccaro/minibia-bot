@@ -1476,7 +1476,14 @@ class MiniBiaAgent:
             return False
         if not self._gate(
                 HEAL, game_visible=True, heal_readings_stable=True,
-                vitals_reliable=vitals.confidence >= 0.85,
+                # Maximised window: fixed ROI can invent HP 53.1%
+                # while dynamic pair is not found (source="none",
+                # Jose live 2027-01-01, foreground HP 100%).
+                # Background must fail closed then; foreground
+                # path is untouched.
+                vitals_reliable=(vitals.confidence >= 0.85
+                                 and getattr(vitals, "source", "roi")
+                                 != "none"),
                 hp_bar_seen=bool(vitals.hp_bar_seen)).allowed:
             if was_ready:
                 self._disarm_heal_readings("background_vitals_lost")
