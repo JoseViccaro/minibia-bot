@@ -42,6 +42,10 @@ def support_dir(home: Optional[Path] = None) -> Path:
     home = home or Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
+    if sys.platform == "win32":
+        local = os.getenv("LOCALAPPDATA")
+        base = Path(local) if local and home == Path.home() else home / "AppData" / "Local"
+        return base / DISPLAY_NAME
     return home / ".local" / "share" / "minibia-assist"
 
 
@@ -86,6 +90,24 @@ def write_login_code(path: Path) -> str:
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        # os.kill(pid, 0) is not a probe on Windows; ask Win32.
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if not kernel32.GetExitCodeProcess(
+                        handle, ctypes.byref(code)):
+                    return False
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -93,6 +115,26 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _terminate_pid(pid: int) -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x0001, False, pid)
+            if handle:
+                try:
+                    kernel32.TerminateProcess(handle, 0)
+                finally:
+                    kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
 
 
 def read_pid(path: Path) -> Optional[int]:
@@ -161,6 +203,13 @@ def _log(message: str) -> None:
 def _alert(message: str) -> None:
     """Visible dialog on macOS; a notification is too easy to miss."""
     _log(message)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                None, message, DISPLAY_NAME, 0x40)
+        except Exception:
+            pass
     if sys.platform == "darwin":
         safe = message.replace('"', "'")
         try:
@@ -194,17 +243,11 @@ def stop_running(support: Path) -> bool:
     (support / "stop-requested").write_text("stop\n", encoding="utf-8")
     pid = read_pid(support / "watchdog.pid")
     if pid and pid_alive(pid):
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
+        _terminate_pid(pid)
         return True
     child = read_pid(support / "dashboard.pid")
     if child and pid_alive(child):
-        try:
-            os.kill(child, signal.SIGTERM)
-        except OSError:
-            pass
+        _terminate_pid(child)
         return True
     return False
 
@@ -330,7 +373,7 @@ def run(repo: Path, support: Optional[Path] = None,
                         "START y trae el juego al frente.")
             else:
                 _notify("El panel tarda en responder; revisa el "
-                        "registro en Application Support/Minibia Assist.")
+                        f"registro: {support / 'launcher.log'}")
             return_code = child.wait()
             if stopping or stop_file.exists():
                 break

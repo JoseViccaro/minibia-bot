@@ -63,6 +63,7 @@ class LivePerceptionSource(PerceptionSource):
         position_tracker: Optional[PositionTracker] = None,
         initial_position: Optional[Position] = None,
         on_vitals=None,
+        bounds_updater=None,
     ) -> None:
         self.capture = capture
         self.segmenter = segmenter
@@ -83,6 +84,10 @@ class LivePerceptionSource(PerceptionSource):
         # vitals decode, BEFORE battle/chat OCR (~1s), so a heal
         # does not wait for the full perception tick.
         self.on_vitals = on_vitals
+        # Windows v1: follow the game window as it moves/resizes.
+        # Callable returning CaptureBounds or None; throttled.
+        self.bounds_updater = bounds_updater
+        self._bounds_checked_at = 0.0
 
         # Position comes from calibration + visual odometry (phase 5).
         # Uncalibrated => unknown position, movement blocked fail-closed;
@@ -149,6 +154,7 @@ class LivePerceptionSource(PerceptionSource):
         timestamp = time.time()
         raw_frame = None
         capture_error: Optional[str] = None
+        self._refresh_capture_bounds()
 
         try:
             raw_frame = self.capture.capture_frame()
@@ -315,6 +321,29 @@ class LivePerceptionSource(PerceptionSource):
             frame=raw_frame, timestamp=timestamp,
             capture_latency_ms=(time.perf_counter() - start) * 1000.0,
         )
+
+    def _refresh_capture_bounds(self) -> None:
+        updater = getattr(self, "bounds_updater", None)
+        if updater is None:
+            return
+        now = time.monotonic()
+        if now - self._bounds_checked_at < 1.0:
+            return
+        self._bounds_checked_at = now
+        try:
+            bounds = updater()
+        except Exception:
+            logger.debug("capture bounds update failed", exc_info=True)
+            return
+        if bounds is None or bounds.width <= 0 or bounds.height <= 0:
+            return
+        if bounds != self.capture.bounds:
+            logger.info(
+                "Capture region updated left=%d top=%d %dx%d "
+                "(game window moved/resized)",
+                bounds.left, bounds.top, bounds.width, bounds.height)
+            self.capture.bounds = bounds
+            self.segmenter.bounds = bounds
 
     def _detect_player(self, viewport_roi: Any) -> Optional[PlayerDetectionResult]:
         """Detect player facing direction and position within viewport ROI."""

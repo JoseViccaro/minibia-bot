@@ -114,6 +114,10 @@ class AgentTelemetry:
                 "chat_active": (
                     "Chat desbloqueado.",
                     "Bloquéalo con el candado para reanudar."),
+                "background_not_supported": (
+                    "Pausado: el juego no está al frente.",
+                    "En Windows VitaShield solo cura con el juego "
+                    "al frente; tráelo al frente."),
             }
             message, action = messages.get(reason, (
                 "Pausado: no se ve la pantalla del juego.",

@@ -16,6 +16,22 @@ class WindowInfo:
     bounds: CaptureBounds
     is_active: bool
     dpi_scale: float = 1.0
+    pid: int = 0
+    owner: str = ""
+
+
+# The dashboard tab title contains "Minibia" too ("VitaShield -
+# Asistente de curación de Minibia"): matching it as the game would
+# capture the panel and bless SendInput into the wrong window.
+_DASHBOARD_TITLE_MARKERS = ("vitashield", "127.0.0.1", "localhost")
+
+
+def is_game_window_title(title: str, target_title: str = "MiniBia") -> bool:
+    """True only for the game window title, never the dashboard."""
+    text = (title or "").strip().lower()
+    if not text or any(marker in text for marker in _DASHBOARD_TITLE_MARKERS):
+        return False
+    return target_title.strip().lower() in text
 
 
 class WindowLocator:
@@ -58,7 +74,6 @@ class WindowLocator:
         """Windows window search via ctypes Win32 APIs."""
         import ctypes
         from ctypes import wintypes
-        import re
 
         user32 = ctypes.windll.user32
 
@@ -85,16 +100,7 @@ class WindowLocator:
             user32.GetWindowTextW(hwnd, buff, length + 1)
             title = buff.value
 
-            # Match exact or substring or regex
-            is_match = False
-            if self.target_title.lower() in title.lower():
-                is_match = True
-            else:
-                try:
-                    if re.search(self.target_title, title, re.IGNORECASE):
-                        is_match = True
-                except Exception:
-                    pass
+            is_match = is_game_window_title(title, self.target_title)
 
             if is_match:
                 matched_hwnds.append((hwnd, title))
@@ -139,6 +145,14 @@ class WindowLocator:
             return None
 
         is_active = (target_hwnd == foreground_hwnd)
+        pid = 0
+        try:
+            pid_value = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(
+                target_hwnd, ctypes.byref(pid_value))
+            pid = int(pid_value.value)
+        except Exception:
+            pid = 0
 
         # Calculate DPI scale if GetDpiForWindow available
         dpi_scale = 1.0
@@ -154,6 +168,8 @@ class WindowLocator:
             bounds=CaptureBounds(left=pt.x, top=pt.y, width=width, height=height),
             is_active=is_active,
             dpi_scale=dpi_scale,
+            pid=pid,
+            owner="Windows",
         )
 
     def _find_window_linux(self) -> Optional[WindowInfo]:

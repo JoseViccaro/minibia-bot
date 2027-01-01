@@ -131,6 +131,11 @@ class MiniBiaAgent:
                     min_vitals_confidence=self.config.perception_confidence_threshold,
                     initial_position=self.config.initial_position,
                     on_vitals=self._fast_heal,
+                    bounds_updater=(
+                        (lambda: (lambda info: info.bounds if info else None)(
+                            locator.find_window()))
+                        if sys.platform == "win32"
+                        and self.config.capture_region is None else None),
                 )
             except Exception as exc:
                 logger.exception(
@@ -233,6 +238,11 @@ class MiniBiaAgent:
         self._game_window_cache_at = 0.0
         self._heal_global_fallback_logged = False
         self._background_heal_ready = False
+        # Windows v1 foreground evidence: Win32 foreground window
+        # must be the game before SendInput (injectable for tests).
+        self._foreground_window_finder = None
+        self._windows_foreground_cache = None
+        self._windows_foreground_cache_at = 0.0
         self._background_heal_reason = "not_tried"
         # Background reading runs on its own cadence (fast-heal
         # thread) as well as from the tick: the tick can stall in
@@ -1108,6 +1118,34 @@ class MiniBiaAgent:
         finally:
             self.stop()
 
+    def _windows_game_foreground(self) -> bool:
+        """Win32: True only when the game window is foreground.
+
+        SendInput goes to the foreground app, so readable vitals
+        from a visible-but-background game must never bless a key
+        into the dashboard or another app. Cached briefly; any
+        failure is fail-closed.
+        """
+        now = time.time()
+        if now - getattr(self, "_windows_foreground_cache_at", 0.0) < 0.25:
+            return bool(self._windows_foreground_cache)
+        finder = getattr(self, "_foreground_window_finder", None)
+        if finder is None:
+            finder = WindowLocator(
+                target_title=getattr(
+                    self.config, "target_window_title", "MiniBia")
+            ).find_window
+        try:
+            info = finder()
+        except Exception:
+            logger.debug("windows foreground locate failed",
+                         exc_info=True)
+            info = None
+        result = bool(info is not None and getattr(info, "is_active", False))
+        self._windows_foreground_cache = result
+        self._windows_foreground_cache_at = now
+        return result
+
     def _locate_game_window(self):
         now = time.time()
         if now - self._game_window_cache_at < 5.0:
@@ -1256,7 +1294,12 @@ class MiniBiaAgent:
                 "Heal dispatch diag: heal key %r not configured; "
                 "fail closed, no key posted", spell)
             return False
-        if self._effective_mode is BotMode.MANUAL_ASSIST:
+        if sys.platform == "win32" and not self._windows_game_foreground():
+            logger.warning(
+                "Heal dispatch diag: game window is not foreground "
+                "on Windows; fail closed, no key posted")
+            return False
+        if self._effective_mode is BotMode.MANUAL_ASSIST and sys.platform != "win32":
             window = self._locate_game_window()
             heal_bg = getattr(self.control, "heal_background", None)
             if window is not None and getattr(window, "pid", 0) \
@@ -1383,6 +1426,11 @@ class MiniBiaAgent:
 
     def _try_background_heal_locked(self, now: float) -> bool:
         was_ready = bool(self._background_heal_ready)
+        if sys.platform == "win32":
+            # Windows v1 is foreground-only: no background capture,
+            # no key into another app. Banner says bring game front.
+            self._set_background_state("background_not_supported")
+            return False
         if self._effective_mode is not BotMode.MANUAL_ASSIST \
                 or not self._gate(
                     HEAL, game_visible=True,
@@ -1606,8 +1654,13 @@ class MiniBiaAgent:
         # Fast-heal thread may only act while the game is foreground;
         # with the dashboard in front its vitals ROI reads dashboard
         # pixels and the repeat-heal policy spammed F3 (live).
-        self._game_foreground = not quality.looks_like_game_not_foreground
-        if quality.looks_like_game_not_foreground:
+        foreground_lost = quality.looks_like_game_not_foreground
+        if sys.platform == "win32" and not foreground_lost:
+            # Pixels alone are not enough on Windows: SendInput
+            # lands on the foreground app (see helper above).
+            foreground_lost = not self._windows_game_foreground()
+        self._game_foreground = not foreground_lost
+        if foreground_lost:
             if not self._screen_paused:
                 self._screen_paused = True
                 self._disarm_heal_readings("game_foreground_lost")
@@ -1626,7 +1679,7 @@ class MiniBiaAgent:
             logger.info(
                 "Game screen back and perception reliable: "
                 "bot resumed")
-        if not quality.looks_like_game_not_foreground \
+        if not foreground_lost \
                 and quality.capture.is_reliable \
                 and quality.vitals.is_reliable:
             self._note_fresh_heal_reading(
