@@ -310,7 +310,7 @@ class TestAgentRouteIntegration(unittest.TestCase):
             route_waypoint_timeout_seconds=1000.0,
             route_no_progress_seconds=100.0,
             route_blocked_step_limit=2,
-            route_recovery_stage_timeout_seconds=5.0,
+            route_recovery_stage_timeout_seconds=5.0, heal_spell_or_item="F3",
         )
         self.tiles = [
             Tile(Position(x, y, Z), tile_type=TileType.WALKABLE,

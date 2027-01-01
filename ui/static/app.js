@@ -241,7 +241,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (heal.ready && failed.length === 0) {
       showHealthBanner(
         "health-banner health-ready",
-        "✓ Curación lista: si tu vida baja del umbral, curo solo."
+        `✓ Curación lista: si tu vida baja del umbral, curo solo con ${heal.heal_key || "tu tecla"}.`
       );
       return;
     }
@@ -756,8 +756,9 @@ document.addEventListener("DOMContentLoaded", () => {
       logMsg("El umbral debe estar entre 10 % y 95 %.", true); return;
     }
     try {
-      // Solo cambian los campos sencillos; reglas, guion y modos
-      // existentes del perfil se conservan tal cual.
+      // Solo cambian los campos sencillos; el servidor sincroniza
+      // las reglas de curación con esta tecla/umbral (son la fuente
+      // única) y conserva guion y modos existentes.
       const body = {
         ...profilesById[id],
         name: pf("pf-name").value.trim(),
