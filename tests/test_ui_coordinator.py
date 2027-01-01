@@ -147,9 +147,19 @@ class TestAgentCoordinator(unittest.TestCase):
         self.assertIn("player", first_packet)
 
         self.coordinator.remove_telemetry_listener(on_telemetry)
-        time.sleep(0.1)  # let any in-flight broadcast land
+        # Let any in-flight broadcast land. A fixed sleep races slow
+        # CI runners (ubuntu py3.9, 2027-01-01): wait until the count
+        # is stable instead of assuming 0.1s is enough.
+        deadline = time.monotonic() + 5.0
         current_len = len(received_telemetry)
-        time.sleep(0.1)
+        stable_since = time.monotonic()
+        while time.monotonic() < deadline:
+            time.sleep(0.05)
+            if len(received_telemetry) != current_len:
+                current_len = len(received_telemetry)
+                stable_since = time.monotonic()
+            elif time.monotonic() - stable_since >= 0.3:
+                break
         self.assertEqual(len(received_telemetry), current_len)
         self.coordinator.stop()
 
