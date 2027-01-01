@@ -102,7 +102,15 @@ class HealthDetector:
         span, so a partial bar is not over-read.
         """
         fixed = self.detect(vitals_crop) if vitals_crop is not None else None
-        if fixed is not None and fixed.confidence >= 0.85 and fixed.hp_bar_seen:
+        # Both bars or it is not proof the ROI is aligned: maximised
+        # Safari/Chrome/PWA shifts the right column, the fixed ROI
+        # can catch HP-coloured pixels alone (confidence 0.90, mana
+        # read 0% with real mana present -- Carlos 15-inch live
+        # 2027-01-01) and the dynamic pair search never ran. HP-only
+        # fixed reads must cross-check against the whole frame; if
+        # no pair exists (mana truly empty) the fixed read stands.
+        if (fixed is not None and fixed.confidence >= 0.85
+                and fixed.hp_bar_seen and fixed.mana_bar_seen):
             return fixed
         dynamic = self._locate_bar_pair(frame)
         self._log_dynamic_diag(frame, vitals_crop, dynamic)
@@ -171,7 +179,7 @@ class HealthDetector:
                 if active and start is None:
                     start = y
                 elif not active and start is not None:
-                    if 3 <= y - start <= max(12, int(h * 0.045)):
+                    if 3 <= y - start <= max(16, int(h * 0.06)):
                         found.append((start, y))
                     start = None
             return found
@@ -199,7 +207,7 @@ class HealthDetector:
                 continue
             for mana_top, mana_bottom in bands(mana_mask):
                 gap = mana_top - hp_bottom
-                if gap < -2 or gap > max(10, (hp_bottom - hp_top) * 2):
+                if gap < -2 or gap > max(14, (hp_bottom - hp_top) * 3):
                     continue
                 mana_track = track(mana_mask, mana_top, mana_bottom)
                 if mana_track is None:
@@ -207,7 +215,7 @@ class HealthDetector:
                 left = min(hp_track[0], mana_track[0])
                 right = max(hp_track[1], mana_track[1])
                 track_w = right - left
-                if not (w * 0.07 <= track_w <= w * 0.30):
+                if not (w * 0.05 <= track_w <= w * 0.35):
                     continue
                 if abs(hp_track[0] - mana_track[0]) > max(8, w * 0.02):
                     continue

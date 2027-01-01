@@ -189,8 +189,9 @@ class AgentTelemetry:
                 blockers.append(blocker(
                     "vitals_unreliable",
                     "No leo tu vida con confianza.",
-                    "Descubre las barras y deja el juego al "
-                    "frente."))
+                    "Deja el juego al frente con las barras "
+                    "descubiertas; maximizado o pantalla "
+                    "completa valen igual."))
             if not quality.capture.is_reliable:
                 blockers.append(blocker(
                     "capture_failed",

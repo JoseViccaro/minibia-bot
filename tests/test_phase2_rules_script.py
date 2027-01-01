@@ -423,3 +423,54 @@ class TestHealRepeatSafety(unittest.TestCase):
         self.assertEqual(pol.heal_rule_block_reason(60, 100, now),
                          "heal_no_progress")
         self.assertIsNone(pol.select_heal_rule(60, 100, now))
+
+
+class TestHealRepeatCarlosOscillation(unittest.TestCase):
+    def _pol(self):
+        return VitalsPolicy(VitalsPolicyConfig(
+            heal_hp_threshold_percent=75,
+            emergency_hp_threshold_percent=40,
+            heal_rules=(HealRule(
+                name="normal", hotkey="F5", hp_below_percent=75,
+                priority=10, cooldown_ms=1000),)))
+
+    def test_oscillating_hp_still_trips_no_progress_pause(self):
+        # Carlos live: heal lands, HP rises a little, falls back,
+        # rises again -- comparing with the previous heal reset
+        # the counter every time and the key never stopped.
+        pol = self._pol()
+        now = 0.0
+        for hp in (60, 64, 60, 64):
+            rule = pol.select_heal_rule(hp, 100, now)
+            self.assertIsNotNone(rule)
+            pol.record_rule_heal(rule.name, now, hp)
+            now += 3.0
+        self.assertTrue(pol.heal_no_progress_blocked(now))
+        self.assertIsNone(pol.select_heal_rule(60, 100, now))
+
+    def test_gradual_recovery_never_trips_pause(self):
+        pol = self._pol()
+        now = 0.0
+        for hp in (50, 55, 60, 65, 70):
+            rule = pol.select_heal_rule(hp, 100, now)
+            self.assertIsNotNone(rule)
+            pol.record_rule_heal(rule.name, now, hp)
+            now += 3.0
+        self.assertFalse(pol.heal_no_progress_blocked(now))
+
+    def test_consecutive_pauses_grow_and_recovery_resets(self):
+        pol = self._pol()
+        now = 0.0
+        for _ in range(4):
+            pol.record_rule_heal("normal", now, 60)
+            now += 3.0
+        first_until = pol._heal_no_progress_until
+        now = first_until + 1.0
+        for _ in range(4):
+            pol.record_rule_heal("normal", now, 60)
+            now += 3.0
+        # Second pause is longer than the first 6s.
+        self.assertGreater(pol._heal_no_progress_until - (now - 3.0), 6.0)
+        pol.note_hp_recovered(90)
+        self.assertFalse(pol.heal_no_progress_blocked(now))
+        self.assertEqual(pol._heal_no_progress_pauses, 0)

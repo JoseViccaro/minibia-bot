@@ -126,7 +126,9 @@ class VitalsPolicy:
         self._last_rule_heal_hp: Dict[str, float] = {}
         self._heal_no_progress_count = 0
         self._heal_no_progress_hp: Optional[float] = None
+        self._heal_no_progress_best_hp: Optional[float] = None
         self._heal_no_progress_until = 0.0
+        self._heal_no_progress_pauses = 0
         self._last_burn_at: Optional[float] = None
         self._last_reliable_hp: Optional[float] = None
         self._last_reliable_hp_at: Optional[float] = None
@@ -265,11 +267,28 @@ class VitalsPolicy:
     # another window/form or the spell may not be landing. Pause
     # briefly and say so instead of draining mana forever.
     NO_PROGRESS_HEALS = 4
-    NO_PROGRESS_RISE_POINTS = 3.0
+    NO_PROGRESS_RISE_POINTS = 9.0
     NO_PROGRESS_PAUSE_SECONDS = 6.0
+    # Carlos live 2027-01-01: after the 6s pause it resumed and
+    # pressed again forever ("la tecla queda como pisada").
+    # Consecutive no-progress episodes pause longer each time;
+    # only HP recovering above the heal threshold resets this.
+    NO_PROGRESS_MAX_PAUSE_SECONDS = 30.0
 
     def heal_no_progress_blocked(self, now: float) -> bool:
         return now < self._heal_no_progress_until
+
+    def note_hp_recovered(self, hp: float) -> None:
+        """HP above every heal threshold ends the episode."""
+        thresholds = [r.hp_below_percent for r in self._rules]
+        threshold = max(thresholds) if thresholds else (
+            self.config.heal_hp_threshold_percent)
+        if hp > threshold:
+            self._heal_no_progress_count = 0
+            self._heal_no_progress_hp = None
+            self._heal_no_progress_best_hp = None
+            self._heal_no_progress_until = 0.0
+            self._heal_no_progress_pauses = 0
 
     def _rule_cooling(
         self, rule: Any, now: float, hp: Optional[float] = None
@@ -309,6 +328,7 @@ class VitalsPolicy:
         Used by the fast-heal thread too, so rule priority/cooldown
         behave identically at 5 Hz and on the full tick.
         """
+        self.note_hp_recovered(hp)
         for rule in self._rules:
             if hp <= rule.hp_below_percent and mana >= rule.mana_above_percent:
                 if not self._rule_cooling(rule, now, hp):
@@ -345,18 +365,32 @@ class VitalsPolicy:
     ) -> None:
         self._last_heal_at = now
         if hp is not None:
-            if (self._heal_no_progress_hp is not None
-                    and hp >= self._heal_no_progress_hp
-                    + self.NO_PROGRESS_RISE_POINTS):
+            # Progress means clearly beating the HP where this
+            # episode started. Comparing with the previous heal
+            # let oscillation (60 -> 64 -> 60 -> 64) reset the
+            # counter forever while the key kept pressing (Carlos
+            # live 2027-01-01). Gradual real recovery crosses the
+            # anchor margin and re-anchors; oscillation never does.
+            anchor = self._heal_no_progress_best_hp
+            if anchor is None:
+                self._heal_no_progress_best_hp = hp
+                self._heal_no_progress_count = 1
+            elif hp >= anchor + self.NO_PROGRESS_RISE_POINTS:
+                self._heal_no_progress_best_hp = hp
                 self._heal_no_progress_count = 1
             else:
                 self._heal_no_progress_count += 1
             self._heal_no_progress_hp = hp
             if self._heal_no_progress_count >= self.NO_PROGRESS_HEALS:
-                self._heal_no_progress_until = (
-                    now + self.NO_PROGRESS_PAUSE_SECONDS)
+                self._heal_no_progress_pauses += 1
+                pause = min(
+                    self.NO_PROGRESS_PAUSE_SECONDS
+                    * (2 ** (self._heal_no_progress_pauses - 1)),
+                    self.NO_PROGRESS_MAX_PAUSE_SECONDS)
+                self._heal_no_progress_until = now + pause
                 self._heal_no_progress_count = 0
                 self._heal_no_progress_hp = None
+                self._heal_no_progress_best_hp = None
         if rule_name:
             rule = next((r for r in self._rules
                          if r.name == rule_name), None)
@@ -456,6 +490,7 @@ class VitalsPolicy:
 
         hp = player.hp_percentage
         mana = player.mana_percentage
+        self.note_hp_recovered(hp)
         if not self.hp_reading_plausible(hp, timestamp):
             decision = VitalsDecision(
                 reason="implausible_hp_drop",
