@@ -245,6 +245,27 @@ class AgentCoordinator:
         """Validate + persist a profile; re-apply safely if active."""
         profile = CharacterProfile.from_dict(data)
         store = self._ensure_profile_store()
+        existing = store.get(profile.id)
+        if existing is not None and (
+                existing.heal_hotkey != profile.heal_hotkey
+                or existing.heal_hp_threshold_percent
+                != profile.heal_hp_threshold_percent):
+            # The panel editor only exposes one heal key/threshold;
+            # it is the source of truth.  Stored rules kept their
+            # old hotkey and every heal path prefers rule.hotkey,
+            # so editing F1->F5 still sent F1 (Golio, 2026-12-31).
+            from dataclasses import replace as _replace
+            profile = _replace(profile, heal_rules=tuple(
+                _replace(
+                    rule, hotkey=profile.heal_hotkey,
+                    hp_below_percent=(
+                        profile.emergency_hp_threshold_percent
+                        if rule.name in (
+                            "curación de emergencia",)
+                        or rule.hp_below_percent
+                        <= existing.emergency_hp_threshold_percent
+                        else profile.heal_hp_threshold_percent))
+                for rule in profile.heal_rules))
         store.upsert(profile)
         if self._active_profile and self._active_profile.id == profile.id:
             # Editing the active character is a switch: pause and

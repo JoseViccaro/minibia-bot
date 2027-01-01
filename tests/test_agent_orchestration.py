@@ -33,7 +33,7 @@ class TestAgentOrchestration(unittest.TestCase):
         self.config = BotConfig(
             bot_mode=BotMode.AUTONOMOUS,
             emergency_hp_threshold_percent=30.0,
-            heal_hp_threshold_percent=60.0,
+            heal_hp_threshold_percent=60.0, heal_spell_or_item="F3",
             max_stuck_ticks=3,
         )
         self.player_pos = Position(100, 100, 7)

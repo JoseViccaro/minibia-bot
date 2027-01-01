@@ -50,6 +50,15 @@ class AgentTelemetry:
         from app.health import blocker
 
         blockers: List[Dict[str, str]] = []
+        heal_key = (
+            getattr(agent.config, "heal_spell_or_item", "") or ""
+        ).strip().upper()
+        if heal_key not in {f"F{i}" for i in range(1, 13)}:
+            blockers.append(blocker(
+                "heal_key_not_configured",
+                "Tecla de curación sin configurar.",
+                "Configura tu personaje con su tecla de curación "
+                "(F1 a F12); sin tecla no pulso nada."))
         if not agent.permissions.can_heal:
             blockers.append(blocker(
                 "mode",
@@ -158,6 +167,7 @@ class AgentTelemetry:
         return {
             "ready": not blockers,
             "blockers": blockers,
+            "heal_key": heal_key,
             "mode": agent._effective_mode.value,
             "last_tick_at": agent._last_tick_at,
             "background_heal_ready": bool(getattr(
