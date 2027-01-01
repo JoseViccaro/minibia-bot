@@ -78,7 +78,11 @@ class TestReturnToGameDoesNotHealAtFullHp(unittest.TestCase):
         self.agent._step(tick)
 
     def test_transition_low_frame_then_full_never_heals(self):
-        # Low HP before leaving establishes the old anchor.
+        # Steady epoch first (startup needs fresh readings), then
+        # low HP before leaving establishes the old anchor.
+        self.agent._heal_readings_stable = True
+        self.agent._heal_visibility_uncertain = False
+        self.agent.vitals_policy.readings_stable = True
         self.step(1, make_state(1000.0, hp_percent=50.0))
         self.assertEqual(self.control.heal.call_count, 1)
         self.control.heal.reset_mock()
@@ -211,3 +215,26 @@ class TestTabSwitchTransitionFrame(unittest.TestCase):
         self.assertFalse(frontmost_is_game([other_tab, game]))
         self.assertFalse(frontmost_is_game([panel, game]))
         self.assertFalse(frontmost_is_game([]))
+
+
+class TestStartupEpoch(unittest.TestCase):
+    """Carlos maximised: heal on start at full HP, none in front."""
+
+    def test_startup_requires_fresh_readings(self):
+        control = MagicMock(spec=GameInterface)
+        control.heal.return_value = True
+        agent = MiniBiaAgent(
+            config=BotConfig(
+                bot_mode=BotMode.MANUAL_ASSIST,
+                heal_hp_threshold_percent=75.0,
+                heal_spell_or_item="F5"),
+            perception_source=StubPerception(),
+            game_interface=control)
+        self.assertFalse(agent._heal_readings_stable)
+        self.assertTrue(agent._heal_visibility_uncertain)
+        # One false low reading at full HP never confirms.
+        self.assertFalse(agent._note_heal_candidate(
+            50.0, 1000.0, "foreground", 75.0))
+        self.assertFalse(agent._note_heal_candidate(
+            100.0, 1000.3, "foreground", 75.0))
+        control.heal.assert_not_called()

@@ -252,7 +252,11 @@ class MiniBiaAgent:
         # any HP anchor from before the switch is stale. Healing
         # re-arms only after fresh readings in the new visibility
         # epoch agree; see _note_fresh_heal_reading.
-        self._heal_readings_stable = True
+        # Startup is a new visibility epoch too: Carlos live
+        # 2027-01-01 healed on start at full HP from one false
+        # low maximised reading. Fresh agreeing readings first.
+        self._heal_readings_stable = (
+            self.config.bot_mode is not BotMode.MANUAL_ASSIST)
         self._heal_stable_source = None
         self._heal_stable_count = 0
         self._heal_stable_first_at = None
@@ -264,7 +268,8 @@ class MiniBiaAgent:
         # before a key is posted. One transition frame on return
         # healed at full HP again live 2027-01-01 because the old
         # epoch was still marked stable.
-        self._heal_visibility_uncertain = False
+        self._heal_visibility_uncertain = (
+            self.config.bot_mode is BotMode.MANUAL_ASSIST)
         self._heal_candidate_source = None
         self._heal_candidate_count = 0
         self._heal_candidate_first_at = None
@@ -1307,7 +1312,8 @@ class MiniBiaAgent:
         """Require fresh stable HP readings before healing again."""
         self._mark_heal_visibility_uncertain(reason)
         was_stable = bool(getattr(self, "_heal_readings_stable", True))
-        self._heal_readings_stable = False
+        self._heal_readings_stable = (
+            self.config.bot_mode is not BotMode.MANUAL_ASSIST)
         self._heal_stable_source = None
         self._heal_stable_count = 0
         self._heal_stable_first_at = None
@@ -1454,17 +1460,29 @@ class MiniBiaAgent:
         # foreground game counts as visible here. Background-window
         # readiness must never bless full-screen pixels from the
         # app Jose switched to (full-HP heal on return, live).
-        if getattr(self, '_screen_paused', False) or not self._gate(
-                HEAL, heal_readings_stable=True,
-                game_visible=bool(getattr(
-                    self, "_game_foreground", False))).allowed:
-            return
         hp = float(getattr(vitals, "hp_percent", 100.0))
         mana = float(getattr(vitals, "mana_percent", 100.0))
         now = time.time()
-        if not self._frontmost_game_visible(now):
+        frontmost = self._frontmost_game_visible(now)
+        # On non-macOS frontmost check is a pass-through, not proof
+        # that overrides the tick foreground flag.
+        frontmost_proof = frontmost and (
+            sys.platform == "darwin"
+            or self._frontmost_windows_finder is not None)
+        if not frontmost:
             self._mark_heal_visibility_uncertain(
                 "frontmost_window_not_game", reset_source="foreground")
+            return
+        # Maximised game: tick ROIs shift and quality can call the
+        # foreground game "not foreground" (screen_paused), which
+        # left only the background-window path -- Carlos healed
+        # only after switching away/back. A frontmost Minibia
+        # window plus reliable located bars is foreground proof.
+        if not self._gate(
+                HEAL, heal_readings_stable=True,
+                game_visible=bool(getattr(
+                    self, "_game_foreground", False))
+                or frontmost_proof).allowed:
             return
         stable = self._note_fresh_heal_reading(hp, now, "foreground")
         # Occluded-bar guard (loot container over vitals, live
@@ -1735,7 +1753,10 @@ class MiniBiaAgent:
                 # slow OCR tick (throttled inside). Full-screen
                 # pixels here belong to another app, never heal
                 # from them.
-                if getattr(self, "_screen_paused", False):
+                if getattr(self, "_screen_paused", False) \
+                        and not (sys.platform == "darwin"
+                                 and self._frontmost_game_visible(
+                                     time.time())):
                     try:
                         self._maybe_background_heal_from_fast_thread()
                     except Exception:

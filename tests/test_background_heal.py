@@ -63,6 +63,8 @@ def make_agent(perception, control):
                          heal_hp_threshold_percent=75.0,
                          heal_spell_or_item="F3"),
         perception_source=perception, game_interface=control)
+    agent._heal_readings_stable = True
+    agent._heal_visibility_uncertain = False
     return agent
 
 

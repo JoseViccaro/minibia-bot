@@ -81,13 +81,31 @@ class VitalsDynamicLocateTest(unittest.TestCase):
         self.assertLess(result.confidence, 0.85)
         self.assertFalse(result.hp_bar_seen)
 
-    def test_fixed_roi_still_preferred(self):
+    def test_fixed_roi_still_preferred_when_agreeing(self):
         crop = np.zeros((40, 213, 3), dtype=np.uint8)
-        crop[2:17, :, :] = (200, 70, 60)
-        crop[22:37, :58, :] = MANA_BLUE
+        crop[2:17, :96, :] = (200, 70, 60)
+        crop[22:37, :, :] = MANA_BLUE
         result = HealthDetector().detect_in_frame(make_frame(), crop)
         self.assertEqual(result.source, "roi")
-        self.assertGreater(result.hp_percent, 95)
+        self.assertAlmostEqual(result.hp_percent, 45.0, delta=3.0)
+
+    def test_dynamic_wins_over_disagreeing_fixed_roi(self):
+        # Maximised 15-inch: fixed ROI catches other colours and
+        # reads full HP while the real pair is at 45%.
+        crop = np.zeros((40, 213, 3), dtype=np.uint8)
+        crop[2:17, :, :] = (60, 180, 60)
+        crop[22:37, :, :] = MANA_BLUE
+        result = HealthDetector().detect_in_frame(make_frame(), crop)
+        self.assertEqual(result.source, "dynamic")
+        self.assertAlmostEqual(result.hp_percent, 45.0, delta=2.0)
+
+    def test_cached_geometry_tracks_hp_change(self):
+        detector = HealthDetector()
+        first = detector.detect_in_frame(make_frame(hp_fill=1.0), BAD_ROI)
+        self.assertAlmostEqual(first.hp_percent, 100.0, delta=2.0)
+        second = detector.detect_in_frame(make_frame(hp_fill=0.40), BAD_ROI)
+        self.assertEqual(second.source, "dynamic")
+        self.assertAlmostEqual(second.hp_percent, 40.0, delta=2.0)
 
     def test_diagnostic_logged_once_per_location(self):
         detector = HealthDetector()

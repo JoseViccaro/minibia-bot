@@ -30,6 +30,9 @@ class HealthDetector:
     def __init__(self, critical_hp_threshold: float = 30.0) -> None:
         self.critical_hp_threshold = critical_hp_threshold
         self._last_dynamic_diag: Optional[str] = None
+        self._dynamic_geometry = None
+        self._dynamic_negative_at = 0.0
+        self._dynamic_negative_shape = None
 
     def is_critical_hp(self, hp_percent: float) -> bool:
         """Check if HP percentage triggers the critical threshold."""
@@ -102,26 +105,63 @@ class HealthDetector:
         span, so a partial bar is not over-read.
         """
         fixed = self.detect(vitals_crop) if vitals_crop is not None else None
-        # Both bars or it is not proof the ROI is aligned: maximised
-        # Safari/Chrome/PWA shifts the right column, the fixed ROI
-        # can catch HP-coloured pixels alone (confidence 0.90, mana
-        # read 0% with real mana present -- Carlos 15-inch live
-        # 2027-01-01) and the dynamic pair search never ran. HP-only
-        # fixed reads must cross-check against the whole frame; if
-        # no pair exists (mana truly empty) the fixed read stands.
-        if (fixed is not None and fixed.confidence >= 0.85
-                and fixed.hp_bar_seen and fixed.mana_bar_seen):
-            return fixed
-        dynamic = self._locate_bar_pair(frame)
+        # A both-colours fixed read is not proof the ROI is aligned:
+        # maximised Safari/Chrome/PWA shifts the right column and
+        # the fixed ROI can catch other HP/mana-coloured pixels
+        # (Carlos 15-inch maximised live 2027-01-01: no heal while
+        # attacked in front, heal only after switching away/back,
+        # and a heal at full HP on start). Cross-check against the
+        # located bar pair; the pair wins on disagreement. The
+        # located geometry is cached, so this stays cheap at
+        # fast-heal rates after the first search.
+        dynamic = self._dynamic_vitals(frame)
         self._log_dynamic_diag(frame, vitals_crop, dynamic)
         if dynamic is not None:
-            return dynamic
+            if (fixed is None or fixed.confidence < 0.85
+                    or not fixed.hp_bar_seen
+                    or not fixed.mana_bar_seen
+                    or abs(fixed.hp_percent - dynamic.hp_percent) > 12.0
+                    or abs(fixed.mana_percent
+                           - dynamic.mana_percent) > 12.0):
+                return dynamic
+            return fixed
         if fixed is not None:
             return replace(fixed, source="none")
         return VitalsResult(hp_percent=0.0, mana_percent=0.0,
                             is_critical=True, confidence=0.0,
                             hp_bar_seen=False, mana_bar_seen=False,
                             source="none")
+
+    def _dynamic_vitals(self, frame):
+        """Located pair vitals, cached geometry first."""
+        import time
+        shape = getattr(frame, "shape", None)
+        geo = self._dynamic_geometry
+        if geo is not None and shape is not None \
+                and tuple(shape[:2]) == geo[0]:
+            _, hp_top, hp_bottom, mana_top, mana_bottom, left, right = geo
+            hp_pct = self.parse_hp(frame[hp_top:hp_bottom, left:right])
+            mana_pct = self.parse_mana(
+                frame[mana_top:mana_bottom, left:right])
+            if hp_pct >= 2.0 and mana_pct >= 2.0:
+                return VitalsResult(
+                    hp_percent=hp_pct, mana_percent=mana_pct,
+                    is_critical=self.is_critical_hp(hp_pct),
+                    confidence=0.95, hp_bar_seen=True,
+                    mana_bar_seen=True, source="dynamic",
+                    location=(left, hp_top, right - left,
+                              mana_bottom - hp_top))
+            self._dynamic_geometry = None
+        now = time.monotonic()
+        if (shape is not None
+                and tuple(shape[:2]) == self._dynamic_negative_shape
+                and now - self._dynamic_negative_at < 1.0):
+            return None
+        dynamic = self._locate_bar_pair(frame)
+        if dynamic is None and shape is not None:
+            self._dynamic_negative_shape = tuple(shape[:2])
+            self._dynamic_negative_at = now
+        return dynamic
 
     def _log_dynamic_diag(self, frame, vitals_crop, dynamic) -> None:
         shape = getattr(frame, "shape", None)
@@ -172,14 +212,14 @@ class HealthDetector:
 
         def bands(mask):
             counts = mask.sum(axis=1)
-            min_cols = max(14, int(w * 0.014))
+            min_cols = max(8, int(w * 0.008))
             found, start = [], None
             for y in range(h + 1):
                 active = y < h and counts[y] >= min_cols
                 if active and start is None:
                     start = y
                 elif not active and start is not None:
-                    if 3 <= y - start <= max(16, int(h * 0.06)):
+                    if 3 <= y - start <= max(20, int(h * 0.08)):
                         found.append((start, y))
                     start = None
             return found
@@ -235,10 +275,15 @@ class HealthDetector:
                     best = (score, hp_pct, mana_pct,
                             (left * step, hp_top * step,
                              track_w * step,
-                             (mana_bottom - hp_top) * step))
+                             (mana_bottom - hp_top) * step),
+                            (tuple(frame.shape[:2]),
+                             hp_top * step, hp_bottom * step,
+                             mana_top * step, mana_bottom * step,
+                             left * step, right * step))
         if best is None:
             return None
-        _, hp_pct, mana_pct, location = best
+        _, hp_pct, mana_pct, location, geometry = best
+        self._dynamic_geometry = geometry
         return VitalsResult(
             hp_percent=hp_pct, mana_percent=mana_pct,
             is_critical=self.is_critical_hp(hp_pct), confidence=0.95,

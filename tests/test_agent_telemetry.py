@@ -62,6 +62,8 @@ class TestAgentTelemetryExtraction(unittest.TestCase):
         agent._screen_paused = True
         agent._background_heal_ready = True
         agent._background_heal_reason = "ready"
+        agent._heal_readings_stable = True
+        agent._heal_visibility_uncertain = False
         status = agent.heal_status()
         self.assertTrue(status["ready"])
         self.assertTrue(status["background_heal_ready"])

@@ -121,6 +121,8 @@ class TestHealRules(unittest.TestCase):
                              heal_hp_threshold_percent=80,
                              heal_spell_or_item="F3", heal_rules=RULES),
             perception_source=perception, game_interface=control)
+        agent._heal_readings_stable = True
+        agent._heal_visibility_uncertain = False
         vitals = SimpleNamespace(hp_percent=30.0, mana_percent=90.0)
         agent._game_foreground = False
         agent._fast_heal(vitals)

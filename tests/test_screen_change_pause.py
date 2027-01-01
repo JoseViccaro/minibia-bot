@@ -79,6 +79,9 @@ class TestScreenChangePause(unittest.TestCase):
             game_interface=self.control,
         )
 
+        self.agent._heal_readings_stable = True
+        self.agent._heal_visibility_uncertain = False
+
     def step(self, tick, state):
         self.perception.state = state
         self.agent._step(tick)
