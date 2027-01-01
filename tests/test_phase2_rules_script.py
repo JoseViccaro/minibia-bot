@@ -80,6 +80,19 @@ class TestHealRules(unittest.TestCase):
         d = pol.evaluate(player(hp=70), perms, PerceptionQuality(), now=103.0)
         self.assertEqual((d.spell_or_item, d.rule_name), ("F3", "normal"))
 
+    def test_block_reason_names_repeat_guard_not_missing_rule(self):
+        # Carlos live: F5 pressed at 52.2%, then blocked log said
+        # no_rule_selected despite F5@75% rule. It was repeat guard.
+        pol = VitalsPolicy(VitalsPolicyConfig(
+            heal_hp_threshold_percent=75, heal_rules=(
+                HealRule(name="curación", hotkey="F5",
+                         hp_below_percent=75),)))
+        pol.record_rule_heal("curación", 100.0, 52.2)
+        self.assertIsNone(pol.select_heal_rule(52.2, 61.9, 100.7))
+        self.assertEqual(
+            pol.heal_rule_block_reason(52.2, 61.9, 100.7),
+            "rule_cooldown_or_repeat_guard")
+
     def test_mana_gate_blocks_rule(self):
         pol = VitalsPolicy(VitalsPolicyConfig(
             heal_hp_threshold_percent=80, heal_rules=(

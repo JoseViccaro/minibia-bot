@@ -1304,8 +1304,9 @@ class MiniBiaAgent:
             for r in self.vitals_policy.config.heal_rules
             if getattr(r, "enabled", True)) or "none"
         logger.info(
-            "Heal blocked diag: reason=no_rule_selected hp=%.1f "
+            "Heal blocked diag: reason=%s hp=%.1f "
             "mana=%.1f threshold=%.0f%% key=%s rules=%s",
+            self.vitals_policy.heal_rule_block_reason(hp, mana, now),
             hp, mana, self.config.heal_hp_threshold_percent,
             self.config.heal_spell_or_item, rules)
 
@@ -1533,8 +1534,10 @@ class MiniBiaAgent:
         self.vitals_policy.record_rule_heal(
             rule.name if rule else None, now, hp)
         logger.info(
-            "Heal press: %s (HP %.1f%%, background window pid=%s%s)",
-            spell, hp, window.pid,
+            "Heal press: %s (HP %.1f%%, background window pid=%s "
+            "owner=%s title=%s%s)",
+            spell, hp, window.pid, getattr(window, "owner", "?"),
+            getattr(window, "title", "?"),
             f", rule={rule.name}" if rule else "")
         return True
 

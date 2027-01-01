@@ -70,12 +70,20 @@ def select_game_window(
         if w.layer == 0
         and w.width >= 800 and w.height >= 500
         and "minibia" in (w.title or "").lower()
+        and "vitashield" not in (w.title or "").lower()
         and any(b in (w.owner or "").lower() for b in BROWSER_OWNERS)
     ]
     if not candidates:
         return None
+    # Carlos live 2027-01-01: Minibia PWA and Chrome were both open;
+    # selection flipped between them, F5 went to one pid while the
+    # next capture read the other window and saw no bars. The PWA
+    # owner is the game itself, so it always outranks a browser
+    # window that merely has a Minibia tab/title.
     candidates.sort(
-        key=lambda w: (w.on_screen, w.width * w.height), reverse=True)
+        key=lambda w: (
+            (w.owner or "").strip().lower() == "minibia",
+            w.on_screen, w.width * w.height), reverse=True)
     return candidates[0]
 
 

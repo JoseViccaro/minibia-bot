@@ -289,6 +289,28 @@ class VitalsPolicy:
                     return rule
         return None
 
+    def heal_rule_block_reason(
+        self, hp: float, mana: float, now: float
+    ) -> str:
+        """Why select_heal_rule returned None, for honest diag.
+
+        Carlos live: F5 was pressed, then the log said
+        no_rule_selected at HP 52% with an F5@75% rule present.
+        That was the repeat guard, not missing coverage; naming
+        it wrong sends diagnosis down the wrong path.
+        """
+        matching = [
+            r for r in self._rules if hp <= r.hp_below_percent]
+        if not matching:
+            return "no_rule_covers_hp"
+        mana_ok = [
+            r for r in matching if mana >= r.mana_above_percent]
+        if not mana_ok:
+            return "mana_below_heal_rule"
+        if all(self._rule_cooling(r, now, hp) for r in mana_ok):
+            return "rule_cooldown_or_repeat_guard"
+        return "no_rule_selected"
+
     def record_rule_heal(
         self, rule_name: Optional[str], now: float,
         hp: Optional[float] = None,

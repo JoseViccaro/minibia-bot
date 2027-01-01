@@ -83,6 +83,19 @@ class TestSelectGameWindow(unittest.TestCase):
         tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)
         self.assertIs(select_game_window([other, tab, WINDOW]), WINDOW)
 
+    def test_pwa_owner_beats_larger_chrome_window(self):
+        # Carlos live: Minibia app + Chrome both open, selection
+        # flipped pids and F5 never reached the game he watched.
+        chrome = GameWindow(
+            2, 1237, "Google Chrome",
+            "Minibia — Free Browser Tibia MMORPG",
+            0, 0, 1920, 1117, True)
+        pwa = GameWindow(
+            3, 1757, "Minibia",
+            "Minibia — Free Browser Tibia MMORPG",
+            0, 0, 1470, 950, True)
+        self.assertIs(select_game_window([chrome, pwa]), pwa)
+
     def test_no_guess_without_minibia_title(self):
         tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)
         self.assertIsNone(select_game_window([tab]))
