@@ -388,3 +388,38 @@ class TestLiveFixes20261227(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHealRepeatSafety(unittest.TestCase):
+    def test_same_hotkey_rules_share_cooldown(self):
+        pol = VitalsPolicy(VitalsPolicyConfig(
+            heal_hp_threshold_percent=75,
+            emergency_hp_threshold_percent=40,
+            heal_rules=(
+                HealRule(name="emergency", hotkey="F5",
+                         hp_below_percent=40, priority=0,
+                         cooldown_ms=1000),
+                HealRule(name="normal", hotkey="F5",
+                         hp_below_percent=75, priority=10,
+                         cooldown_ms=2500))))
+        rule = pol.select_heal_rule(35, 100, 0.0)
+        pol.record_rule_heal(rule.name, 0.0, 35)
+        self.assertIsNone(pol.select_heal_rule(50, 100, 1.1))
+
+    def test_no_progress_pauses_repeat_and_names_reason(self):
+        pol = VitalsPolicy(VitalsPolicyConfig(
+            heal_hp_threshold_percent=75,
+            emergency_hp_threshold_percent=40,
+            heal_rules=(HealRule(
+                name="normal", hotkey="F5", hp_below_percent=75,
+                priority=10, cooldown_ms=1000),)))
+        now = 0.0
+        for _ in range(4):
+            rule = pol.select_heal_rule(60, 100, now)
+            self.assertIsNotNone(rule)
+            pol.record_rule_heal(rule.name, now, 60)
+            now += 3.0
+        self.assertTrue(pol.heal_no_progress_blocked(now))
+        self.assertEqual(pol.heal_rule_block_reason(60, 100, now),
+                         "heal_no_progress")
+        self.assertIsNone(pol.select_heal_rule(60, 100, now))

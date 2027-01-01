@@ -124,6 +124,9 @@ class VitalsPolicy:
         self._last_heal_at: Optional[float] = None
         self._last_rule_heal_at: Dict[str, float] = {}
         self._last_rule_heal_hp: Dict[str, float] = {}
+        self._heal_no_progress_count = 0
+        self._heal_no_progress_hp: Optional[float] = None
+        self._heal_no_progress_until = 0.0
         self._last_burn_at: Optional[float] = None
         self._last_reliable_hp: Optional[float] = None
         self._last_reliable_hp_at: Optional[float] = None
@@ -257,11 +260,30 @@ class VitalsPolicy:
     # this window, unless HP is emergency-low or clearly falling.
     REPEAT_GUARD_SECONDS = 2.5
     REPEAT_FALLING_POINTS = 2.0
+    # Jose live 2027-01-01 (Safari): keys worked but never stopped.
+    # If several heals produce no HP rise, the key may be reaching
+    # another window/form or the spell may not be landing. Pause
+    # briefly and say so instead of draining mana forever.
+    NO_PROGRESS_HEALS = 4
+    NO_PROGRESS_RISE_POINTS = 3.0
+    NO_PROGRESS_PAUSE_SECONDS = 6.0
+
+    def heal_no_progress_blocked(self, now: float) -> bool:
+        return now < self._heal_no_progress_until
 
     def _rule_cooling(
         self, rule: Any, now: float, hp: Optional[float] = None
     ) -> bool:
-        last = self._last_rule_heal_at.get(rule.name)
+        if self.heal_no_progress_blocked(now):
+            return True
+        # Emergency + normal rules often share one hotkey. Their
+        # cooldowns must be shared too, or they alternate and the
+        # same key presses far more often than either rule allows.
+        same_key = [r.name for r in self._rules
+                    if r.hotkey == rule.hotkey]
+        stamps = [self._last_rule_heal_at[name] for name in same_key
+                  if name in self._last_rule_heal_at]
+        last = max(stamps) if stamps else None
         if last is None:
             return False
         if now - last < rule.cooldown_ms / 1000.0:
@@ -271,6 +293,10 @@ class VitalsPolicy:
         if hp <= self.config.emergency_hp_threshold_percent:
             return False
         last_hp = self._last_rule_heal_hp.get(rule.name)
+        if last_hp is None:
+            last_hp = next((self._last_rule_heal_hp[name]
+                            for name in same_key
+                            if name in self._last_rule_heal_hp), None)
         if last_hp is not None and hp <= last_hp - self.REPEAT_FALLING_POINTS:
             return False
         return True
@@ -307,6 +333,8 @@ class VitalsPolicy:
             r for r in matching if mana >= r.mana_above_percent]
         if not mana_ok:
             return "mana_below_heal_rule"
+        if self.heal_no_progress_blocked(now):
+            return "heal_no_progress"
         if all(self._rule_cooling(r, now, hp) for r in mana_ok):
             return "rule_cooldown_or_repeat_guard"
         return "no_rule_selected"
@@ -316,10 +344,30 @@ class VitalsPolicy:
         hp: Optional[float] = None,
     ) -> None:
         self._last_heal_at = now
+        if hp is not None:
+            if (self._heal_no_progress_hp is not None
+                    and hp >= self._heal_no_progress_hp
+                    + self.NO_PROGRESS_RISE_POINTS):
+                self._heal_no_progress_count = 1
+            else:
+                self._heal_no_progress_count += 1
+            self._heal_no_progress_hp = hp
+            if self._heal_no_progress_count >= self.NO_PROGRESS_HEALS:
+                self._heal_no_progress_until = (
+                    now + self.NO_PROGRESS_PAUSE_SECONDS)
+                self._heal_no_progress_count = 0
+                self._heal_no_progress_hp = None
         if rule_name:
-            self._last_rule_heal_at[rule_name] = now
-            if hp is not None:
-                self._last_rule_heal_hp[rule_name] = hp
+            rule = next((r for r in self._rules
+                         if r.name == rule_name), None)
+            names = [rule_name]
+            if rule is not None:
+                names = [r.name for r in self._rules
+                         if r.hotkey == rule.hotkey]
+            for name in names:
+                self._last_rule_heal_at[name] = now
+                if hp is not None:
+                    self._last_rule_heal_hp[name] = hp
 
     def evaluate(
         self,
@@ -436,7 +484,9 @@ class VitalsPolicy:
                     # or route movement while a heal is due).
                     top = matching[0]
                     blocked = (
-                        "heal_cooldown"
+                        "heal_no_progress"
+                        if self.heal_no_progress_blocked(timestamp)
+                        else "heal_cooldown"
                         if any(mana >= r.mana_above_percent
                                for r in matching)
                         else "mana_below_heal_rule")

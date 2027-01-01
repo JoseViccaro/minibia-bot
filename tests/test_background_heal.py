@@ -83,6 +83,18 @@ class TestSelectGameWindow(unittest.TestCase):
         tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)
         self.assertIs(select_game_window([other, tab, WINDOW]), WINDOW)
 
+    def test_frontmost_game_window_wins_safari_chrome_pwa(self):
+        # Jose live: Safari watched, PWA open behind; PWA must not
+        # steal F5. CGWindowList order is front-to-back.
+        safari = GameWindow(4, 2000, "Safari",
+                            "Minibia — Free Browser Tibia MMORPG",
+                            0, 0, 1470, 950, True)
+        pwa_behind = GameWindow(3, 1757, "Minibia",
+                                "Minibia — Free Browser Tibia MMORPG",
+                                0, 0, 1470, 950, True)
+        self.assertIs(select_game_window([safari, pwa_behind]), safari)
+        self.assertIs(select_game_window([pwa_behind, safari]), pwa_behind)
+
     def test_pwa_owner_beats_larger_chrome_window(self):
         # Carlos live: Minibia app + Chrome both open, selection
         # flipped pids and F5 never reached the game he watched.
@@ -94,7 +106,8 @@ class TestSelectGameWindow(unittest.TestCase):
             3, 1757, "Minibia",
             "Minibia — Free Browser Tibia MMORPG",
             0, 0, 1470, 950, True)
-        self.assertIs(select_game_window([chrome, pwa]), pwa)
+        self.assertIs(select_game_window([pwa, chrome]), pwa)
+        self.assertIs(select_game_window([chrome, pwa]), chrome)
 
     def test_no_guess_without_minibia_title(self):
         tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)

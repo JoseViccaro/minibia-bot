@@ -66,7 +66,7 @@ def select_game_window(
     than pausing.
     """
     candidates = [
-        w for w in windows
+        (index, w) for index, w in enumerate(windows)
         if w.layer == 0
         and w.width >= 800 and w.height >= 500
         and "minibia" in (w.title or "").lower()
@@ -75,16 +75,14 @@ def select_game_window(
     ]
     if not candidates:
         return None
-    # Carlos live 2027-01-01: Minibia PWA and Chrome were both open;
-    # selection flipped between them, F5 went to one pid while the
-    # next capture read the other window and saw no bars. The PWA
-    # owner is the game itself, so it always outranks a browser
-    # window that merely has a Minibia tab/title.
-    candidates.sort(
-        key=lambda w: (
-            (w.owner or "").strip().lower() == "minibia",
-            w.on_screen, w.width * w.height), reverse=True)
-    return candidates[0]
+    # CGWindowList is front-to-back. Jose live 2027-01-01: Safari
+    # was the game he watched, but an open Minibia PWA always won
+    # selection, so HP was read in Safari while F5 went to the PWA
+    # and repeated because Safari HP never rose. The frontmost
+    # game window wins in Safari, Chrome and PWA alike; never let
+    # one form steal keys from another merely for being installed.
+    candidates.sort(key=lambda item: (not item[1].on_screen, item[0]))
+    return candidates[0][1]
 
 
 # -- CoreGraphics / CoreFoundation via ctypes -----------------------
