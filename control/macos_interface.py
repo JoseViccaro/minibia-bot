@@ -423,7 +423,14 @@ class MacOSGameInterface(GameInterface):
         return self.press_key(self.attack_hotkey, channel="attack")
 
     def heal(self, spell_or_item: str = "default") -> bool:
-        hotkey = self._hotkey_action(spell_or_item) or "F1"
+        hotkey = self._hotkey_action(spell_or_item)
+        if hotkey is None:
+            # Never fall back to F1: an unconfigured heal key must
+            # fail closed, not press whatever lives on F1.
+            logger.warning(
+                "Heal key %r is not a configured F-key; not pressing",
+                spell_or_item)
+            return False
         logger.debug("Executing heal action: %s via %s",
                      spell_or_item, hotkey)
         return self.press_key(hotkey, channel="heal")
@@ -495,7 +502,12 @@ class MacOSGameInterface(GameInterface):
                     prev_pid, bool(restored))
 
     def heal_background(self, spell_or_item: str, pid: int) -> bool:
-        hotkey = self._hotkey_action(spell_or_item) or "F1"
+        hotkey = self._hotkey_action(spell_or_item)
+        if hotkey is None:
+            logger.warning(
+                "Heal key %r is not a configured F-key; not pressing",
+                spell_or_item)
+            return False
         logger.debug("Background heal: %s via %s to pid %s",
                      spell_or_item, hotkey, pid)
         return self.press_key_to_pid(pid, hotkey, channel="heal")

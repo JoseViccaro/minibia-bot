@@ -168,7 +168,7 @@ class TestBattleGrace(unittest.TestCase):
         self.agent = MiniBiaAgent(
             config=BotConfig(
                 bot_mode=BotMode.TARGETING_ONLY,
-                heal_hp_threshold_percent=80.0,
+                heal_hp_threshold_percent=80.0, heal_spell_or_item="F3",
             ),
             perception_source=self.perception,
             game_interface=self.control,

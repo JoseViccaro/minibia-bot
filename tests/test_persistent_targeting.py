@@ -239,6 +239,7 @@ class MockPerception(PerceptionSource):
 
 class TestTargetingAgentIntegration(unittest.TestCase):
     def _agent(self, mode, hostiles, hp=100, timestamp=1000.0, **cfg_kw):
+        cfg_kw.setdefault("heal_spell_or_item", "F3")
         config = BotConfig(bot_mode=mode, max_stuck_ticks=1000, **cfg_kw)
         tiles = [
             Tile(Position(x, y, 7), tile_type=TileType.WALKABLE,
