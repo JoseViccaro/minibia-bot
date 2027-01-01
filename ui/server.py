@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -47,18 +47,23 @@ logger = get_logger("minibia.ui.server")
 #   * state-changing requests with a foreign Origin header are rejected;
 #   * binding to a non-loopback host requires an explicit DASHBOARD_TOKEN.
 # If DASHBOARD_TOKEN is not configured, an ephemeral token is generated per
-# process start and printed once to the local console only (not the log
-# file); the user pastes it into the dashboard UI, which keeps it in
-# sessionStorage. Local processes running as the same user are out of scope.
+# process start. Opening the loopback panel in any local browser creates a
+# short-lived HttpOnly SameSite=Strict session cookie, so nobody has to copy
+# a token between browsers or people. An explicit DASHBOARD_TOKEN keeps the
+# manual-token behaviour. Local processes running as the same user are out
+# of scope.
 # ---------------------------------------------------------------------------
 
 TOKEN_HEADER = "x-dashboard-token"
 WS_AUTH_SUBPROTOCOL_PREFIX = "token."
 WS_PUBLIC_SUBPROTOCOL = "minibia-dashboard"
+LOCAL_SESSION_COOKIE = "vitashield_local_session"
+LOCAL_SESSION_TTL_SECONDS = 12 * 60 * 60
 
 _dashboard_token: Optional[str] = None
 _dashboard_token_explicit: bool = False
 _ephemeral_token_announced: bool = False
+_local_sessions: Dict[str, float] = {}
 
 
 def is_loopback_host(host: str) -> bool:
@@ -88,6 +93,7 @@ def set_dashboard_token(token: Optional[str], explicit: bool = True) -> None:
     _dashboard_token = token
     _dashboard_token_explicit = bool(token) and explicit
     _ephemeral_token_announced = False
+    _local_sessions.clear()
 
 
 def get_dashboard_token() -> str:
@@ -115,6 +121,39 @@ def _token_matches(candidate: Optional[str]) -> bool:
     if not candidate:
         return False
     return secrets.compare_digest(candidate, get_dashboard_token())
+
+
+def _cookie_value(headers: Dict[str, str], name: str) -> Optional[str]:
+    for part in headers.get("cookie", "").split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key == name:
+            return value
+    return None
+
+
+def _local_session_matches(candidate: Optional[str]) -> bool:
+    if not candidate:
+        return False
+    get_dashboard_token()
+    if _dashboard_token_explicit:
+        return False
+    expiry = _local_sessions.get(candidate)
+    if expiry is None:
+        return False
+    if expiry <= time.time():
+        _local_sessions.pop(candidate, None)
+        return False
+    return True
+
+
+def _issue_local_session() -> str:
+    now = time.time()
+    for session, expiry in list(_local_sessions.items()):
+        if expiry <= now:
+            _local_sessions.pop(session, None)
+    session = secrets.token_urlsafe(32)
+    _local_sessions[session] = now + LOCAL_SESSION_TTL_SECONDS
+    return session
 
 
 def _origin_is_local(origin: Optional[str], host_header: Optional[str]) -> bool:
@@ -149,7 +188,8 @@ class DashboardAuthMiddleware:
     """Require the dashboard token on /api/* and API-docs paths.
 
     The index page and static assets stay public: they contain no secrets
-    (the token is entered by the user and kept in sessionStorage).
+    (a loopback browser gets an HttpOnly local-session cookie; an
+    explicit token is entered by the user and kept in sessionStorage).
     """
 
     PROTECTED_PREFIXES = ("/api/", "/docs", "/redoc", "/openapi.json")
@@ -158,7 +198,7 @@ class DashboardAuthMiddleware:
     # fragment (never sent to the server or logs). The page POSTs
     # it here; foreign Origins are still rejected below and the
     # code is consumed on any attempt.
-    PUBLIC_PATHS = frozenset({"/api/local-login"})
+    PUBLIC_PATHS = frozenset({"/api/local-login", "/api/local-session"})
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -181,7 +221,8 @@ class DashboardAuthMiddleware:
         if scope["path"] in self.PUBLIC_PATHS:
             await self.app(scope, receive, send)
             return
-        if not _token_matches(candidate):
+        if not _token_matches(candidate) and not _local_session_matches(
+                _cookie_value(headers, LOCAL_SESSION_COOKIE)):
             await self._reject(send, 401, "Missing or invalid dashboard token.")
             return
         await self.app(scope, receive, send)
@@ -204,6 +245,9 @@ def _websocket_authorized(websocket: WebSocket) -> bool:
     """Token via Sec-WebSocket-Protocol (avoids query strings and logs)."""
     if not _origin_is_local(websocket.headers.get("origin"), websocket.headers.get("host")):
         return False
+    if _local_session_matches(
+            _cookie_value(dict(websocket.headers), LOCAL_SESSION_COOKIE)):
+        return True
     offered = websocket.headers.get("sec-websocket-protocol", "")
     for proto in (p.strip() for p in offered.split(",")):
         if proto.startswith(WS_AUTH_SUBPROTOCOL_PREFIX):
@@ -440,6 +484,51 @@ class UpdateApplyRequest(BaseModel):
 
 class LocalLoginRequest(BaseModel):
     code: str = Field(..., min_length=16, max_length=256)
+
+
+@app.post("/api/local-session")
+async def local_session(request: Request) -> JSONResponse:
+    """Create a browser session for the loopback panel, with no token copy.
+
+    This is deliberately narrow: loopback bind, loopback client and Host,
+    same-origin browser request, and no explicit DASHBOARD_TOKEN. A foreign
+    website or DNS-rebinding name cannot mint a session; an explicit token
+    remains a manual credential for that installation only.
+    """
+    get_dashboard_token()
+    client_host = request.client.host if request.client else ""
+    host_header = request.headers.get("host", "")
+    host_name = urlparse(f"//{host_header}").hostname or ""
+    origin = request.headers.get("origin", "")
+    parsed_origin = urlparse(origin)
+    referer = request.headers.get("referer", "")
+    fetch_site = request.headers.get("sec-fetch-site", "")
+    allowed = (
+        not _dashboard_token_explicit
+        and is_loopback_host(get_config().dashboard_host)
+        and is_loopback_host(client_host)
+        and is_loopback_host(host_name)
+        and parsed_origin.scheme in ("http", "https")
+        and parsed_origin.netloc.lower() == host_header.lower()
+        and (not referer
+             or urlparse(referer).netloc.lower() == host_header.lower())
+        and fetch_site in ("", "same-origin")
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="Abre VitaShield desde Minibia Assist en este ordenador; "
+                   "no compartas claves del panel entre personas.")
+    response = JSONResponse({"local_session": True})
+    response.set_cookie(
+        LOCAL_SESSION_COOKIE,
+        _issue_local_session(),
+        max_age=LOCAL_SESSION_TTL_SECONDS,
+        path="/",
+        httponly=True,
+        samesite="strict",
+    )
+    return response
 
 
 @app.post("/api/local-login")
@@ -928,6 +1017,9 @@ def _bridge_authorized(websocket: WebSocket) -> bool:
     origin = websocket.headers.get("origin", "")
     if origin not in ("https://minibia.com", "https://www.minibia.com"):
         return False
+    if _local_session_matches(
+            _cookie_value(dict(websocket.headers), LOCAL_SESSION_COOKIE)):
+        return True
     offered = websocket.headers.get("sec-websocket-protocol", "")
     for proto in (p.strip() for p in offered.split(",")):
         if proto.startswith(WS_AUTH_SUBPROTOCOL_PREFIX):

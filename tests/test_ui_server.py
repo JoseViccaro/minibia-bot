@@ -317,6 +317,84 @@ class TestDashboardSecurity(unittest.TestCase):
                 ws.send_text("ping")
                 self.assertEqual(ws.receive_text(), "pong")
 
+    def test_loopback_browser_gets_local_session_without_token_copy(self) -> None:
+        set_dashboard_token("ephemeral-test-token", explicit=False)
+        browser = TestClient(
+            app,
+            base_url="http://127.0.0.1:8000",
+            client=("127.0.0.1", 12345),
+        )
+        res = browser.post(
+            "/api/local-session",
+            headers={
+                "Origin": "http://127.0.0.1:8000",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        cookie = res.headers.get("set-cookie", "").lower()
+        self.assertIn("vitashield_local_session=", cookie)
+        self.assertIn("httponly", cookie)
+        self.assertIn("samesite=strict", cookie)
+        self.assertEqual(browser.get("/api/status").status_code, 200)
+        session = browser.cookies.get("vitashield_local_session")
+        self.assertTrue(session)
+        with browser.websocket_connect(
+                "/ws/telemetry",
+                subprotocols=["minibia-dashboard"],
+                headers={
+                    "Cookie": f"vitashield_local_session={session}",
+                    "Origin": "http://127.0.0.1:8000",
+                }) as ws:
+            ws.send_text("ping")
+            self.assertEqual(ws.receive_text(), "pong")
+
+    def test_local_session_rejects_foreign_or_explicit_token_install(self) -> None:
+        set_dashboard_token("ephemeral-test-token", explicit=False)
+        browser = TestClient(
+            app,
+            base_url="http://127.0.0.1:8000",
+            client=("127.0.0.1", 12345),
+        )
+        for headers in (
+            {"Origin": "https://evil.example"},
+            {
+                "Origin": "http://127.0.0.1:8000",
+                "Sec-Fetch-Site": "cross-site",
+            },
+        ):
+            res = browser.post("/api/local-session", headers=headers)
+            self.assertEqual(res.status_code, 403)
+            self.assertNotIn("set-cookie", res.headers)
+
+        rebinding = TestClient(
+            app,
+            base_url="http://evil.example:8000",
+            client=("127.0.0.1", 12345),
+        )
+        res = rebinding.post(
+            "/api/local-session",
+            headers={"Origin": "http://evil.example:8000"},
+        )
+        self.assertEqual(res.status_code, 403)
+
+        set_dashboard_token(TEST_TOKEN, explicit=True)
+        res = browser.post(
+            "/api/local-session",
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        self.assertEqual(res.status_code, 403)
+
+    def test_panel_js_bootstraps_local_session_before_token_prompt(self) -> None:
+        js = (
+            Path(__file__).resolve().parent.parent
+            / "ui" / "static" / "app.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn('fetch("/api/local-session"', js)
+        self.assertIn(
+            "bootstrapLocalLogin().then(bootstrapLocalSession)", js)
+        self.assertIn("No uses la de otra persona", js)
+
     def test_non_loopback_bind_requires_explicit_token(self) -> None:
         with self.assertRaises(RuntimeError):
             validate_dashboard_bind("0.0.0.0", None)

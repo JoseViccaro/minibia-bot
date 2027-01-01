@@ -61,15 +61,23 @@ document.addEventListener("DOMContentLoaded", () => {
     hudMessageLog.style.color = isError ? "var(--accent-red)" : "var(--text-muted)";
   }
 
-  // Dashboard auth token: entered by the user (printed in the server console
-  // when ephemeral, or set via DASHBOARD_TOKEN) and kept only in
-  // sessionStorage. It is never put in a URL.
+  // Local panel session: opening 127.0.0.1 in Safari, Chrome or another
+  // browser creates an HttpOnly cookie, so no token is copied by hand or
+  // shared between people. A manual token is only a fallback for an
+  // installation with an explicit DASHBOARD_TOKEN; it stays in
+  // sessionStorage and is never put in a URL.
   const TOKEN_KEY = "minibiaDashboardToken";
+  let localSessionReady = false;
+  function storedToken() {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    return token ? token.trim() : "";
+  }
   function getToken() {
-    let token = sessionStorage.getItem(TOKEN_KEY);
-    if (!token) {
+    let token = storedToken();
+    if (!token && !localSessionReady) {
       token = window.prompt(
-        "Clave del panel (sale en la consola del servidor o es tu DASHBOARD_TOKEN):"
+        "Clave de TU panel en este ordenador. No uses la de otra persona; " +
+        "si no la tienes, cierra esto y abre Minibia Assist:"
       );
       if (token) sessionStorage.setItem(TOKEN_KEY, token.trim());
     }
@@ -77,6 +85,23 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   function forgetToken() {
     sessionStorage.removeItem(TOKEN_KEY);
+    localSessionReady = false;
+  }
+  async function bootstrapLocalSession() {
+    if (storedToken() || localSessionReady) return localSessionReady;
+    try {
+      const res = await fetch("/api/local-session", { method: "POST" });
+      localSessionReady = res.ok;
+    } catch (e) {
+      localSessionReady = false;
+    }
+    return localSessionReady;
+  }
+  function websocketProtocols() {
+    const token = storedToken();
+    return token
+      ? ["minibia-dashboard", `token.${token}`]
+      : ["minibia-dashboard"];
   }
 
   // Mac app entry: it opens the dashboard with a one-time local
@@ -116,6 +141,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch(endpoint, options);
       if (res.status === 401 && !retried) {
         forgetToken();
+        await bootstrapLocalSession();
         return apiCall(endpoint, method, body, true);
       }
       const data = await res.json();
@@ -351,7 +377,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function connectTelemetryWs() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host || "127.0.0.1:8000";
-    telemetryWs = new WebSocket(`${protocol}//${host}/ws/telemetry`, ["minibia-dashboard", `token.${getToken()}`]);
+    telemetryWs = new WebSocket(`${protocol}//${host}/ws/telemetry`, websocketProtocols());
 
     telemetryWs.onopen = () => {
       logMsg("Panel conectado.");
@@ -367,8 +393,13 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     telemetryWs.onclose = (event) => {
-      if (event.code === 4401) forgetToken();
-      setTimeout(connectTelemetryWs, 2000);
+      if (event.code === 4401) {
+        forgetToken();
+        bootstrapLocalSession().finally(
+          () => setTimeout(connectTelemetryWs, 2000));
+      } else {
+        setTimeout(connectTelemetryWs, 2000);
+      }
     };
 
     telemetryWs.onerror = () => {
@@ -379,7 +410,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function connectStreamWs() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host || "127.0.0.1:8000";
-    streamWs = new WebSocket(`${protocol}//${host}/ws/stream`, ["minibia-dashboard", `token.${getToken()}`]);
+    streamWs = new WebSocket(`${protocol}//${host}/ws/stream`, websocketProtocols());
     streamWs.binaryType = "blob";
 
     streamWs.onopen = () => {
@@ -401,7 +432,10 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     streamWs.onclose = (event) => {
-      if (event.code === 4401) forgetToken();
+      if (event.code === 4401) {
+        forgetToken();
+        bootstrapLocalSession();
+      }
       streamStatus.className = "indicator-dot disconnected";
       streamStatusText.textContent = "Desconectado";
       setTimeout(connectStreamWs, 2000);
@@ -820,7 +854,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Start connections and polling (after the one-time local
   // login exchange, so no token prompt appears from the app).
-  bootstrapLocalLogin().then(() => {
+  bootstrapLocalLogin().then(bootstrapLocalSession).then(() => {
     fetchInitialStatus();
     refreshProfiles();
     refreshRoutes();
