@@ -180,7 +180,7 @@ class TestAgentModeActuationIntegration(unittest.TestCase):
     def test_autonomous_mode_instantiates_windows_interface(self) -> None:
         """AUTONOMOUS uses Windows control on Windows; elsewhere it
         degrades honestly to OBSERVE_ONLY instead of faking active mode."""
-        config = BotConfig(bot_mode=BotMode.AUTONOMOUS)
+        config = BotConfig(bot_mode=BotMode.AUTONOMOUS, heal_spell_or_item="F3")
         agent = MiniBiaAgent(config=config)
         if sys.platform == "win32":
             self.assertIsInstance(agent.control, WindowsGameInterface)
@@ -205,7 +205,7 @@ class TestAgentModeActuationIntegration(unittest.TestCase):
 
     def test_step_actuation_in_autonomous_dispatches_heal(self) -> None:
         """Verify AUTONOMOUS mode dispatches heal when HP is critical."""
-        config = BotConfig(bot_mode=BotMode.AUTONOMOUS, emergency_hp_threshold_percent=50.0)
+        config = BotConfig(bot_mode=BotMode.AUTONOMOUS, emergency_hp_threshold_percent=50.0, heal_spell_or_item="F3")
         mock_control = MagicMock(spec=WindowsGameInterface)
         perception = DummyPerception(hp_pct=20.0)
 

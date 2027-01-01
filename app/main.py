@@ -1218,6 +1218,14 @@ class MiniBiaAgent:
         # here re-checks mode/pause/chat so no caller can forget.
         if not self._gate(HEAL, game_visible=True).allowed:
             return False
+        spell = (spell or "").strip().upper()
+        if spell not in {f"F{i}" for i in range(1, 13)}:
+            # Configured key is the only source; "default"/invalid
+            # fails closed instead of pressing F1 (2027-01-01).
+            logger.warning(
+                "Heal dispatch diag: heal key %r not configured; "
+                "fail closed, no key posted", spell)
+            return False
         if self._effective_mode is BotMode.MANUAL_ASSIST:
             window = self._locate_game_window()
             heal_bg = getattr(self.control, "heal_background", None)
@@ -1290,7 +1298,7 @@ class MiniBiaAgent:
                 return
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return
-            spell = self.config.heal_spell_or_item or "default"
+            spell = self.config.heal_spell_or_item
         if self._dispatch_heal(spell):
             self._last_fast_heal_at = now
             # Share cooldown with the policy so the same tick does
@@ -1452,9 +1460,14 @@ class MiniBiaAgent:
                 return False
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return False
-            spell = self.config.heal_spell_or_item or "default"
+            spell = self.config.heal_spell_or_item
         if not self._gate(HEAL, game_visible=True).allowed:
             self._set_background_state("gated", detail=detail)
+            return False
+        if (spell or "").strip().upper() not in {
+                f"F{i}" for i in range(1, 13)}:
+            self._set_background_state(
+                "heal_key_not_configured", detail=detail)
             return False
         heal_bg = getattr(self.control, "heal_background", None)
         if heal_bg is None or not heal_bg(spell, int(window.pid)):
@@ -1718,7 +1731,7 @@ class MiniBiaAgent:
                     vitals = replace(vitals, executable=False,
                                      blocked_reason="game_not_foreground")
                 if vitals.executable and self._dispatch_heal(
-                    vitals.spell_or_item or "default"
+                    vitals.spell_or_item
                 ):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
@@ -1828,7 +1841,7 @@ class MiniBiaAgent:
                     reason=f"Healing: HP {game_state.player.hp_percentage:.1f}% ({vitals.reason})",
                 )
             if vitals.executable:
-                if self._dispatch_heal(vitals.spell_or_item or "default"):
+                if self._dispatch_heal(vitals.spell_or_item):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
                         "Heal press: %s (HP %.1f%%%s)",

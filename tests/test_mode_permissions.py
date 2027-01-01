@@ -127,7 +127,7 @@ def make_agent(mode: BotMode, state: GameState, created=None, **config_kw):
     created = created if created is not None else []
     config = BotConfig(
         bot_mode=mode,
-        emergency_hp_threshold_percent=30.0,
+        emergency_hp_threshold_percent=30.0, heal_spell_or_item="F3",
         max_stuck_ticks=config_kw.pop("max_stuck_ticks", 20),
         **config_kw,
     )
@@ -363,7 +363,7 @@ class TestDegradation(unittest.TestCase):
 
     def test_agent_degrades_instead_of_faking_active_mode(self) -> None:
         agent = MiniBiaAgent(
-            config=BotConfig(bot_mode=BotMode.CAVEBOT),
+            config=BotConfig(bot_mode=BotMode.CAVEBOT, heal_spell_or_item="F3"),
             perception_source=StubPerception(make_state(hp=20)),
             control_factory=lambda mode: create_game_interface(mode, platform="linux"),
         )
