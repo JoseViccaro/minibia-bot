@@ -198,6 +198,36 @@ class TestBackgroundHeal(unittest.TestCase):
         self.assertEqual(self.agent._background_heal_reason,
                          "vitals_unreliable")
 
+    def test_large_frame_fixed_roi_false_hp_no_key(self):
+        # Carlos 15-inch maximised live 2027-01-01: background
+        # 1920x1205 fixed ROI read HP 57.2% stable while the
+        # foreground read 100%. Large background frames require
+        # the dynamically located bar pair.
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=57.2, mana_percent=80.0, confidence=0.95,
+                hp_bar_seen=True, source="roi"))
+        frame = np.zeros((1205, 1920, 3), dtype=np.uint8)
+        self.agent._background_window_capture = lambda: (WINDOW, frame)
+        self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_not_called()
+        self.assertEqual(self.agent._background_heal_reason,
+                         "vitals_unreliable")
+
+    def test_large_frame_dynamic_bars_still_heal(self):
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=50.0, mana_percent=80.0, confidence=0.95,
+                hp_bar_seen=True, source="dynamic"))
+        frame = np.zeros((1205, 1920, 3), dtype=np.uint8)
+        self.agent._background_window_capture = lambda: (WINDOW, frame)
+        self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_called_once_with("F3", 777)
+
     def test_chat_unlocked_no_key(self):
         # Foreground-known chat state gates background healing:
         # switching app cannot unlock the game chat.

@@ -1483,7 +1483,16 @@ class MiniBiaAgent:
                 # path is untouched.
                 vitals_reliable=(vitals.confidence >= 0.85
                                  and getattr(vitals, "source", "roi")
-                                 != "none"),
+                                 != "none"
+                                 # Carlos 15-inch maximised live
+                                 # 2027-01-01: 1920x1205 background
+                                 # fixed ROI invented HP 57.2% while
+                                 # foreground read 100%. Large frames
+                                 # need the located bar pair; Jose's
+                                 # 1470-wide path is unchanged.
+                                 and (fw < 1800
+                                      or getattr(vitals, "source",
+                                                 "roi") == "dynamic")),
                 hp_bar_seen=bool(vitals.hp_bar_seen)).allowed:
             if was_ready:
                 self._disarm_heal_readings("background_vitals_lost")
