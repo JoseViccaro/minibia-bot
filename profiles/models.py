@@ -328,6 +328,30 @@ class CharacterProfile:
             raise ProfileError(
                 "emergency_hp_threshold_percent must be <= "
                 "heal_hp_threshold_percent")
+        # Wizard-generated rules are derived from heal_hotkey +
+        # thresholds, never an independent source: the simple editor
+        # changed heal_hotkey while preserving stored rules, so a
+        # profile saying F5 kept sending the rules' old F1 (Golio,
+        # live 2026-12-31).  Syncing here also migrates profiles
+        # already stored stale, on load, with no re-edit needed.
+        synced_rules = []
+        for rule in self.heal_rules:
+            if rule.name == "curación":
+                # Derived wizard rule: a stored enabled=False left
+                # only the 40% emergency rule active, so Golio at
+                # 73.6/65.4/60.4/40.6% never healed under a green
+                # banner (Carlos, 2027-01-01). It is not an
+                # independent switch; migrate it back on.
+                rule = replace(
+                    rule, hotkey=self.heal_hotkey, enabled=True,
+                    hp_below_percent=self.heal_hp_threshold_percent)
+            elif rule.name == "curación de emergencia":
+                rule = replace(
+                    rule, hotkey=self.heal_hotkey, enabled=True,
+                    hp_below_percent=(
+                        self.emergency_hp_threshold_percent))
+            synced_rules.append(rule)
+        object.__setattr__(self, "heal_rules", tuple(synced_rules))
         heal_names = [r.name for r in self.heal_rules]
         if len(heal_names) != len(set(heal_names)):
             raise ProfileError(f"duplicate heal rule names: {heal_names}")

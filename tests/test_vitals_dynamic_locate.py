@@ -81,13 +81,22 @@ class VitalsDynamicLocateTest(unittest.TestCase):
         self.assertLess(result.confidence, 0.85)
         self.assertFalse(result.hp_bar_seen)
 
-    def test_fixed_roi_still_preferred(self):
+    def test_fixed_roi_still_preferred_when_agreeing(self):
         crop = np.zeros((40, 213, 3), dtype=np.uint8)
-        crop[2:17, :, :] = (200, 70, 60)
-        crop[22:37, :58, :] = MANA_BLUE
+        crop[2:17, :96, :] = (200, 70, 60)
+        crop[22:37, :, :] = MANA_BLUE
         result = HealthDetector().detect_in_frame(make_frame(), crop)
         self.assertEqual(result.source, "roi")
-        self.assertGreater(result.hp_percent, 95)
+        self.assertAlmostEqual(result.hp_percent, 45.0, delta=3.0)
+
+
+    def test_cached_geometry_tracks_hp_change(self):
+        detector = HealthDetector()
+        first = detector.detect_in_frame(make_frame(hp_fill=1.0), BAD_ROI)
+        self.assertAlmostEqual(first.hp_percent, 100.0, delta=2.0)
+        second = detector.detect_in_frame(make_frame(hp_fill=0.40), BAD_ROI)
+        self.assertEqual(second.source, "dynamic")
+        self.assertAlmostEqual(second.hp_percent, 40.0, delta=2.0)
 
     def test_diagnostic_logged_once_per_location(self):
         detector = HealthDetector()
@@ -104,3 +113,54 @@ class VitalsDynamicLocateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VitalsMaximisedWindowTest(unittest.TestCase):
+    """Maximised (not fullscreen) Safari/Chrome/PWA, 13 and 15 inch.
+
+    Jose live 2027-01-01: maximising the game window stopped the
+    bot acting on his Mac; Carlos (15-inch) plays maximised. The
+    fixed ROI shifts off the bars; the pair must still be found
+    wherever the right column landed, at either display size.
+    """
+
+    def test_maximised_sizes_find_pair(self):
+        cases = [
+            # (frame w, h, bar x, bar y, track w, bar h)
+            (1470, 956, 1245, 300, 213, 14),    # 13-inch maximised
+            (1728, 1117, 1480, 340, 225, 15),   # 15-inch maximised
+            (1920, 1117, 1650, 340, 240, 16),   # 15-inch Chrome frame
+            (1470, 956, 1245, 246, 213, 14),    # fullscreen PWA
+        ]
+        for w, h, x, y, tw, bh in cases:
+            with self.subTest(frame=f"{w}x{h}"):
+                frame = make_frame(width=w, height=h, bar_x=x,
+                                   bar_y=y, track_w=tw, bar_h=bh,
+                                   hp_fill=0.60, mana_fill=0.40)
+                result = HealthDetector().detect_in_frame(
+                    frame, BAD_ROI)
+                self.assertEqual(result.source, "dynamic")
+                self.assertAlmostEqual(result.hp_percent, 60.0,
+                                       delta=3.0)
+                self.assertAlmostEqual(result.mana_percent, 40.0,
+                                       delta=3.0)
+
+    def test_hp_only_fixed_roi_cross_checks_dynamic(self):
+        # Maximised ROI catches HP colour alone, mana reads 0 with
+        # real mana in frame: fixed must not win over the pair.
+        frame = make_frame(width=1728, height=1117, bar_x=1480,
+                           bar_y=340, track_w=225, bar_h=15,
+                           hp_fill=0.60, mana_fill=0.40)
+        crop = np.zeros((44, 213, 3), dtype=np.uint8)
+        crop[:, :] = PANEL
+        crop[2:20, :150, :] = (60, 180, 60)  # HP green, no mana
+        result = HealthDetector().detect_in_frame(frame, crop)
+        self.assertEqual(result.source, "dynamic")
+        self.assertAlmostEqual(result.mana_percent, 40.0, delta=3.0)
+
+    def test_no_pair_anywhere_fails_closed(self):
+        frame = np.zeros((1117, 1728, 3), dtype=np.uint8)
+        frame[:, :] = PANEL
+        result = HealthDetector().detect_in_frame(frame, BAD_ROI)
+        self.assertEqual(result.source, "none")
+        self.assertLess(result.confidence, 0.85)

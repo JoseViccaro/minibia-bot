@@ -99,9 +99,9 @@ python -m app.main --dashboard
 
 This opens `http://127.0.0.1:8000` in your browser (override with
 `--host`/`--port` or `DASHBOARD_HOST`/`DASHBOARD_PORT` in `.env`).
-The dashboard requires an auth token: if `DASHBOARD_TOKEN` is unset, an
-ephemeral token is printed in the server console at startup — paste it
-into the dashboard when prompted. See
+If `DASHBOARD_TOKEN` is unset, opening the loopback dashboard in a local
+browser creates an HttpOnly local-session cookie automatically; no token
+has to be copied between browsers or people. See
 [Dashboard security](#dashboard-security).
 
 ### VitaShield app (macOS, no Terminal)
@@ -452,8 +452,12 @@ The dashboard API and WebSockets require an auth token; CORS is limited to
 loopback origins and foreign-`Origin` control requests are rejected.
 
 - By default it binds to `127.0.0.1` and, if `DASHBOARD_TOKEN` is unset,
-  prints an ephemeral token in the server console at startup. Paste it into
-  the dashboard when prompted (it is kept in `sessionStorage`, never in a URL).
+  a same-origin loopback browser request creates a 12-hour HttpOnly
+  `SameSite=Strict` local-session cookie. Foreign origins, cross-site
+  fetches and non-loopback Host names cannot mint that session, so opening
+  the panel in Safari after using Chrome does not ask for a copied token.
+  Each computer has its own session; never share a dashboard token between
+  people.
 - Set `DASHBOARD_TOKEN` in `.env` for a fixed token (letters, digits and
   `. _ ~ -` only). It is **required** if `DASHBOARD_HOST` is not loopback;
   the server refuses to start otherwise. Prefer keeping it on loopback:

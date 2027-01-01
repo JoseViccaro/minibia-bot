@@ -63,6 +63,8 @@ def make_agent(perception, control):
                          heal_hp_threshold_percent=75.0,
                          heal_spell_or_item="F3"),
         perception_source=perception, game_interface=control)
+    agent._heal_readings_stable = True
+    agent._heal_visibility_uncertain = False
     return agent
 
 
@@ -82,6 +84,32 @@ class TestSelectGameWindow(unittest.TestCase):
                            1470, 956, True)
         tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)
         self.assertIs(select_game_window([other, tab, WINDOW]), WINDOW)
+
+    def test_frontmost_game_window_wins_safari_chrome_pwa(self):
+        # Jose live: Safari watched, PWA open behind; PWA must not
+        # steal F5. CGWindowList order is front-to-back.
+        safari = GameWindow(4, 2000, "Safari",
+                            "Minibia — Free Browser Tibia MMORPG",
+                            0, 0, 1470, 950, True)
+        pwa_behind = GameWindow(3, 1757, "Minibia",
+                                "Minibia — Free Browser Tibia MMORPG",
+                                0, 0, 1470, 950, True)
+        self.assertIs(select_game_window([safari, pwa_behind]), safari)
+        self.assertIs(select_game_window([pwa_behind, safari]), pwa_behind)
+
+    def test_pwa_owner_beats_larger_chrome_window(self):
+        # Carlos live: Minibia app + Chrome both open, selection
+        # flipped pids and F5 never reached the game he watched.
+        chrome = GameWindow(
+            2, 1237, "Google Chrome",
+            "Minibia — Free Browser Tibia MMORPG",
+            0, 0, 1920, 1117, True)
+        pwa = GameWindow(
+            3, 1757, "Minibia",
+            "Minibia — Free Browser Tibia MMORPG",
+            0, 0, 1470, 950, True)
+        self.assertIs(select_game_window([pwa, chrome]), pwa)
+        self.assertIs(select_game_window([chrome, pwa]), chrome)
 
     def test_no_guess_without_minibia_title(self):
         tab = GameWindow(2, 20, "Safari", "YouTube", 0, 0, 1470, 956, True)
@@ -152,6 +180,53 @@ class TestBackgroundHeal(unittest.TestCase):
             lambda: (WINDOW, frame_with_hp()))
         self.step_lost()
         self.control.heal_background.assert_not_called()
+
+    def test_unlocated_bars_false_hp_no_key(self):
+        # Maximised live 2027-01-01: dynamic pair not found
+        # (source="none") yet fixed ROI read HP 53.1% at 0.90
+        # and background activated/healed at real HP 100%.
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=53.1, mana_percent=0.0, confidence=0.90,
+                hp_bar_seen=True, source="none"))
+        self.agent._background_window_capture = (
+            lambda: (WINDOW, frame_with_hp()))
+        self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_not_called()
+        self.assertEqual(self.agent._background_heal_reason,
+                         "vitals_unreliable")
+
+    def test_large_frame_fixed_roi_false_hp_no_key(self):
+        # Carlos 15-inch maximised live 2027-01-01: background
+        # 1920x1205 fixed ROI read HP 57.2% stable while the
+        # foreground read 100%. Large background frames require
+        # the dynamically located bar pair.
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=57.2, mana_percent=80.0, confidence=0.95,
+                hp_bar_seen=True, source="roi"))
+        frame = np.zeros((1205, 1920, 3), dtype=np.uint8)
+        self.agent._background_window_capture = lambda: (WINDOW, frame)
+        self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_not_called()
+        self.assertEqual(self.agent._background_heal_reason,
+                         "vitals_unreliable")
+
+    def test_large_frame_dynamic_bars_still_heal(self):
+        import perception.health_detector as hd
+        hd.HealthDetector = lambda: SimpleNamespace(
+            detect_in_frame=lambda frame, crop=None: SimpleNamespace(
+                hp_percent=50.0, mana_percent=80.0, confidence=0.95,
+                hp_bar_seen=True, source="dynamic"))
+        frame = np.zeros((1205, 1920, 3), dtype=np.uint8)
+        self.agent._background_window_capture = lambda: (WINDOW, frame)
+        self.step_lost()
+        self.step_lost(ts=1001.0, tick=2)
+        self.control.heal_background.assert_called_once_with("F3", 777)
 
     def test_chat_unlocked_no_key(self):
         # Foreground-known chat state gates background healing:

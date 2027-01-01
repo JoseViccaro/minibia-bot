@@ -88,7 +88,7 @@ class TestReturnToGameDoesNotHealAtFullHp(unittest.TestCase):
         status = self.agent.heal_status()
         self.assertFalse(status["ready"])
         self.assertIn(
-            "Confirmando tu vida tras volver al juego.",
+            "Confirmando tu vida tras volver al juego (1/3).",
             [b["message"] for b in status["blockers"]])
         self.step(4, make_state(1004.3, hp_percent=100.0))
         self.step(5, make_state(1004.7, hp_percent=100.0))
@@ -96,6 +96,29 @@ class TestReturnToGameDoesNotHealAtFullHp(unittest.TestCase):
         self.control.heal.assert_not_called()
         self.control.heal_background.assert_not_called()
         self.assertTrue(self.agent.heal_status()["ready"])
+
+    def test_stale_tick_reading_does_not_rewind_confirmation(self):
+        # Carlos live 2027-01-01 (15", maximizado): foreground
+        # readings alternated 73.6/82.9 and confirmation bounced
+        # 1/3-2/3 with negative span, never stable. The slow tick
+        # notes readings timestamped ~0.9s before the fast
+        # thread's; those stale notes rewound the counter.
+        agent = self.agent
+        agent._disarm_heal_readings("game_foreground_returned")
+        # Fast thread readings (newer timestamps).
+        self.assertFalse(agent._note_fresh_heal_reading(
+            73.6, 2000.0, "foreground"))
+        # Stale tick reading from before that capture.
+        self.assertFalse(agent._note_fresh_heal_reading(
+            73.6, 1999.1, "foreground"))
+        self.assertFalse(agent._note_fresh_heal_reading(
+            82.9, 2000.4, "foreground"))
+        self.assertFalse(agent._note_fresh_heal_reading(
+            73.6, 1999.5, "foreground"))
+        # Third fresh fast reading completes confirmation.
+        self.assertTrue(agent._note_fresh_heal_reading(
+            82.8, 2001.2, "foreground"))
+        self.assertTrue(agent._heal_readings_stable)
 
     def test_fast_heal_never_uses_background_readiness(self):
         # The fast thread reads full-screen pixels; background

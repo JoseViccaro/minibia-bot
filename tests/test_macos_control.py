@@ -33,10 +33,12 @@ class TestMacOSInterface(unittest.TestCase):
             (KEY_CODES["F3"], False, EVENT_FLAG_SECONDARY_FN),
         ])
 
-    def test_heal_default_falls_back_to_f1(self):
+    def test_heal_default_fails_closed_never_f1(self):
+        # Configured key is the only source (2027-01-01): an
+        # unconfigured heal key presses nothing, never F1.
         iface, events = make_interface()
-        self.assertTrue(iface.heal("default"))
-        self.assertEqual(events[0], (KEY_CODES["F1"], True, EVENT_FLAG_SECONDARY_FN))
+        self.assertFalse(iface.heal("default"))
+        self.assertEqual(events, [])
 
     def test_cast_spell_f6_and_name_rejected(self):
         iface, events = make_interface()

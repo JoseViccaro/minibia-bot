@@ -237,7 +237,7 @@ def make_state(quality, hp=20, hostiles=None):
 
 class TestAgentFailClosed(unittest.TestCase):
     def setUp(self):
-        self.config = BotConfig(bot_mode=BotMode.AUTONOMOUS, max_stuck_ticks=50)
+        self.config = BotConfig(bot_mode=BotMode.AUTONOMOUS, max_stuck_ticks=50, heal_spell_or_item="F3")
         self.control = MagicMock(spec=GameInterface)
         self.hostile = Entity(
             id="m1", name="Rat", position=Position(101, 100, 7),

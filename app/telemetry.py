@@ -50,6 +50,29 @@ class AgentTelemetry:
         from app.health import blocker
 
         blockers: List[Dict[str, str]] = []
+        heal_key = (
+            getattr(agent.config, "heal_spell_or_item", "") or ""
+        ).strip().upper()
+        if heal_key not in {f"F{i}" for i in range(1, 13)}:
+            blockers.append(blocker(
+                "heal_key_not_configured",
+                "Tecla de curación sin configurar.",
+                "Configura tu personaje con su tecla de curación "
+                "(F1 a F12); sin tecla no pulso nada."))
+        rules = [r for r in getattr(
+            agent.config, "heal_rules", ()) if getattr(r, "enabled", True)]
+        threshold = float(getattr(
+            agent.config, "heal_hp_threshold_percent", 0.0) or 0.0)
+        if rules and max(
+                float(r.hp_below_percent) for r in rules) < threshold:
+            # Green must mean the configured threshold can actually
+            # fire a rule (Carlos: F5@90% shown, only a 40% rule
+            # active, stable HP below 90% and no key sent).
+            blockers.append(blocker(
+                "heal_rule_below_threshold",
+                "Tu regla de curación no cubre tu umbral.",
+                "Guarda tu personaje otra vez con su tecla y "
+                "umbral; hasta entonces no doy la curación por lista."))
         if not agent.permissions.can_heal:
             blockers.append(blocker(
                 "mode",
@@ -115,12 +138,23 @@ class AgentTelemetry:
         if not getattr(agent, "_heal_readings_stable", True) and (
                 getattr(agent, "_game_foreground", False)
                 or getattr(agent, "_background_heal_ready", False)):
+            # Progress, not a mystery wait: Jose asked why green
+            # takes so long (2027-01-01).  Count/required come
+            # from the same stabilization gate that blocks.
+            source = getattr(agent, "_heal_stable_source", None)
+            requirements = getattr(
+                agent, "_HEAL_STABLE_REQUIREMENTS", {})
+            required = requirements.get(source, (3, 0.6))[0]
+            count = min(
+                getattr(agent, "_heal_stable_count", 0), required)
+            where = (
+                "en segundo plano"
+                if getattr(agent, "_background_heal_ready", False)
+                and not getattr(agent, "_game_foreground", False)
+                else "tras volver al juego")
             blockers.append(blocker(
                 "heal_readings_stabilizing",
-                ("Confirmando tu vida en segundo plano."
-                 if getattr(agent, "_background_heal_ready", False)
-                 and not getattr(agent, "_game_foreground", False)
-                 else "Confirmando tu vida tras volver al juego."),
+                f"Confirmando tu vida {where} ({count}/{required}).",
                 "Espera un instante; no curo sobre lecturas "
                 "de la transición."))
         if agent._chat_input_active:
@@ -158,6 +192,7 @@ class AgentTelemetry:
         return {
             "ready": not blockers,
             "blockers": blockers,
+            "heal_key": heal_key,
             "mode": agent._effective_mode.value,
             "last_tick_at": agent._last_tick_at,
             "background_heal_ready": bool(getattr(

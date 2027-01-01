@@ -66,17 +66,47 @@ def select_game_window(
     than pausing.
     """
     candidates = [
-        w for w in windows
+        (index, w) for index, w in enumerate(windows)
         if w.layer == 0
         and w.width >= 800 and w.height >= 500
         and "minibia" in (w.title or "").lower()
+        and "vitashield" not in (w.title or "").lower()
         and any(b in (w.owner or "").lower() for b in BROWSER_OWNERS)
     ]
     if not candidates:
         return None
-    candidates.sort(
-        key=lambda w: (w.on_screen, w.width * w.height), reverse=True)
-    return candidates[0]
+    # CGWindowList is front-to-back. Jose live 2027-01-01: Safari
+    # was the game he watched, but an open Minibia PWA always won
+    # selection, so HP was read in Safari while F5 went to the PWA
+    # and repeated because Safari HP never rose. The frontmost
+    # game window wins in Safari, Chrome and PWA alike; never let
+    # one form steal keys from another merely for being installed.
+    candidates.sort(key=lambda item: (not item[1].on_screen, item[0]))
+    return candidates[0][1]
+
+
+def is_game_window(window: Optional[GameWindow]) -> bool:
+    """True only for a plausible Minibia browser/PWA window."""
+    return bool(
+        window is not None and window.layer == 0
+        and window.width >= 800 and window.height >= 500
+        and "minibia" in (window.title or "").lower()
+        and "vitashield" not in (window.title or "").lower()
+        and any(b in (window.owner or "").lower()
+                for b in BROWSER_OWNERS))
+
+
+def frontmost_is_game(windows: Sequence[GameWindow]) -> bool:
+    """True only when the frontmost normal window is the game.
+
+    CGWindowList is front-to-back. Switching to another tab in the
+    same browser changes that window's title, so a Minibia window
+    elsewhere in the list must not bless full-screen pixels from
+    the other tab (Jose live 2027-01-01: heal on return at full HP).
+    """
+    front = next((w for w in windows
+                  if w.layer == 0 and w.on_screen), None)
+    return is_game_window(front)
 
 
 # -- CoreGraphics / CoreFoundation via ctypes -----------------------

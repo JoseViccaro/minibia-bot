@@ -383,6 +383,36 @@ class MiniBiaAgent:
             self.config.player_character_name,
         )
 
+    def apply_heal_settings(self, config: BotConfig) -> None:
+        """Hot-apply heal key/thresholds of the confirmed character.
+
+        Same character, same layout, same mode: only the heal key
+        and thresholds change, so readings stay valid and nothing
+        pauses or disarms.  Jose, 2027-01-01: changing the key
+        forced the whole confirm + Iniciar process again before
+        the banner went green.  A character/layout/mode change
+        still goes through apply_profile_config() + confirmation.
+        """
+        self.config = replace(
+            self.config,
+            heal_spell_or_item=config.heal_spell_or_item,
+            heal_hp_threshold_percent=(
+                config.heal_hp_threshold_percent),
+            emergency_hp_threshold_percent=(
+                config.emergency_hp_threshold_percent),
+            heal_rules=config.heal_rules,
+        )
+        # Keep cooldowns and the stable-readings verdict: only the
+        # policy config is swapped, not the policy itself.
+        self.vitals_policy.config = self.config.vitals_config
+        logger.info(
+            "Heal settings applied in place: heal=%s@%.0f%% "
+            "emergency@%.0f%% (character/mode/readings unchanged)",
+            self.config.heal_spell_or_item,
+            self.config.heal_hp_threshold_percent,
+            self.config.emergency_hp_threshold_percent,
+        )
+
     # -- Dashboard telemetry (app/telemetry.py) ----------------------
     # Thin delegates: the read-only panel view lives in
     # AgentTelemetry; names/signatures unchanged for the
@@ -1177,6 +1207,14 @@ class MiniBiaAgent:
         required_count, required_span = self._HEAL_STABLE_REQUIREMENTS[source]
         last_at = self._heal_stable_last_at
         last_hp = self._heal_stable_last_hp
+        if last_at is not None and now < last_at:
+            # Carlos live 2027-01-01 (15"): the slow tick notes a
+            # reading timestamped at capture start, ~0.9s before
+            # the fast thread's newer reading. Counting it rewound
+            # last_at, made span negative and kept confirmation
+            # bouncing 1/3-2/3 forever. A stale reading carries no
+            # new evidence: ignore it without touching the count.
+            return False
         restart = (
             self._heal_stable_source != source
             or last_at is None or last_hp is None
@@ -1218,6 +1256,14 @@ class MiniBiaAgent:
         # here re-checks mode/pause/chat so no caller can forget.
         if not self._gate(HEAL, game_visible=True).allowed:
             return False
+        spell = (spell or "").strip().upper()
+        if spell not in {f"F{i}" for i in range(1, 13)}:
+            # Configured key is the only source; "default"/invalid
+            # fails closed instead of pressing F1 (2027-01-01).
+            logger.warning(
+                "Heal dispatch diag: heal key %r not configured; "
+                "fail closed, no key posted", spell)
+            return False
         if self._effective_mode is BotMode.MANUAL_ASSIST:
             window = self._locate_game_window()
             heal_bg = getattr(self.control, "heal_background", None)
@@ -1246,6 +1292,30 @@ class MiniBiaAgent:
                     "Heal dispatch diag: game window pid unknown; "
                     "global post fallback (pid=0)")
         return bool(self.control.heal(spell))
+
+    def _log_heal_rule_blocked(self, hp, mana, now) -> None:
+        """One throttled diag line when HP is due but no rule fires.
+
+        Carlos live: stable readings below threshold and no Heal
+        press/dispatch line at all, so the log could not separate
+        rule coverage, mana gate and cooldown.
+        """
+        if hp > self.config.heal_hp_threshold_percent:
+            return
+        last = getattr(self, "_heal_rule_block_logged_at", 0.0)
+        if now - last < 5.0:
+            return
+        self._heal_rule_block_logged_at = now
+        rules = ",".join(
+            f"{r.name}:{r.hotkey}@{r.hp_below_percent:.0f}%"
+            f"/mana>={r.mana_above_percent:.0f}%"
+            for r in self.vitals_policy.config.heal_rules
+            if getattr(r, "enabled", True)) or "none"
+        logger.info(
+            "Heal blocked diag: reason=no_rule_selected hp=%.1f "
+            "mana=%.1f threshold=%.0f%% key=%s rules=%s",
+            hp, mana, self.config.heal_hp_threshold_percent,
+            self.config.heal_spell_or_item, rules)
 
     def _fast_heal(self, vitals) -> None:
         """Heal as soon as vitals decode, before battle/chat OCR.
@@ -1283,6 +1353,7 @@ class MiniBiaAgent:
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)
         if self.vitals_policy.config.heal_rules:
             if rule is None:
+                self._log_heal_rule_blocked(hp, mana, now)
                 return
             spell = rule.hotkey
         else:
@@ -1290,7 +1361,7 @@ class MiniBiaAgent:
                 return
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return
-            spell = self.config.heal_spell_or_item or "default"
+            spell = self.config.heal_spell_or_item
         if self._dispatch_heal(spell):
             self._last_fast_heal_at = now
             # Share cooldown with the policy so the same tick does
@@ -1413,7 +1484,23 @@ class MiniBiaAgent:
             return False
         if not self._gate(
                 HEAL, game_visible=True, heal_readings_stable=True,
-                vitals_reliable=vitals.confidence >= 0.85,
+                # Maximised window: fixed ROI can invent HP 53.1%
+                # while dynamic pair is not found (source="none",
+                # Jose live 2027-01-01, foreground HP 100%).
+                # Background must fail closed then; foreground
+                # path is untouched.
+                vitals_reliable=(vitals.confidence >= 0.85
+                                 and getattr(vitals, "source", "roi")
+                                 != "none"
+                                 # Carlos 15-inch maximised live
+                                 # 2027-01-01: 1920x1205 background
+                                 # fixed ROI invented HP 57.2% while
+                                 # foreground read 100%. Large frames
+                                 # need the located bar pair; Jose's
+                                 # 1470-wide path is unchanged.
+                                 and (fw < 1800
+                                      or getattr(vitals, "source",
+                                                 "roi") == "dynamic")),
                 hp_bar_seen=bool(vitals.hp_bar_seen)).allowed:
             if was_ready:
                 self._disarm_heal_readings("background_vitals_lost")
@@ -1445,6 +1532,7 @@ class MiniBiaAgent:
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)
         if self.vitals_policy.config.heal_rules:
             if rule is None:
+                self._log_heal_rule_blocked(hp, mana, now)
                 return False
             spell = rule.hotkey
         else:
@@ -1452,9 +1540,14 @@ class MiniBiaAgent:
                 return False
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return False
-            spell = self.config.heal_spell_or_item or "default"
+            spell = self.config.heal_spell_or_item
         if not self._gate(HEAL, game_visible=True).allowed:
             self._set_background_state("gated", detail=detail)
+            return False
+        if (spell or "").strip().upper() not in {
+                f"F{i}" for i in range(1, 13)}:
+            self._set_background_state(
+                "heal_key_not_configured", detail=detail)
             return False
         heal_bg = getattr(self.control, "heal_background", None)
         if heal_bg is None or not heal_bg(spell, int(window.pid)):
@@ -1718,7 +1811,7 @@ class MiniBiaAgent:
                     vitals = replace(vitals, executable=False,
                                      blocked_reason="game_not_foreground")
                 if vitals.executable and self._dispatch_heal(
-                    vitals.spell_or_item or "default"
+                    vitals.spell_or_item
                 ):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
@@ -1828,7 +1921,7 @@ class MiniBiaAgent:
                     reason=f"Healing: HP {game_state.player.hp_percentage:.1f}% ({vitals.reason})",
                 )
             if vitals.executable:
-                if self._dispatch_heal(vitals.spell_or_item or "default"):
+                if self._dispatch_heal(vitals.spell_or_item):
                     self.vitals_policy.record_action(vitals)
                     logger.info(
                         "Heal press: %s (HP %.1f%%%s)",

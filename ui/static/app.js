@@ -61,15 +61,23 @@ document.addEventListener("DOMContentLoaded", () => {
     hudMessageLog.style.color = isError ? "var(--accent-red)" : "var(--text-muted)";
   }
 
-  // Dashboard auth token: entered by the user (printed in the server console
-  // when ephemeral, or set via DASHBOARD_TOKEN) and kept only in
-  // sessionStorage. It is never put in a URL.
+  // Local panel session: opening 127.0.0.1 in Safari, Chrome or another
+  // browser creates an HttpOnly cookie, so no token is copied by hand or
+  // shared between people. A manual token is only a fallback for an
+  // installation with an explicit DASHBOARD_TOKEN; it stays in
+  // sessionStorage and is never put in a URL.
   const TOKEN_KEY = "minibiaDashboardToken";
+  let localSessionReady = false;
+  function storedToken() {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    return token ? token.trim() : "";
+  }
   function getToken() {
-    let token = sessionStorage.getItem(TOKEN_KEY);
-    if (!token) {
+    let token = storedToken();
+    if (!token && !localSessionReady) {
       token = window.prompt(
-        "Clave del panel (sale en la consola del servidor o es tu DASHBOARD_TOKEN):"
+        "Clave de TU panel en este ordenador. No uses la de otra persona; " +
+        "si no la tienes, cierra esto y abre Minibia Assist:"
       );
       if (token) sessionStorage.setItem(TOKEN_KEY, token.trim());
     }
@@ -77,6 +85,23 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   function forgetToken() {
     sessionStorage.removeItem(TOKEN_KEY);
+    localSessionReady = false;
+  }
+  async function bootstrapLocalSession() {
+    if (storedToken() || localSessionReady) return localSessionReady;
+    try {
+      const res = await fetch("/api/local-session", { method: "POST" });
+      localSessionReady = res.ok;
+    } catch (e) {
+      localSessionReady = false;
+    }
+    return localSessionReady;
+  }
+  function websocketProtocols() {
+    const token = storedToken();
+    return token
+      ? ["minibia-dashboard", `token.${token}`]
+      : ["minibia-dashboard"];
   }
 
   // Mac app entry: it opens the dashboard with a one-time local
@@ -116,6 +141,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch(endpoint, options);
       if (res.status === 401 && !retried) {
         forgetToken();
+        await bootstrapLocalSession();
         return apiCall(endpoint, method, body, true);
       }
       const data = await res.json();
@@ -206,32 +232,45 @@ document.addEventListener("DOMContentLoaded", () => {
   let healthDisplayedKey = null;
   let healthPendingKey = null;
   let healthPendingTimer = null;
-  function applyHealthBanner(className, text) {
+  function applyHealthBanner(className, text, key) {
     if (healthPendingTimer) clearTimeout(healthPendingTimer);
     healthPendingTimer = null;
     healthPendingKey = null;
-    healthDisplayedKey = className + "\n" + text;
+    healthDisplayedKey = key;
     healthBanner.className = className;
     healthBanner.textContent = text;
   }
-  function showHealthBanner(className, text) {
-    const key = className + "\n" + text;
+  // stateKey identifies the state (ready, or the blocker codes),
+  // not the exact text: progress like «Confirmando tu vida
+  // (2/3)» updates in place instead of restarting the wait.
+  function showHealthBanner(className, text, stateKey) {
+    const key = stateKey || className;
     if (key === healthDisplayedKey) {
-      // Back to what is already shown: cancel any pending flip.
+      // Same state: refresh text (progress) and cancel any
+      // pending flip back.
       if (healthPendingTimer) clearTimeout(healthPendingTimer);
       healthPendingTimer = null;
       healthPendingKey = null;
+      healthBanner.className = className;
+      healthBanner.textContent = text;
       return;
     }
-    if (healthDisplayedKey === null || className.includes("health-fail")) {
-      applyHealthBanner(className, text);
+    // Green shows as soon as the readings gate allows it: the
+    // stabilization count already proved the readings, so an
+    // extra 4 s here was pure unexplained delay (Jose,
+    // 2027-01-01). Hard failures also apply at once. Only a
+    // new blocked state waits, so configuring does not flicker.
+    if (healthDisplayedKey === null
+        || className.includes("health-fail")
+        || className.includes("health-ready")) {
+      applyHealthBanner(className, text, key);
       return;
     }
     if (key === healthPendingKey) return; // already counting stability
     healthPendingKey = key;
     if (healthPendingTimer) clearTimeout(healthPendingTimer);
     healthPendingTimer = setTimeout(() => {
-      if (healthPendingKey === key) applyHealthBanner(className, text);
+      if (healthPendingKey === key) applyHealthBanner(className, text, key);
     }, HEALTH_STABLE_MS);
   }
   function renderHealth(health) {
@@ -241,7 +280,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (heal.ready && failed.length === 0) {
       showHealthBanner(
         "health-banner health-ready",
-        "✓ Curación lista: si tu vida baja del umbral, curo solo."
+        `✓ Curación lista: si tu vida baja del umbral, curo solo con ${heal.heal_key || "tu tecla"}.`,
+        "ready"
       );
       return;
     }
@@ -263,10 +303,12 @@ document.addEventListener("DOMContentLoaded", () => {
       if (topic && blockerText.includes(topic)) return;
       add("• " + c.message + (c.action ? ` ${c.action}` : ""));
     });
+    const codes = (heal.blockers || []).map((b) => b.code).join(",");
     showHealthBanner(
       "health-banner " + (failed.length ? "health-fail" : "health-blocked"),
       "⚠ Ahora mismo NO curaría:\n" +
-        (lines.join("\n") || "sin datos todavía.")
+        (lines.join("\n") || "sin datos todavía."),
+      "blocked:" + codes + ":" + failed.map((c) => c.name).join(",")
     );
   }
 
@@ -335,7 +377,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function connectTelemetryWs() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host || "127.0.0.1:8000";
-    telemetryWs = new WebSocket(`${protocol}//${host}/ws/telemetry`, ["minibia-dashboard", `token.${getToken()}`]);
+    telemetryWs = new WebSocket(`${protocol}//${host}/ws/telemetry`, websocketProtocols());
 
     telemetryWs.onopen = () => {
       logMsg("Panel conectado.");
@@ -351,8 +393,13 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     telemetryWs.onclose = (event) => {
-      if (event.code === 4401) forgetToken();
-      setTimeout(connectTelemetryWs, 2000);
+      if (event.code === 4401) {
+        forgetToken();
+        bootstrapLocalSession().finally(
+          () => setTimeout(connectTelemetryWs, 2000));
+      } else {
+        setTimeout(connectTelemetryWs, 2000);
+      }
     };
 
     telemetryWs.onerror = () => {
@@ -363,7 +410,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function connectStreamWs() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host || "127.0.0.1:8000";
-    streamWs = new WebSocket(`${protocol}//${host}/ws/stream`, ["minibia-dashboard", `token.${getToken()}`]);
+    streamWs = new WebSocket(`${protocol}//${host}/ws/stream`, websocketProtocols());
     streamWs.binaryType = "blob";
 
     streamWs.onopen = () => {
@@ -385,7 +432,10 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     streamWs.onclose = (event) => {
-      if (event.code === 4401) forgetToken();
+      if (event.code === 4401) {
+        forgetToken();
+        bootstrapLocalSession();
+      }
       streamStatus.className = "indicator-dot disconnected";
       streamStatusText.textContent = "Desconectado";
       setTimeout(connectStreamWs, 2000);
@@ -489,6 +539,52 @@ document.addEventListener("DOMContentLoaded", () => {
       logMsg(res.message);
       badgeMode.textContent = MODE_ES[selectedMode] || selectedMode;
     } catch (e) {}
+  });
+
+  // Actualización desde el panel: buscar, y solo si hay versión
+  // nueva se activa «Actualizar ahora». El estado tiene altura
+  // fija en CSS para que el panel no se mueva.
+  const btnUpdateCheck = document.getElementById("btn-update-check");
+  const btnUpdateApply = document.getElementById("btn-update-apply");
+  const updateStatus = document.getElementById("update-status");
+  let pendingUpdateCommit = "";
+  function setUpdateStatus(msg) {
+    if (updateStatus) updateStatus.textContent = msg;
+    logMsg(msg);
+  }
+  if (btnUpdateCheck) btnUpdateCheck.addEventListener("click", async () => {
+    btnUpdateCheck.disabled = true;
+    setUpdateStatus("Buscando actualización…");
+    try {
+      const res = await apiCall("/api/update/check");
+      pendingUpdateCommit = res.available ? res.latest_commit : "";
+      if (btnUpdateApply) {
+        btnUpdateApply.disabled = !res.available;
+        btnUpdateApply.title = res.available
+          ? "Descarga la versión nueva y reinicia VitaShield"
+          : "Primero pulsa «Buscar actualización»";
+      }
+      setUpdateStatus(res.message);
+    } catch (e) {
+      setUpdateStatus("No pude buscar la actualización. No he cambiado nada.");
+    } finally {
+      btnUpdateCheck.disabled = false;
+    }
+  });
+  if (btnUpdateApply) btnUpdateApply.addEventListener("click", async () => {
+    if (!pendingUpdateCommit) return;
+    if (!window.confirm("¿Actualizar VitaShield ahora? Se reiniciará solo y el panel se reabrirá. Tus personajes y permisos se conservan.")) return;
+    btnUpdateApply.disabled = true;
+    btnUpdateCheck.disabled = true;
+    setUpdateStatus("Descargando y aplicando la actualización… no cierres VitaShield.");
+    try {
+      const res = await apiCall("/api/update/apply", "POST",
+        { commit: pendingUpdateCommit });
+      setUpdateStatus(res.message);
+    } catch (e) {
+      setUpdateStatus("La actualización no se aplicó. Sigues con la versión anterior.");
+      btnUpdateCheck.disabled = false;
+    }
   });
 
   // Event Listeners - Route Management
@@ -710,8 +806,9 @@ document.addEventListener("DOMContentLoaded", () => {
       logMsg("El umbral debe estar entre 10 % y 95 %.", true); return;
     }
     try {
-      // Solo cambian los campos sencillos; reglas, guion y modos
-      // existentes del perfil se conservan tal cual.
+      // Solo cambian los campos sencillos; el servidor sincroniza
+      // las reglas de curación con esta tecla/umbral (son la fuente
+      // única) y conserva guion y modos existentes.
       const body = {
         ...profilesById[id],
         name: pf("pf-name").value.trim(),
@@ -757,7 +854,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Start connections and polling (after the one-time local
   // login exchange, so no token prompt appears from the app).
-  bootstrapLocalLogin().then(() => {
+  bootstrapLocalLogin().then(bootstrapLocalSession).then(() => {
     fetchInitialStatus();
     refreshProfiles();
     refreshRoutes();
