@@ -136,8 +136,6 @@ def make_agent(mode: BotMode, state: GameState, created=None, **config_kw):
         perception_source=StubPerception(state),
         control_factory=recording_factory(created),
     )
-    agent._heal_readings_stable = True
-    agent._heal_visibility_uncertain = False
     agent.world_model.update_batch(WALKABLE)
     return agent, created
 

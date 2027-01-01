@@ -75,8 +75,6 @@ def make_agent():
                          heal_spell_or_item="F3"),
         perception_source=perception, game_interface=control)
     agent._game_foreground = True
-    agent._heal_readings_stable = True
-    agent._heal_visibility_uncertain = False
     return agent, control
 
 

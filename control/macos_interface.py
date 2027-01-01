@@ -376,14 +376,9 @@ class MacOSGameInterface(GameInterface):
         self.release_move()
         if not self._post(keycode, True):
             return False
-        try:
-            if hold_duration > 0:
-                time.sleep(hold_duration)
-        finally:
-            # Key-up is unconditional: an interrupted hold must
-            # never leave the heal key stuck down ("pisada").
-            released = self._post(keycode, False)
-        return released
+        if hold_duration > 0:
+            time.sleep(hold_duration)
+        return self._post(keycode, False)
 
     @staticmethod
     def _hotkey_action(action: str) -> Optional[str]:
@@ -492,13 +487,9 @@ class MacOSGameInterface(GameInterface):
             self._log_key_diag(keycode, True, flags, pid=int(pid))
             if not self._pid_poster(pid, keycode, True, flags):
                 return False
-            try:
-                if hold_duration > 0:
-                    time.sleep(hold_duration)
-            finally:
-                released = bool(
-                    self._pid_poster(pid, keycode, False, flags))
-            return released
+            if hold_duration > 0:
+                time.sleep(hold_duration)
+            return bool(self._pid_poster(pid, keycode, False, flags))
         finally:
             if not already_front and prev_pid > 0 \
                     and prev_pid != int(pid):

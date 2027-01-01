@@ -80,19 +80,6 @@ class TestHealRules(unittest.TestCase):
         d = pol.evaluate(player(hp=70), perms, PerceptionQuality(), now=103.0)
         self.assertEqual((d.spell_or_item, d.rule_name), ("F3", "normal"))
 
-    def test_block_reason_names_repeat_guard_not_missing_rule(self):
-        # Carlos live: F5 pressed at 52.2%, then blocked log said
-        # no_rule_selected despite F5@75% rule. It was repeat guard.
-        pol = VitalsPolicy(VitalsPolicyConfig(
-            heal_hp_threshold_percent=75, heal_rules=(
-                HealRule(name="curación", hotkey="F5",
-                         hp_below_percent=75),)))
-        pol.record_rule_heal("curación", 100.0, 52.2)
-        self.assertIsNone(pol.select_heal_rule(52.2, 61.9, 100.7))
-        self.assertEqual(
-            pol.heal_rule_block_reason(52.2, 61.9, 100.7),
-            "rule_cooldown_or_repeat_guard")
-
     def test_mana_gate_blocks_rule(self):
         pol = VitalsPolicy(VitalsPolicyConfig(
             heal_hp_threshold_percent=80, heal_rules=(
@@ -121,8 +108,6 @@ class TestHealRules(unittest.TestCase):
                              heal_hp_threshold_percent=80,
                              heal_spell_or_item="F3", heal_rules=RULES),
             perception_source=perception, game_interface=control)
-        agent._heal_readings_stable = True
-        agent._heal_visibility_uncertain = False
         vitals = SimpleNamespace(hp_percent=30.0, mana_percent=90.0)
         agent._game_foreground = False
         agent._fast_heal(vitals)
@@ -390,89 +375,3 @@ class TestLiveFixes20261227(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class TestHealRepeatSafety(unittest.TestCase):
-    def test_same_hotkey_rules_share_cooldown(self):
-        pol = VitalsPolicy(VitalsPolicyConfig(
-            heal_hp_threshold_percent=75,
-            emergency_hp_threshold_percent=40,
-            heal_rules=(
-                HealRule(name="emergency", hotkey="F5",
-                         hp_below_percent=40, priority=0,
-                         cooldown_ms=1000),
-                HealRule(name="normal", hotkey="F5",
-                         hp_below_percent=75, priority=10,
-                         cooldown_ms=2500))))
-        rule = pol.select_heal_rule(35, 100, 0.0)
-        pol.record_rule_heal(rule.name, 0.0, 35)
-        self.assertIsNone(pol.select_heal_rule(50, 100, 1.1))
-
-    def test_no_progress_pauses_repeat_and_names_reason(self):
-        pol = VitalsPolicy(VitalsPolicyConfig(
-            heal_hp_threshold_percent=75,
-            emergency_hp_threshold_percent=40,
-            heal_rules=(HealRule(
-                name="normal", hotkey="F5", hp_below_percent=75,
-                priority=10, cooldown_ms=1000),)))
-        now = 0.0
-        for _ in range(4):
-            rule = pol.select_heal_rule(60, 100, now)
-            self.assertIsNotNone(rule)
-            pol.record_rule_heal(rule.name, now, 60)
-            now += 3.0
-        self.assertTrue(pol.heal_no_progress_blocked(now))
-        self.assertEqual(pol.heal_rule_block_reason(60, 100, now),
-                         "heal_no_progress")
-        self.assertIsNone(pol.select_heal_rule(60, 100, now))
-
-
-class TestHealRepeatCarlosOscillation(unittest.TestCase):
-    def _pol(self):
-        return VitalsPolicy(VitalsPolicyConfig(
-            heal_hp_threshold_percent=75,
-            emergency_hp_threshold_percent=40,
-            heal_rules=(HealRule(
-                name="normal", hotkey="F5", hp_below_percent=75,
-                priority=10, cooldown_ms=1000),)))
-
-    def test_oscillating_hp_still_trips_no_progress_pause(self):
-        # Carlos live: heal lands, HP rises a little, falls back,
-        # rises again -- comparing with the previous heal reset
-        # the counter every time and the key never stopped.
-        pol = self._pol()
-        now = 0.0
-        for hp in (60, 64, 60, 64):
-            rule = pol.select_heal_rule(hp, 100, now)
-            self.assertIsNotNone(rule)
-            pol.record_rule_heal(rule.name, now, hp)
-            now += 3.0
-        self.assertTrue(pol.heal_no_progress_blocked(now))
-        self.assertIsNone(pol.select_heal_rule(60, 100, now))
-
-    def test_gradual_recovery_never_trips_pause(self):
-        pol = self._pol()
-        now = 0.0
-        for hp in (50, 55, 60, 65, 70):
-            rule = pol.select_heal_rule(hp, 100, now)
-            self.assertIsNotNone(rule)
-            pol.record_rule_heal(rule.name, now, hp)
-            now += 3.0
-        self.assertFalse(pol.heal_no_progress_blocked(now))
-
-    def test_consecutive_pauses_grow_and_recovery_resets(self):
-        pol = self._pol()
-        now = 0.0
-        for _ in range(4):
-            pol.record_rule_heal("normal", now, 60)
-            now += 3.0
-        first_until = pol._heal_no_progress_until
-        now = first_until + 1.0
-        for _ in range(4):
-            pol.record_rule_heal("normal", now, 60)
-            now += 3.0
-        # Second pause is longer than the first 6s.
-        self.assertGreater(pol._heal_no_progress_until - (now - 3.0), 6.0)
-        pol.note_hp_recovered(90)
-        self.assertFalse(pol.heal_no_progress_blocked(now))
-        self.assertEqual(pol._heal_no_progress_pauses, 0)

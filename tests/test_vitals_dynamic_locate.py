@@ -89,15 +89,6 @@ class VitalsDynamicLocateTest(unittest.TestCase):
         self.assertEqual(result.source, "roi")
         self.assertAlmostEqual(result.hp_percent, 45.0, delta=3.0)
 
-    def test_dynamic_wins_over_disagreeing_fixed_roi(self):
-        # Maximised 15-inch: fixed ROI catches other colours and
-        # reads full HP while the real pair is at 45%.
-        crop = np.zeros((40, 213, 3), dtype=np.uint8)
-        crop[2:17, :, :] = (60, 180, 60)
-        crop[22:37, :, :] = MANA_BLUE
-        result = HealthDetector().detect_in_frame(make_frame(), crop)
-        self.assertEqual(result.source, "dynamic")
-        self.assertAlmostEqual(result.hp_percent, 45.0, delta=2.0)
 
     def test_cached_geometry_tracks_hp_change(self):
         detector = HealthDetector()

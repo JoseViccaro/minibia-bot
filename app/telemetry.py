@@ -73,14 +73,6 @@ class AgentTelemetry:
                 "Tu regla de curación no cubre tu umbral.",
                 "Guarda tu personaje otra vez con su tecla y "
                 "umbral; hasta entonces no doy la curación por lista."))
-        import time as _time
-        _policy = getattr(agent, "vitals_policy", None)
-        if _policy is not None and _policy.heal_no_progress_blocked(_time.time()):
-            blockers.append(blocker(
-                "heal_no_progress",
-                "Curé varias veces y tu vida no subió; pauso la tecla un instante.",
-                "Comprueba que el juego que ves es el que está al frente "
-                "(Safari, Chrome o app Minibia) y que tu tecla cura a mano."))
         if not agent.permissions.can_heal:
             blockers.append(blocker(
                 "mode",
@@ -189,9 +181,8 @@ class AgentTelemetry:
                 blockers.append(blocker(
                     "vitals_unreliable",
                     "No leo tu vida con confianza.",
-                    "Deja el juego al frente con las barras "
-                    "descubiertas; maximizado o pantalla "
-                    "completa valen igual."))
+                    "Descubre las barras y deja el juego al "
+                    "frente."))
             if not quality.capture.is_reliable:
                 blockers.append(blocker(
                     "capture_failed",

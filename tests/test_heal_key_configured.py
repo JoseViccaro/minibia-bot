@@ -96,8 +96,6 @@ def make_agent(heal_key="F5", rules=()):
                          heal_rules=rules),
         perception_source=perception, game_interface=control)
     agent._game_foreground = True
-    agent._heal_readings_stable = True
-    agent._heal_visibility_uncertain = False
     agent._locate_game_window = lambda: None
     return agent, control
 
