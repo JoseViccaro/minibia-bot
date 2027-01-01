@@ -1285,6 +1285,30 @@ class MiniBiaAgent:
                     "global post fallback (pid=0)")
         return bool(self.control.heal(spell))
 
+    def _log_heal_rule_blocked(self, hp, mana, now) -> None:
+        """One throttled diag line when HP is due but no rule fires.
+
+        Carlos live: stable readings below threshold and no Heal
+        press/dispatch line at all, so the log could not separate
+        rule coverage, mana gate and cooldown.
+        """
+        if hp > self.config.heal_hp_threshold_percent:
+            return
+        last = getattr(self, "_heal_rule_block_logged_at", 0.0)
+        if now - last < 5.0:
+            return
+        self._heal_rule_block_logged_at = now
+        rules = ",".join(
+            f"{r.name}:{r.hotkey}@{r.hp_below_percent:.0f}%"
+            f"/mana>={r.mana_above_percent:.0f}%"
+            for r in self.vitals_policy.config.heal_rules
+            if getattr(r, "enabled", True)) or "none"
+        logger.info(
+            "Heal blocked diag: reason=no_rule_selected hp=%.1f "
+            "mana=%.1f threshold=%.0f%% key=%s rules=%s",
+            hp, mana, self.config.heal_hp_threshold_percent,
+            self.config.heal_spell_or_item, rules)
+
     def _fast_heal(self, vitals) -> None:
         """Heal as soon as vitals decode, before battle/chat OCR.
 
@@ -1321,6 +1345,7 @@ class MiniBiaAgent:
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)
         if self.vitals_policy.config.heal_rules:
             if rule is None:
+                self._log_heal_rule_blocked(hp, mana, now)
                 return
             spell = rule.hotkey
         else:
@@ -1483,6 +1508,7 @@ class MiniBiaAgent:
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)
         if self.vitals_policy.config.heal_rules:
             if rule is None:
+                self._log_heal_rule_blocked(hp, mana, now)
                 return False
             spell = rule.hotkey
         else:

@@ -59,6 +59,20 @@ class AgentTelemetry:
                 "Tecla de curación sin configurar.",
                 "Configura tu personaje con su tecla de curación "
                 "(F1 a F12); sin tecla no pulso nada."))
+        rules = [r for r in getattr(
+            agent.config, "heal_rules", ()) if getattr(r, "enabled", True)]
+        threshold = float(getattr(
+            agent.config, "heal_hp_threshold_percent", 0.0) or 0.0)
+        if rules and max(
+                float(r.hp_below_percent) for r in rules) < threshold:
+            # Green must mean the configured threshold can actually
+            # fire a rule (Carlos: F5@90% shown, only a 40% rule
+            # active, stable HP below 90% and no key sent).
+            blockers.append(blocker(
+                "heal_rule_below_threshold",
+                "Tu regla de curación no cubre tu umbral.",
+                "Guarda tu personaje otra vez con su tecla y "
+                "umbral; hasta entonces no doy la curación por lista."))
         if not agent.permissions.can_heal:
             blockers.append(blocker(
                 "mode",
