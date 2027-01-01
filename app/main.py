@@ -383,6 +383,36 @@ class MiniBiaAgent:
             self.config.player_character_name,
         )
 
+    def apply_heal_settings(self, config: BotConfig) -> None:
+        """Hot-apply heal key/thresholds of the confirmed character.
+
+        Same character, same layout, same mode: only the heal key
+        and thresholds change, so readings stay valid and nothing
+        pauses or disarms.  Jose, 2027-01-01: changing the key
+        forced the whole confirm + Iniciar process again before
+        the banner went green.  A character/layout/mode change
+        still goes through apply_profile_config() + confirmation.
+        """
+        self.config = replace(
+            self.config,
+            heal_spell_or_item=config.heal_spell_or_item,
+            heal_hp_threshold_percent=(
+                config.heal_hp_threshold_percent),
+            emergency_hp_threshold_percent=(
+                config.emergency_hp_threshold_percent),
+            heal_rules=config.heal_rules,
+        )
+        # Keep cooldowns and the stable-readings verdict: only the
+        # policy config is swapped, not the policy itself.
+        self.vitals_policy.config = self.config.vitals_config
+        logger.info(
+            "Heal settings applied in place: heal=%s@%.0f%% "
+            "emergency@%.0f%% (character/mode/readings unchanged)",
+            self.config.heal_spell_or_item,
+            self.config.heal_hp_threshold_percent,
+            self.config.emergency_hp_threshold_percent,
+        )
+
     # -- Dashboard telemetry (app/telemetry.py) ----------------------
     # Thin delegates: the read-only panel view lives in
     # AgentTelemetry; names/signatures unchanged for the
