@@ -238,3 +238,31 @@ class TestStartupEpoch(unittest.TestCase):
         self.assertFalse(agent._note_heal_candidate(
             100.0, 1000.3, "foreground", 75.0))
         control.heal.assert_not_called()
+
+
+class TestConfirmationAdvances(unittest.TestCase):
+    """Jose live 2027-01-01: count stuck at 1/3, never healed."""
+
+    def _agent(self):
+        control = MagicMock(spec=GameInterface)
+        control.heal.return_value = True
+        return MiniBiaAgent(
+            config=BotConfig(
+                bot_mode=BotMode.MANUAL_ASSIST,
+                heal_hp_threshold_percent=75.0,
+                heal_spell_or_item="F5"),
+            perception_source=StubPerception(),
+            game_interface=control)
+
+    def test_unreliable_frames_do_not_reset_confirmation(self):
+        agent = self._agent()
+        self.assertFalse(agent._note_heal_candidate(
+            59.0, 1000.0, "background", 75.0))
+        agent._mark_heal_visibility_uncertain(
+            "fast_vitals_unreliable", reset_source="foreground")
+        self.assertFalse(agent._note_heal_candidate(
+            59.0, 1002.5, "foreground", 75.0))
+        agent._mark_heal_visibility_uncertain(
+            "tick_vitals_unreliable", reset_source="foreground")
+        self.assertTrue(agent._note_heal_candidate(
+            59.0, 1005.0, "foreground", 75.0))

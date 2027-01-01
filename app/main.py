@@ -1194,7 +1194,7 @@ class MiniBiaAgent:
         "background": (2, 0.2),
     }
     _HEAL_STABLE_TOLERANCE_POINTS = 12.0
-    _HEAL_STABLE_MAX_GAP_SECONDS = 2.0
+    _HEAL_STABLE_MAX_GAP_SECONDS = 6.0
     _HEAL_STABLE_MIN_INTERVAL_SECONDS = 0.15
 
     def _reset_heal_candidate(self) -> None:
@@ -1217,8 +1217,11 @@ class MiniBiaAgent:
             logger.info(
                 "Heal readings diag: state=uncertain reason=%s", reason)
         self._heal_visibility_uncertain = True
-        if not was_uncertain or reset_source is None \
-                or self._heal_candidate_source == reset_source:
+        # Only the first mark of an epoch resets: unreliable frames
+        # interleaved with agreeing low readings (Jose live
+        # 2027-01-01, count stuck at 1/3) must not erase the
+        # confirmation those fresh readings are building.
+        if not was_uncertain:
             self._reset_heal_candidate()
         # The heal-key target may be another form/tab after a switch;
         # never reuse a pid located before it.
@@ -1252,8 +1255,8 @@ class MiniBiaAgent:
         last_at = self._heal_candidate_last_at
         last_hp = self._heal_candidate_last_hp
         restart = (
-            self._heal_candidate_source != source
-            or last_at is None or last_hp is None
+            last_at is None or last_hp is None
+            or now < last_at
             or now - last_at > self._HEAL_STABLE_MAX_GAP_SECONDS
             or abs(hp - last_hp) > self._HEAL_STABLE_TOLERANCE_POINTS)
         if restart:
@@ -1262,6 +1265,7 @@ class MiniBiaAgent:
             self._heal_candidate_first_at = now
         elif now - last_at >= self._HEAL_STABLE_MIN_INTERVAL_SECONDS:
             self._heal_candidate_count += 1
+        self._heal_candidate_source = source
         self._heal_candidate_last_at = now
         self._heal_candidate_last_hp = hp
         span = now - (self._heal_candidate_first_at or now)
@@ -1292,7 +1296,7 @@ class MiniBiaAgent:
                 and self._frontmost_windows_finder is None:
             return True
         if self._frontmost_game_cache is not None \
-                and now - self._frontmost_game_cache_at < 0.2:
+                and 0 <= now - self._frontmost_game_cache_at < 0.2:
             return bool(self._frontmost_game_cache)
         finder = self._frontmost_windows_finder
         if finder is None:
@@ -1311,6 +1315,7 @@ class MiniBiaAgent:
     def _disarm_heal_readings(self, reason: str) -> None:
         """Require fresh stable HP readings before healing again."""
         self._mark_heal_visibility_uncertain(reason)
+        self._reset_heal_candidate()
         was_stable = bool(getattr(self, "_heal_readings_stable", True))
         self._heal_readings_stable = (
             self.config.bot_mode is not BotMode.MANUAL_ASSIST)
@@ -1341,8 +1346,8 @@ class MiniBiaAgent:
         last_at = self._heal_stable_last_at
         last_hp = self._heal_stable_last_hp
         restart = (
-            self._heal_stable_source != source
-            or last_at is None or last_hp is None
+            last_at is None or last_hp is None
+            or now < last_at
             or now - last_at > self._HEAL_STABLE_MAX_GAP_SECONDS
             or abs(hp - last_hp) > self._HEAL_STABLE_TOLERANCE_POINTS
         )
@@ -1352,6 +1357,7 @@ class MiniBiaAgent:
             self._heal_stable_first_at = now
         elif now - last_at >= self._HEAL_STABLE_MIN_INTERVAL_SECONDS:
             self._heal_stable_count += 1
+        self._heal_stable_source = source
         self._heal_stable_last_at = now
         self._heal_stable_last_hp = hp
         span = now - (self._heal_stable_first_at or now)
@@ -1840,7 +1846,9 @@ class MiniBiaAgent:
                 "bot resumed")
         if not quality.looks_like_game_not_foreground \
                 and quality.capture.is_reliable \
-                and quality.vitals.is_reliable:
+                and quality.vitals.is_reliable \
+                and self._frontmost_game_visible(
+                    game_state.timestamp or time.time()):
             self._note_fresh_heal_reading(
                 game_state.player.hp_percentage,
                 game_state.timestamp or time.time(), "foreground")
