@@ -191,3 +191,18 @@ def test_identidad_app_intacta():
         encoding="utf-8")
     assert 'APP_NAME = "Minibia Assist"' in launcher
     assert "restart-requested" in launcher
+
+
+def test_buscar_actualizacion_sin_cache(tmp_path):
+    runtime, support = _install(tmp_path)
+    seen = {}
+
+    def opener(request, timeout=None):
+        seen["url"] = request.full_url
+        seen["headers"] = dict(request.header_items())
+        return FakeResponse(json.dumps({"sha": NEW}).encode())
+
+    result = updater.check_update(support=support, opener=opener)
+    assert result["available"] is True
+    assert "vitashield_check=" in seen["url"]
+    assert seen["headers"].get("Cache-control") == "no-cache"

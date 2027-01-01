@@ -337,12 +337,17 @@ class CharacterProfile:
         synced_rules = []
         for rule in self.heal_rules:
             if rule.name == "curación":
+                # Derived wizard rule: a stored enabled=False left
+                # only the 40% emergency rule active, so Golio at
+                # 73.6/65.4/60.4/40.6% never healed under a green
+                # banner (Carlos, 2027-01-01). It is not an
+                # independent switch; migrate it back on.
                 rule = replace(
-                    rule, hotkey=self.heal_hotkey,
+                    rule, hotkey=self.heal_hotkey, enabled=True,
                     hp_below_percent=self.heal_hp_threshold_percent)
             elif rule.name == "curación de emergencia":
                 rule = replace(
-                    rule, hotkey=self.heal_hotkey,
+                    rule, hotkey=self.heal_hotkey, enabled=True,
                     hp_below_percent=(
                         self.emergency_hp_threshold_percent))
             synced_rules.append(rule)

@@ -108,6 +108,8 @@ def _open(opener: Optional[Opener], url: str, timeout: float):
     request = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": "VitaShield-updater",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
     })
     if opener is not None:
         return opener(request, timeout=timeout)
@@ -120,8 +122,11 @@ def latest_commit(branch: str,
     if not valid_branch(branch):
         raise UpdateError("La rama de actualización configurada "
                           "no es válida; no toco nada.")
+    # Sin caché: un commit recién subido debe verse al pulsar
+    # «Buscar actualización», no minutos después.
     url = ("https://api.github.com/repos/" + REPO + "/commits/"
-           + urllib.parse.quote(branch, safe="/"))
+           + urllib.parse.quote(branch, safe="/")
+           + f"?vitashield_check={int(time.time() * 1000)}")
     try:
         with _open(opener, url, timeout=15) as resp:
             payload = json.loads(resp.read().decode("utf-8"))

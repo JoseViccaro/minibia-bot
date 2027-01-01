@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import queue
 from dataclasses import replace
 import threading
@@ -96,10 +97,21 @@ class AgentCoordinator:
         self._fps: float = 0.0
         self._last_tick_time: float = 0.0
 
-        if self.config.active_profile:
-            # ACTIVE_PROFILE in .env: select it, but still require
-            # explicit dashboard confirmation before any actuation.
-            self.select_profile(self.config.active_profile)
+        active_profile_id = self.config.active_profile
+        if not active_profile_id and os.path.isfile(
+                self.config.profiles_path):
+            # After an update/restart the stored active character
+            # was ignored: panel showed Golio while the agent kept
+            # .env heal=default (Carlos, 2027-01-01). Restore it,
+            # still pending explicit confirmation.
+            try:
+                active_profile_id = (
+                    self._ensure_profile_store().active_id)
+            except Exception:
+                logger.exception(
+                    "restoring stored active profile failed")
+        if active_profile_id:
+            self.select_profile(active_profile_id)
 
     @property
     def status(self) -> CoordinatorStatus:
