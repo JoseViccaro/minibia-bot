@@ -1207,6 +1207,14 @@ class MiniBiaAgent:
         required_count, required_span = self._HEAL_STABLE_REQUIREMENTS[source]
         last_at = self._heal_stable_last_at
         last_hp = self._heal_stable_last_hp
+        if last_at is not None and now < last_at:
+            # Carlos live 2027-01-01 (15"): the slow tick notes a
+            # reading timestamped at capture start, ~0.9s before
+            # the fast thread's newer reading. Counting it rewound
+            # last_at, made span negative and kept confirmation
+            # bouncing 1/3-2/3 forever. A stale reading carries no
+            # new evidence: ignore it without touching the count.
+            return False
         restart = (
             self._heal_stable_source != source
             or last_at is None or last_hp is None
