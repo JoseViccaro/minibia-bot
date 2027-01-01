@@ -258,6 +258,21 @@ class MiniBiaAgent:
         self._heal_stable_first_at = None
         self._heal_stable_last_at = None
         self._heal_stable_last_hp = None
+        # After any visibility uncertainty (tab/app switch, unreliable
+        # vitals, background window lost) a low HP reading is only a
+        # candidate: fresh agreeing low readings must confirm it
+        # before a key is posted. One transition frame on return
+        # healed at full HP again live 2027-01-01 because the old
+        # epoch was still marked stable.
+        self._heal_visibility_uncertain = False
+        self._heal_candidate_source = None
+        self._heal_candidate_count = 0
+        self._heal_candidate_first_at = None
+        self._heal_candidate_last_at = None
+        self._heal_candidate_last_hp = None
+        self._frontmost_windows_finder = None
+        self._frontmost_game_cache = None
+        self._frontmost_game_cache_at = 0.0
         self._last_quality = None
         self._last_tick_at: Optional[float] = None
         self.actuation_paused = False
@@ -1177,8 +1192,120 @@ class MiniBiaAgent:
     _HEAL_STABLE_MAX_GAP_SECONDS = 2.0
     _HEAL_STABLE_MIN_INTERVAL_SECONDS = 0.15
 
+    def _reset_heal_candidate(self) -> None:
+        self._heal_candidate_source = None
+        self._heal_candidate_count = 0
+        self._heal_candidate_first_at = None
+        self._heal_candidate_last_at = None
+        self._heal_candidate_last_hp = None
+
+    def _mark_heal_visibility_uncertain(
+            self, reason: str, reset_source: str = None) -> None:
+        """New visibility epoch: low readings need fresh confirmation.
+
+        Repeated unreliable ticks must not erase background-window
+        candidate readings that are themselves fresh evidence.
+        """
+        was_uncertain = bool(getattr(
+            self, "_heal_visibility_uncertain", False))
+        if not was_uncertain:
+            logger.info(
+                "Heal readings diag: state=uncertain reason=%s", reason)
+        self._heal_visibility_uncertain = True
+        if not was_uncertain or reset_source is None \
+                or self._heal_candidate_source == reset_source:
+            self._reset_heal_candidate()
+        # The heal-key target may be another form/tab after a switch;
+        # never reuse a pid located before it.
+        self._game_window_cache = None
+        self._game_window_cache_at = 0.0
+        self._frontmost_game_cache = None
+        self._frontmost_game_cache_at = 0.0
+
+    def _note_heal_candidate(
+            self, hp: float, now: float, source: str,
+            threshold: float) -> bool:
+        """True when a due heal is confirmed by fresh low readings.
+
+        In a steady epoch healing stays immediate. After a switch,
+        foreground needs 3 agreeing low readings over >=0.6s and
+        background 2 over >=0.2s; any reading above threshold, a
+        jump, a source change or a long gap restarts confirmation.
+        Emergency HP confirms faster (2 over >=0.2s), still never
+        from one transition frame.
+        """
+        if hp > threshold:
+            self._reset_heal_candidate()
+            return False
+        if not getattr(self, "_heal_visibility_uncertain", False):
+            return True
+        if hp <= self.config.emergency_hp_threshold_percent:
+            required_count, required_span = 2, 0.2
+        else:
+            required_count, required_span = \
+                self._HEAL_STABLE_REQUIREMENTS[source]
+        last_at = self._heal_candidate_last_at
+        last_hp = self._heal_candidate_last_hp
+        restart = (
+            self._heal_candidate_source != source
+            or last_at is None or last_hp is None
+            or now - last_at > self._HEAL_STABLE_MAX_GAP_SECONDS
+            or abs(hp - last_hp) > self._HEAL_STABLE_TOLERANCE_POINTS)
+        if restart:
+            self._heal_candidate_source = source
+            self._heal_candidate_count = 1
+            self._heal_candidate_first_at = now
+        elif now - last_at >= self._HEAL_STABLE_MIN_INTERVAL_SECONDS:
+            self._heal_candidate_count += 1
+        self._heal_candidate_last_at = now
+        self._heal_candidate_last_hp = hp
+        span = now - (self._heal_candidate_first_at or now)
+        if self._heal_candidate_count < required_count \
+                or span < required_span:
+            logger.info(
+                "Heal blocked diag: reason=confirming_fresh_low_"
+                "readings source=%s hp=%.1f count=%s/%s span=%.2f",
+                source, hp, self._heal_candidate_count,
+                required_count, span)
+            return False
+        self._heal_visibility_uncertain = False
+        self._reset_heal_candidate()
+        logger.info(
+            "Heal readings diag: state=confirmed source=%s hp=%.1f",
+            source, hp)
+        return True
+
+    def _frontmost_game_visible(self, now: float) -> bool:
+        """macOS: full-screen pixels heal only if game is frontmost.
+
+        A tab switch inside Safari/Chrome does not change the app,
+        so stale foreground state blessed the other tab's pixels.
+        The frontmost normal window must itself be Minibia.
+        Non-macOS keeps its own foreground detection.
+        """
+        if sys.platform != "darwin" \
+                and self._frontmost_windows_finder is None:
+            return True
+        if self._frontmost_game_cache is not None \
+                and now - self._frontmost_game_cache_at < 0.2:
+            return bool(self._frontmost_game_cache)
+        finder = self._frontmost_windows_finder
+        if finder is None:
+            from perception.macos_window_capture import list_windows
+            finder = list_windows
+        try:
+            from perception.macos_window_capture import frontmost_is_game
+            visible = frontmost_is_game(finder())
+        except Exception:
+            logger.debug("frontmost game check failed", exc_info=True)
+            visible = False
+        self._frontmost_game_cache = visible
+        self._frontmost_game_cache_at = now
+        return visible
+
     def _disarm_heal_readings(self, reason: str) -> None:
         """Require fresh stable HP readings before healing again."""
+        self._mark_heal_visibility_uncertain(reason)
         was_stable = bool(getattr(self, "_heal_readings_stable", True))
         self._heal_readings_stable = False
         self._heal_stable_source = None
@@ -1229,6 +1356,11 @@ class MiniBiaAgent:
                 source, hp, self._heal_stable_count, required_count, span)
             return False
         self._heal_readings_stable = True
+        if hp > self.config.heal_hp_threshold_percent:
+            # Fresh stable readings above threshold prove the new
+            # epoch; a later real drop heals without extra delay.
+            self._heal_visibility_uncertain = False
+            self._reset_heal_candidate()
         self.vitals_policy.readings_stable = True
         self.vitals_policy.note_reliable_hp(hp, now)
         logger.info(
@@ -1330,16 +1462,26 @@ class MiniBiaAgent:
         hp = float(getattr(vitals, "hp_percent", 100.0))
         mana = float(getattr(vitals, "mana_percent", 100.0))
         now = time.time()
+        if not self._frontmost_game_visible(now):
+            self._mark_heal_visibility_uncertain(
+                "frontmost_window_not_game", reset_source="foreground")
+            return
         stable = self._note_fresh_heal_reading(hp, now, "foreground")
         # Occluded-bar guard (loot container over vitals, live
         # 2026-12-28): a plunge from full HP to ~0 is not a heal
         # trigger. Same plausibility check as the tick policy.
+        plausible = self.vitals_policy.hp_reading_plausible(hp, now)
+        # Count this reading toward fresh-low confirmation even
+        # while stabilization is still arming: same readings, no
+        # extra delay once both are satisfied.
+        candidate_confirmed = plausible and self._note_heal_candidate(
+            hp, now, "foreground",
+            self.config.heal_hp_threshold_percent)
         if not self._gate(
                 HEAL,
                 game_visible=True,
                 heal_readings_stable=stable,
-                hp_plausible=self.vitals_policy.hp_reading_plausible(
-                    hp, now)).allowed:
+                hp_plausible=plausible).allowed:
             return
         # Profile heal rules: same priority/cooldown selection as
         # the tick policy. No rules = legacy threshold + 1s gate.
@@ -1355,6 +1497,8 @@ class MiniBiaAgent:
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return
             spell = self.config.heal_spell_or_item
+        if not candidate_confirmed:
+            return
         if self._dispatch_heal(spell):
             self._last_fast_heal_at = now
             # Share cooldown with the policy so the same tick does
@@ -1431,6 +1575,8 @@ class MiniBiaAgent:
                          exc_info=True)
             window, frame = None, None
         if window is None:
+            self._mark_heal_visibility_uncertain(
+                "background_window_lost", reset_source="background")
             if was_ready:
                 self._disarm_heal_readings("background_window_lost")
             self._set_background_state("game_window_not_found")
@@ -1438,6 +1584,8 @@ class MiniBiaAgent:
         detail = (f"window={getattr(window, 'owner', '?')} "
                   f"pid={getattr(window, 'pid', 0)}")
         if frame is None or not hasattr(frame, "shape"):
+            self._mark_heal_visibility_uncertain(
+                "background_window_lost", reset_source="background")
             if was_ready:
                 self._disarm_heal_readings("background_window_lost")
             self._set_background_state("window_capture_failed", detail=detail)
@@ -1485,6 +1633,8 @@ class MiniBiaAgent:
                 "vitals_unreliable",
                 detail=detail + f" conf={vitals.confidence:.2f} "
                 f"bar_seen={bool(vitals.hp_bar_seen)}")
+            self._mark_heal_visibility_uncertain(
+                "background_vitals_lost", reset_source="background")
             return False
         hp = float(vitals.hp_percent)
         mana = float(vitals.mana_percent)
@@ -1500,11 +1650,14 @@ class MiniBiaAgent:
         self._set_background_state(
             "ready", ready=True, detail=detail + f" hp={hp:.1f}")
         stable = self._note_fresh_heal_reading(hp, now, "background")
+        plausible = self.vitals_policy.hp_reading_plausible(hp, now)
+        candidate_confirmed = plausible and self._note_heal_candidate(
+            hp, now, "background",
+            self.config.heal_hp_threshold_percent)
         if not self._gate(
                 HEAL, game_visible=True,
                 heal_readings_stable=stable,
-                hp_plausible=self.vitals_policy.hp_reading_plausible(
-                    hp, now)).allowed:
+                hp_plausible=plausible).allowed:
             return False
         rule = self.vitals_policy.select_heal_rule(hp, mana, now)
         if self.vitals_policy.config.heal_rules:
@@ -1518,6 +1671,8 @@ class MiniBiaAgent:
             if now - getattr(self, "_last_fast_heal_at", 0.0) < 1.0:
                 return False
             spell = self.config.heal_spell_or_item
+        if not candidate_confirmed:
+            return False
         if not self._gate(HEAL, game_visible=True).allowed:
             self._set_background_state("gated", detail=detail)
             return False
@@ -1595,6 +1750,13 @@ class MiniBiaAgent:
                     vitals = detector.detect_in_frame(frame, rois.get("vitals"))
                     if vitals.confidence >= 0.85:
                         self._fast_heal(vitals)
+                    else:
+                        # Other tab/app pixels: the next low frame
+                        # on return is transition evidence until
+                        # fresh low readings confirm it.
+                        self._mark_heal_visibility_uncertain(
+                            "fast_vitals_unreliable",
+                            reset_source="foreground")
                 except Exception:
                     logger.debug("fast heal loop error", exc_info=True)
 
@@ -1661,6 +1823,18 @@ class MiniBiaAgent:
             self._note_fresh_heal_reading(
                 game_state.player.hp_percentage,
                 game_state.timestamp or time.time(), "foreground")
+            self._tick_heal_candidate_confirmed = \
+                self._note_heal_candidate(
+                    game_state.player.hp_percentage,
+                    game_state.timestamp or time.time(), "foreground",
+                    self.config.heal_hp_threshold_percent)
+        else:
+            self._tick_heal_candidate_confirmed = False
+            if quality.looks_like_game_not_foreground \
+                    or not quality.capture.is_reliable \
+                    or not quality.vitals.is_reliable:
+                self._mark_heal_visibility_uncertain(
+                    "tick_vitals_unreliable", reset_source="foreground")
         if game_state.chat_input_active is not None:
             if game_state.chat_input_active and not self._chat_input_active:
                 logger.info(
@@ -1789,7 +1963,12 @@ class MiniBiaAgent:
                     # unpredictably and spam (live).
                     vitals = replace(vitals, executable=False,
                                      blocked_reason="game_not_foreground")
-                if vitals.executable and self._dispatch_heal(
+                if vitals.executable and (
+                        getattr(self,
+                                "_tick_heal_candidate_confirmed", False)
+                        or vitals.reason
+                        == "heal_repeat_vitals_unreliable") \
+                        and self._dispatch_heal(
                     vitals.spell_or_item
                 ):
                     self.vitals_policy.record_action(vitals)
@@ -1899,7 +2078,8 @@ class MiniBiaAgent:
                     BotState.HEALING,
                     reason=f"Healing: HP {game_state.player.hp_percentage:.1f}% ({vitals.reason})",
                 )
-            if vitals.executable:
+            if vitals.executable and getattr(
+                    self, "_tick_heal_candidate_confirmed", False):
                 if self._dispatch_heal(vitals.spell_or_item):
                     self.vitals_policy.record_action(vitals)
                     logger.info(

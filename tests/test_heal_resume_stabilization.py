@@ -24,6 +24,7 @@ from core.models import (
 from decision.vitals_policy import (
     VitalsAction, VitalsPolicy, VitalsPolicyConfig,
 )
+from perception.macos_window_capture import GameWindow, frontmost_is_game
 
 FOREGROUND_LOST = PerceptionQuality(
     vitals=SubsystemQuality.failed("low_vitals_confidence"),
@@ -153,3 +154,60 @@ class TestReturnToGameDoesNotHealAtFullHp(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTabSwitchTransitionFrame(unittest.TestCase):
+    """Jose live 2027-01-01: tab away/back healed at full HP again."""
+
+    def setUp(self):
+        self.control = MagicMock(spec=GameInterface)
+        self.control.heal.return_value = True
+        self.control.heal_background.return_value = True
+        self.agent = MiniBiaAgent(
+            config=BotConfig(
+                bot_mode=BotMode.MANUAL_ASSIST,
+                heal_hp_threshold_percent=75.0,
+                heal_spell_or_item="F3"),
+            perception_source=StubPerception(),
+            game_interface=self.control)
+        self.agent._game_foreground = True
+        self.agent._locate_game_window = lambda: None
+
+    def test_one_low_transition_frame_then_full_never_heals(self):
+        agent = self.agent
+        agent._mark_heal_visibility_uncertain("fast_vitals_unreliable")
+        # Return frame reads low once, then full: no key, and the
+        # full reading resets the candidate.
+        self.assertFalse(agent._note_heal_candidate(
+            68.0, 1000.0, "foreground", 75.0))
+        self.assertFalse(agent._note_heal_candidate(
+            100.0, 1000.3, "foreground", 75.0))
+        self.assertFalse(agent._note_heal_candidate(
+            68.0, 1000.6, "foreground", 75.0))
+        self.control.heal.assert_not_called()
+
+    def test_persistent_low_readings_confirm_and_heal(self):
+        agent = self.agent
+        agent._mark_heal_visibility_uncertain("game_foreground_returned")
+        self.assertFalse(agent._note_heal_candidate(
+            68.0, 1000.0, "foreground", 75.0))
+        self.assertFalse(agent._note_heal_candidate(
+            67.0, 1000.3, "foreground", 75.0))
+        self.assertTrue(agent._note_heal_candidate(
+            66.0, 1000.7, "foreground", 75.0))
+        # Confirmed epoch: further low readings heal immediately.
+        self.assertTrue(agent._note_heal_candidate(
+            60.0, 1001.0, "foreground", 75.0))
+
+    def test_other_tab_frontmost_never_blesses_pixels(self):
+        game = GameWindow(
+            1, 10, "Safari", "Minibia — Free Browser Tibia MMORPG",
+            0, 0, 1470, 956, True)
+        other_tab = GameWindow(
+            1, 10, "Safari", "YouTube", 0, 0, 1470, 956, True)
+        panel = GameWindow(
+            2, 20, "Safari", "VitaShield", 0, 0, 1470, 956, True)
+        self.assertTrue(frontmost_is_game([game, panel]))
+        self.assertFalse(frontmost_is_game([other_tab, game]))
+        self.assertFalse(frontmost_is_game([panel, game]))
+        self.assertFalse(frontmost_is_game([]))

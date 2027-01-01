@@ -85,6 +85,30 @@ def select_game_window(
     return candidates[0][1]
 
 
+def is_game_window(window: Optional[GameWindow]) -> bool:
+    """True only for a plausible Minibia browser/PWA window."""
+    return bool(
+        window is not None and window.layer == 0
+        and window.width >= 800 and window.height >= 500
+        and "minibia" in (window.title or "").lower()
+        and "vitashield" not in (window.title or "").lower()
+        and any(b in (window.owner or "").lower()
+                for b in BROWSER_OWNERS))
+
+
+def frontmost_is_game(windows: Sequence[GameWindow]) -> bool:
+    """True only when the frontmost normal window is the game.
+
+    CGWindowList is front-to-back. Switching to another tab in the
+    same browser changes that window's title, so a Minibia window
+    elsewhere in the list must not bless full-screen pixels from
+    the other tab (Jose live 2027-01-01: heal on return at full HP).
+    """
+    front = next((w for w in windows
+                  if w.layer == 0 and w.on_screen), None)
+    return is_game_window(front)
+
+
 # -- CoreGraphics / CoreFoundation via ctypes -----------------------
 
 _kCGWindowListOptionAll = 0
