@@ -134,6 +134,23 @@ class HealthDetector:
             frame_size, roi_size, diag)
 
     def _locate_bar_pair(self, frame: Any) -> Optional[VitalsResult]:
+        # Live 2026-12-31 (friend's 15" Mac, 1920x1205/1920x1117):
+        # panel said "sin lectura" while Jose's 13" (1470x956) read
+        # fine.  The empty-track evidence used max<=28, but the
+        # friend's right panel is itself that dark, so track
+        # expansion ran across the whole panel, the pair exceeded
+        # the plausible track width and was rejected.  Retry with
+        # stricter track darkness: the empty track is near-black,
+        # the panel around it is merely dark.  Fail-closed stays:
+        # a pass only wins with both bars seen and aligned.
+        for dark_limit in (28, 18, 10):
+            found = self._locate_bar_pair_dark(frame, dark_limit)
+            if found is not None:
+                return found
+        return None
+
+    def _locate_bar_pair_dark(self, frame: Any,
+                              dark_limit: int) -> Optional[VitalsResult]:
         try:
             import numpy as np
         except Exception:
@@ -159,7 +176,7 @@ class HealthDetector:
         mana_mask = (b >= 90) & (b > r + 40) & (b > g + 20)
         # Track evidence: coloured fill, near-black empty track or
         # white numerals overlaying the bar.
-        dark = px.max(axis=2) <= 28
+        dark = px.max(axis=2) <= dark_limit
         white = px.min(axis=2) >= 200
 
         def bands(mask):

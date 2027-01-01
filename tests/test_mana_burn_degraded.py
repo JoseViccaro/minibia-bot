@@ -87,7 +87,7 @@ class TestManaBurnDegradedBattle(unittest.TestCase):
             config=BotConfig(
                 bot_mode=BotMode.CAVEBOT,
                 heal_hp_threshold_percent=80.0,
-                mana_burn_spell="F6",
+                mana_burn_spell="F6", heal_spell_or_item="F3",
             ),
             perception_source=self.perception,
             game_interface=self.control,

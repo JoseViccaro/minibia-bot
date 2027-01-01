@@ -323,6 +323,7 @@ def make_agent(mode, state, **config_kw):
         return ControlSelection(interface=control, requested_mode=requested,
                                 effective_mode=requested)
 
+    config_kw.setdefault("heal_spell_or_item", "F3")
     config = BotConfig(bot_mode=mode, **config_kw)
     agent = MiniBiaAgent(config=config, perception_source=StubPerception(state),
                          control_factory=factory)

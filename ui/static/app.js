@@ -206,32 +206,45 @@ document.addEventListener("DOMContentLoaded", () => {
   let healthDisplayedKey = null;
   let healthPendingKey = null;
   let healthPendingTimer = null;
-  function applyHealthBanner(className, text) {
+  function applyHealthBanner(className, text, key) {
     if (healthPendingTimer) clearTimeout(healthPendingTimer);
     healthPendingTimer = null;
     healthPendingKey = null;
-    healthDisplayedKey = className + "\n" + text;
+    healthDisplayedKey = key;
     healthBanner.className = className;
     healthBanner.textContent = text;
   }
-  function showHealthBanner(className, text) {
-    const key = className + "\n" + text;
+  // stateKey identifies the state (ready, or the blocker codes),
+  // not the exact text: progress like «Confirmando tu vida
+  // (2/3)» updates in place instead of restarting the wait.
+  function showHealthBanner(className, text, stateKey) {
+    const key = stateKey || className;
     if (key === healthDisplayedKey) {
-      // Back to what is already shown: cancel any pending flip.
+      // Same state: refresh text (progress) and cancel any
+      // pending flip back.
       if (healthPendingTimer) clearTimeout(healthPendingTimer);
       healthPendingTimer = null;
       healthPendingKey = null;
+      healthBanner.className = className;
+      healthBanner.textContent = text;
       return;
     }
-    if (healthDisplayedKey === null || className.includes("health-fail")) {
-      applyHealthBanner(className, text);
+    // Green shows as soon as the readings gate allows it: the
+    // stabilization count already proved the readings, so an
+    // extra 4 s here was pure unexplained delay (Jose,
+    // 2027-01-01). Hard failures also apply at once. Only a
+    // new blocked state waits, so configuring does not flicker.
+    if (healthDisplayedKey === null
+        || className.includes("health-fail")
+        || className.includes("health-ready")) {
+      applyHealthBanner(className, text, key);
       return;
     }
     if (key === healthPendingKey) return; // already counting stability
     healthPendingKey = key;
     if (healthPendingTimer) clearTimeout(healthPendingTimer);
     healthPendingTimer = setTimeout(() => {
-      if (healthPendingKey === key) applyHealthBanner(className, text);
+      if (healthPendingKey === key) applyHealthBanner(className, text, key);
     }, HEALTH_STABLE_MS);
   }
   function renderHealth(health) {
@@ -241,7 +254,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (heal.ready && failed.length === 0) {
       showHealthBanner(
         "health-banner health-ready",
-        "✓ Curación lista: si tu vida baja del umbral, curo solo."
+        `✓ Curación lista: si tu vida baja del umbral, curo solo con ${heal.heal_key || "tu tecla"}.`,
+        "ready"
       );
       return;
     }
@@ -263,10 +277,12 @@ document.addEventListener("DOMContentLoaded", () => {
       if (topic && blockerText.includes(topic)) return;
       add("• " + c.message + (c.action ? ` ${c.action}` : ""));
     });
+    const codes = (heal.blockers || []).map((b) => b.code).join(",");
     showHealthBanner(
       "health-banner " + (failed.length ? "health-fail" : "health-blocked"),
       "⚠ Ahora mismo NO curaría:\n" +
-        (lines.join("\n") || "sin datos todavía.")
+        (lines.join("\n") || "sin datos todavía."),
+      "blocked:" + codes + ":" + failed.map((c) => c.name).join(",")
     );
   }
 
@@ -756,8 +772,9 @@ document.addEventListener("DOMContentLoaded", () => {
       logMsg("El umbral debe estar entre 10 % y 95 %.", true); return;
     }
     try {
-      // Solo cambian los campos sencillos; reglas, guion y modos
-      // existentes del perfil se conservan tal cual.
+      // Solo cambian los campos sencillos; el servidor sincroniza
+      // las reglas de curación con esta tecla/umbral (son la fuente
+      // única) y conserva guion y modos existentes.
       const body = {
         ...profilesById[id],
         name: pf("pf-name").value.trim(),

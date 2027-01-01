@@ -127,7 +127,7 @@ class TestFriendInstallerStandalone(unittest.TestCase):
             conf = installer.write_update_config(
                 home, commit=installer.EXPECTED_COMMIT)
             data = json.loads(conf.read_text())
-            self.assertEqual(data["branch"], "feat/panel-updater")
+            self.assertEqual(data["branch"], "fix/vitals-dark-panel-15")
             self.assertEqual(
                 data["commit"], installer.EXPECTED_COMMIT)
 

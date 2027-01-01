@@ -89,6 +89,44 @@ class VitalsDynamicLocateTest(unittest.TestCase):
         self.assertEqual(result.source, "roi")
         self.assertGreater(result.hp_percent, 95)
 
+    def test_friend_15inch_dark_panel_frames(self):
+        # Live 2026-12-31: friend's 15" Mac frames 1920x1205
+        # (Minibia window) and 1920x1117 (Chrome) said "sin
+        # lectura"; Jose's 13" 1470x956 read fine.  The friend's
+        # right panel is dark enough (<=28) that empty-track
+        # expansion ran across it and the pair was rejected.
+        for width, height, bar_y in ((1920, 1205, 320),
+                                     (1920, 1117, 360)):
+            frame = make_frame(width=width, height=height,
+                               bar_x=width - 300, bar_y=bar_y,
+                               track_w=260, bar_h=18,
+                               hp_fill=0.67, mana_fill=0.90)
+            frame[frame == PANEL] = 22  # dark panel, near-black track
+            result = HealthDetector().detect_in_frame(frame, BAD_ROI)
+            self.assertEqual(result.source, "dynamic", (width, height))
+            self.assertAlmostEqual(result.hp_percent, 67.0, delta=2.0)
+            self.assertAlmostEqual(result.mana_percent, 90.0, delta=2.0)
+            self.assertTrue(result.hp_bar_seen and result.mana_bar_seen)
+
+    def test_jose_13inch_frame_still_reads(self):
+        frame = make_frame(width=1470, height=956, bar_x=1217,
+                           bar_y=246, track_w=213, bar_h=14,
+                           hp_fill=0.67, mana_fill=0.90)
+        result = HealthDetector().detect_in_frame(frame, BAD_ROI)
+        self.assertEqual(result.source, "dynamic")
+        self.assertAlmostEqual(result.hp_percent, 67.0, delta=2.0)
+        self.assertAlmostEqual(result.mana_percent, 90.0, delta=2.0)
+
+    def test_friend_dark_panel_loot_cover_fails_closed(self):
+        frame = make_frame(width=1920, height=1205, bar_x=1620,
+                           bar_y=320, track_w=260, bar_h=18,
+                           cover_hp=True)
+        frame[frame == PANEL] = 22
+        result = HealthDetector().detect_in_frame(frame, BAD_ROI)
+        self.assertEqual(result.source, "none")
+        self.assertLess(result.confidence, 0.85)
+        self.assertFalse(result.hp_bar_seen)
+
     def test_diagnostic_logged_once_per_location(self):
         detector = HealthDetector()
         with self.assertLogs("perception.health_detector",
